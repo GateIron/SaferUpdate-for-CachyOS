@@ -181,8 +181,8 @@
           "type": "string"
         },
         "origin": {
-          "description": "Where the update comes from, such as `aur`.",
-          "type": "string"
+          "description": "Where the update comes from.",
+          "$ref": "#/$defs/Origin"
         },
         "rebuild": {
           "description": "Why it is built again, when it is. A plan from before these were listed has none.",
@@ -768,6 +768,24 @@
             "kind",
             "missing"
           ]
+        },
+        {
+          "description": "Its release is not signed with GateIron's key. Temporary, with [`Origin::GateIron`].",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "unsigned_release"
+            },
+            "problem": {
+              "description": "What is wrong.",
+              "$ref": "#/$defs/Unsigned"
+            }
+          },
+          "required": [
+            "kind",
+            "problem"
+          ]
         }
       ]
     },
@@ -836,6 +854,21 @@
         "title",
         "link",
         "published"
+      ]
+    },
+    "Origin": {
+      "description": "Where a foreign update comes from.",
+      "oneOf": [
+        {
+          "description": "The AUR.",
+          "type": "string",
+          "const": "aur"
+        },
+        {
+          "description": "GateIron's newest release on GitHub, until its packages are on the AUR. Temporary: it goes with the rules' `[gateiron]`.",
+          "type": "string",
+          "const": "gateiron"
+        }
       ]
     },
     "PlanEntry": {
@@ -1044,6 +1077,31 @@
             "from",
             "to"
           ]
+        }
+      ]
+    },
+    "Unsigned": {
+      "description": "Why a release of one of GateIron's packages counts as unsigned. Temporary, with [`Origin::GateIron`].",
+      "oneOf": [
+        {
+          "description": "The rules give no key to check it with.",
+          "type": "string",
+          "const": "no_key"
+        },
+        {
+          "description": "The release has no signature beside the package.",
+          "type": "string",
+          "const": "no_signature"
+        },
+        {
+          "description": "The signature is not a good one by one of the keys.",
+          "type": "string",
+          "const": "bad_signature"
+        },
+        {
+          "description": "pacman's `LocalFileSigLevel` accepts a package file only signed by a key in pacman's keyring, which GateIron's key is not.",
+          "type": "string",
+          "const": "keyring_required"
         }
       ]
     }

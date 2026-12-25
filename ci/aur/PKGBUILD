@@ -1,14 +1,10 @@
 # SPDX-FileCopyrightText: 2026 GateIron, LLC
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: 0BSD
 #
-# Maintainer: Jeff Hawkins
-#
-# Packages this checkout as Arch would, from an archive of its last commit,
-# which check-package.sh makes. The AUR's PKGBUILD, which builds a release,
-# is kept with the AUR package.
+# Maintainer: GateIron <https://github.com/GateIron>
 
 pkgname=saferupdate
-pkgver=0
+pkgver=0.1.0
 pkgrel=1
 pkgdesc='Installs the updates CachyOS offers, holding back those known or likely to stop it starting'
 arch=(x86_64)
@@ -16,6 +12,7 @@ url='https://github.com/GateIron/SaferUpdate-for-CachyOS'
 license=(GPL-3.0-or-later)
 depends=(curl
          glibc
+         gnupg
          kcoreaddons
          kdbusaddons
          ki18n
@@ -36,23 +33,21 @@ optdepends=('base-devel: to update packages from the AUR'
 makedepends=(cargo cmake extra-cmake-modules)
 # The service's tests run it on a bus of their own.
 checkdepends=(dbus)
-source=(saferupdate.tar)
-sha256sums=(SKIP)
+source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
+# The tarball's, filled in for each release once it is tagged: see the
+# README's Releasing.
+sha256sums=('SKIP')
 
-# Cargo's version, less the hyphen pacman forbids: 0.2.0-rc.1 becomes
-# 0.2.0rc.1, which pacman sorts before 0.2.0.
-pkgver() {
-  sed -n 's/^version = "\([^"]*\)"$/\1/p' saferupdate/Cargo.toml | tr -d -
-}
+_src=SaferUpdate-for-CachyOS-$pkgver
 
 prepare() {
-  cd saferupdate
+  cd "$_src"
   export RUSTUP_TOOLCHAIN=stable
   cargo fetch --locked --target host-tuple
 }
 
 build() {
-  cd saferupdate
+  cd "$_src"
   export RUSTUP_TOOLCHAIN=stable
   export CARGO_TARGET_DIR=target
   # makepkg strips the programs itself, keeping the symbols for the debug
@@ -60,7 +55,8 @@ build() {
   export CARGO_PROFILE_RELEASE_STRIP=false
   cargo build --frozen --release --all-features
 
-  # The window's tests need a desktop's style, icons and fonts; CI runs them.
+  # The window's tests need a desktop's style, icons and fonts; the
+  # project's CI runs them.
   cmake -B build -S . \
     -W no-author \
     -D CMAKE_BUILD_TYPE=None \
@@ -70,13 +66,13 @@ build() {
 }
 
 check() {
-  cd saferupdate
+  cd "$_src"
   export RUSTUP_TOOLCHAIN=stable
   cargo test --frozen --all-features --workspace
 }
 
 package() {
-  cd saferupdate
+  cd "$_src"
   install -Dm0755 -t "$pkgdir/usr/bin/" target/release/saferupdate
   install -Dm0755 -t "$pkgdir/usr/lib/saferupdate/" target/release/saferupdated
   install -Dm0644 -t "$pkgdir/usr/share/saferupdate/" data/rules.toml

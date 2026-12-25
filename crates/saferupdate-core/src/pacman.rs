@@ -345,6 +345,11 @@ impl PackageManager for Pacman {
             .map(|name| name.to_string_lossy().into_owned())
             .collect()
     }
+
+    fn requires_signed_files(&self) -> bool {
+        let level = self.alpm.local_file_siglevel();
+        level.contains(SigLevel::PACKAGE) && !level.contains(SigLevel::PACKAGE_OPTIONAL)
+    }
 }
 
 /// The packages pacman's configuration holds back: those it ignores, in any

@@ -7,7 +7,7 @@
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use saferupdate_core::bus::SaferUpdate;
-use saferupdate_core::plan::{Change, Plan, Status};
+use saferupdate_core::plan::{Change, Origin, Plan, Status};
 use saferupdate_core::record::{LastRun, Outcome};
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 use signal_hook::iterator::Signals;
@@ -423,6 +423,10 @@ fn plan_text(plan: &Plan) -> String {
                 update.from, update.version
             ),
             None => format!("{} -> {}", update.from, update.version),
+        };
+        let change = match update.origin {
+            Origin::GateIron => format!("{change}, from GateIron's release"),
+            _ => change,
         };
         lines.push(line(&update.name, &change, &entry.status));
     }

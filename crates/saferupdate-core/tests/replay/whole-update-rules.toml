@@ -76,6 +76,10 @@ build_memory_mib = 8192
 build_tasks = 4096
 prebuilt_suffixes = ["-bin"]
 
+[gateiron]
+keys = ""
+packages = []
+
 [checks]
 min_battery = 40
 spare_root_mib = 2048

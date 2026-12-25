@@ -668,6 +668,24 @@
             "kind",
             "missing"
           ]
+        },
+        {
+          "description": "Its release is not signed with GateIron's key. Temporary, with [`Origin::GateIron`].",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "unsigned_release"
+            },
+            "problem": {
+              "description": "What is wrong.",
+              "$ref": "#/$defs/Unsigned"
+            }
+          },
+          "required": [
+            "kind",
+            "problem"
+          ]
         }
       ]
     },
@@ -803,6 +821,31 @@
         "name",
         "version",
         "changes"
+      ]
+    },
+    "Unsigned": {
+      "description": "Why a release of one of GateIron's packages counts as unsigned. Temporary, with [`Origin::GateIron`].",
+      "oneOf": [
+        {
+          "description": "The rules give no key to check it with.",
+          "type": "string",
+          "const": "no_key"
+        },
+        {
+          "description": "The release has no signature beside the package.",
+          "type": "string",
+          "const": "no_signature"
+        },
+        {
+          "description": "The signature is not a good one by one of the keys.",
+          "type": "string",
+          "const": "bad_signature"
+        },
+        {
+          "description": "pacman's `LocalFileSigLevel` accepts a package file only signed by a key in pacman's keyring, which GateIron's key is not.",
+          "type": "string",
+          "const": "keyring_required"
+        }
       ]
     }
   }

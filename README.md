@@ -79,6 +79,21 @@ so SaferUpdate keeps its own, in `/var/lib/saferupdate/aur-maintainers.json`:
 each package's maintainers as first seen, and as of each update. A change
 made before a package was first seen goes unnoticed.
 
+Until they are on the AUR, GateIron's own packages (`[gateiron]` in the
+rules; Logout Screen Plus for now) update from their newest release on
+GitHub, found by where `releases/latest/download/` redirects rather than
+through GitHub's API. A release installs only when it is newer, holds the
+package it names, and has a detached signature (`<file>.sig` beside it) by
+a key the rules give. gpgv checks it against those keys alone, so they
+vouch for these packages and nothing else, where a key added to pacman's
+keyring would vouch for any. A key stops counting when it expires, or once
+its revocation certificate is in the rules. pacman then loads the file as
+`pacman -U` does; where `LocalFileSigLevel` accepts only packages signed by
+a key in pacman's own keyring, the release waits instead. A release waits
+with any package it depends on that waits, and installs with the rest of
+the update, in the same transaction. While the rules give no key, these
+packages wait, and nothing is downloaded.
+
 ## Configuration
 
 The rules ship in `/usr/share/saferupdate/rules.toml`, which says what each
@@ -87,6 +102,31 @@ one waits for and why. To change one, set only that key in
 the shipped one whole. A key the rules do not know is an error, not ignored.
 Without the shipped file, as when run from the source tree, the rules built
 into the program apply.
+
+## Releasing
+
+The version is `version` in `Cargo.toml`, 0.x until 1.0.
+
+1. Set the version, commit, and once CI is green, tag that commit
+   `v<version>` and push the tag. The Release workflow fails unless the tag
+   names the version, builds and checks the package in a clean Arch
+   container, and drafts a release with it as `saferupdate.pkg.tar.zst`.
+2. Sign the package with GateIron's release key, add the signature to the
+   draft, and publish it:
+
+   ```
+   gh release download v<version> -p saferupdate.pkg.tar.zst
+   gpg --local-user <key> --detach-sign saferupdate.pkg.tar.zst
+   gh release upload v<version> saferupdate.pkg.tar.zst.sig
+   gh release edit v<version> --draft=false
+   ```
+
+3. For the AUR, in `ci/aur/`: set `pkgver`, with `pkgrel=1`, then run
+   `updpkgsums` (pacman-contrib) and `makepkg --printsrcinfo > .SRCINFO`,
+   and commit. Copy `PKGBUILD`, `.SRCINFO` and `LICENSE` from there into a
+   clone of `ssh://aur@aur.archlinux.org/saferupdate.git`, commit, and push
+   to master; the first push makes the package. CI builds that PKGBUILD
+   from every commit, so it is checked before it is published.
 
 ## AI Statement
 

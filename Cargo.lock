@@ -1160,6 +1160,7 @@ dependencies = [
  "alpm",
  "alpm-utils",
  "curl",
+ "data-encoding",
  "jiff",
  "jsonschema",
  "object",

@@ -230,6 +230,26 @@
         "declared": true
       },
       "status": "install"
+    },
+    {
+      "name": "logout-screen-plus",
+      "version": "0.8.0-1",
+      "from": "0.7.0-1",
+      "origin": "gateiron",
+      "built": "prebuilt",
+      "status": "install"
+    },
+    {
+      "name": "example-gateiron-tool",
+      "version": "1.1.0",
+      "from": "1.0.0-1",
+      "origin": "gateiron",
+      "built": "prebuilt",
+      "status": "hold",
+      "reason": {
+        "kind": "unsigned_release",
+        "problem": "no_signature"
+      }
     }
   ],
   "warnings": [

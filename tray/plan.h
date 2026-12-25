@@ -23,6 +23,9 @@ class Plan : public QObject
     Q_PROPERTY(PackageList *ready READ ready CONSTANT)
     // From elsewhere, such as the AUR.
     Q_PROPERTY(PackageList *foreign READ foreign CONSTANT)
+    // From GateIron's own releases. Temporary, until its packages are on the
+    // AUR.
+    Q_PROPERTY(PackageList *gateiron READ gateiron CONSTANT)
     Q_PROPERTY(PackageList *held READ held CONSTANT)
     Q_PROPERTY(PackageList *delayed READ delayed CONSTANT)
     Q_PROPERTY(PackageList *reported READ reported CONSTANT)
@@ -43,6 +46,7 @@ public:
     QDateTime created() const;
     PackageList *ready() const;
     PackageList *foreign() const;
+    PackageList *gateiron() const;
     PackageList *held() const;
     PackageList *delayed() const;
     PackageList *reported() const;
@@ -63,6 +67,7 @@ private:
     QDateTime m_created;
     PackageList *m_ready;
     PackageList *m_foreign;
+    PackageList *m_gateiron;
     PackageList *m_held;
     PackageList *m_delayed;
     PackageList *m_reported;

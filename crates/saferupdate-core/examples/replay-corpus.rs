@@ -233,7 +233,9 @@ fn arch_package(
             "{ARCH_ARCHIVE}/packages/{initial}/{name}/{name}-{}-{architecture}.pkg.tar.zst",
             published.version
         );
-        let PkgInfo { built, relations } = fetcher.pkginfo(&url)?;
+        let PkgInfo {
+            built, relations, ..
+        } = fetcher.pkginfo(&url)?;
         builds.push(Build {
             version: published.version.clone(),
             built: Timestamp::from_second(built)?,

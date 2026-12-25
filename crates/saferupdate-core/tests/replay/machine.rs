@@ -36,8 +36,8 @@ use saferupdate_core::planner::{
 };
 use saferupdate_core::rules::Rules;
 use saferupdate_core::sources::{
-    Archive, Aur, AurPackage, Hardware, History, Issue, News, NewsItem, PciDevice, Published,
-    Sources, Tracker, Unavailable,
+    Archive, Aur, AurPackage, Downloaded, Hardware, History, Issue, News, NewsItem, PciDevice,
+    Published, Release, Releases, Sources, Tracker, Unavailable,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -157,6 +157,7 @@ where
         aur: &mut Nothing,
         news: &mut Nothing,
         hardware: &mut Nothing,
+        releases: &mut Nothing,
     };
     let created = SystemTime::UNIX_EPOCH
         + Duration::from_secs(at.as_second().try_into().expect("a moment after 1970"));
@@ -335,6 +336,10 @@ impl PackageManager for Offered {
     fn libraries(&self) -> BTreeSet<String> {
         BTreeSet::new()
     }
+
+    fn requires_signed_files(&self) -> bool {
+        false
+    }
 }
 
 /// The sources the corpus does not cover: no package is foreign, no news
@@ -350,6 +355,16 @@ impl Aur for Nothing {
 impl News for Nothing {
     fn items(&mut self, _: &str) -> Result<Vec<NewsItem>, Unavailable> {
         Ok(Vec::new())
+    }
+}
+
+impl Releases for Nothing {
+    fn latest(&mut self, latest: &str) -> Result<Release, Unavailable> {
+        Err(Unavailable::new(latest, "not replayed"))
+    }
+
+    fn download(&mut self, release: &Release) -> Result<Downloaded, Unavailable> {
+        Err(Unavailable::new(&release.url, "not replayed"))
     }
 }
 

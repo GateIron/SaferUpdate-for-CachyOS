@@ -18,8 +18,8 @@ use saferupdate_core::plan::{
 use saferupdate_core::planner::{self, Local, Relations};
 use saferupdate_core::rules::Rules;
 use saferupdate_core::sources::{
-    Archive, Aur, AurPackage, Hardware, History, Issue, News, NewsItem, PciDevice, Published,
-    Sources, Tracker, Unavailable,
+    Archive, Aur, AurPackage, Downloaded, Hardware, History, Issue, News, NewsItem, PciDevice,
+    Published, Release, Releases, Sources, Tracker, Unavailable,
 };
 use signal_hook::consts::SIGINT;
 use signal_hook::iterator::Signals;
@@ -30,6 +30,7 @@ use std::io::{self, BufRead, BufReader, Write as _};
 use std::net::{TcpListener, TcpStream};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::thread;
@@ -316,6 +317,7 @@ pub struct Machine {
     mirrors: Vec<(String, Vec<Pkg>)>,
     ignored: Vec<String>,
     ignored_groups: Vec<String>,
+    local_file_sig_level: Vec<String>,
 }
 
 /// What came of planning on a fresh copy of the sync databases.
@@ -362,6 +364,12 @@ impl Machine {
     /// A group pacman's configuration ignores.
     pub fn ignoring_group(mut self, group: &str) -> Self {
         self.ignored_groups.push(group.to_owned());
+        self
+    }
+
+    /// pacman's `LocalFileSigLevel`, as its configuration gives it.
+    pub fn local_file_sig_level(mut self, level: &[&str]) -> Self {
+        self.local_file_sig_level = names(level);
         self
     }
 
@@ -449,6 +457,9 @@ impl Machine {
             .clone_into(&mut config.db_path);
         config.ignore_pkg.clone_from(&self.ignored);
         config.ignore_group.clone_from(&self.ignored_groups);
+        config
+            .local_file_sig_level
+            .clone_from(&self.local_file_sig_level);
         config.repos = self
             .repos
             .iter()
@@ -826,8 +837,8 @@ fn checked_plan(
 }
 
 /// What the sources answer in a test: the tracker's open issues, the
-/// archive's builds, Arch's releases, the AUR's packages, the news, and
-/// the machine's hardware.
+/// archive's builds, Arch's releases, the AUR's packages, the news, the
+/// machine's hardware, and GateIron's releases.
 #[derive(Default)]
 pub struct Recorded {
     pub tracker: RecordedTracker,
@@ -836,6 +847,37 @@ pub struct Recorded {
     pub aur: RecordedAur,
     pub news: RecordedNews,
     pub hardware: RecordedHardware,
+    pub releases: RecordedReleases,
+}
+
+/// GateIron's releases: where GitHub redirects each `releases/latest`
+/// address, and each release's files, recorded or served by a web server on
+/// this machine in place of GitHub.
+#[derive(Default)]
+pub struct RecordedReleases {
+    /// Each `releases/latest/download/` address, with where GitHub sends it.
+    redirects: BTreeMap<String, String>,
+    files: BTreeMap<String, Vec<u8>>,
+    /// The server with each release's files under GitHub's paths.
+    server: Option<String>,
+    downloaded: Option<tempfile::TempDir>,
+    /// How many files were downloaded.
+    pub downloads: usize,
+}
+
+impl RecordedReleases {
+    /// The packages downloaded that are still kept.
+    pub fn kept(&self) -> Vec<PathBuf> {
+        let Some(dir) = &self.downloaded else {
+            return Vec::new();
+        };
+        fs::read_dir(dir.path())
+            .unwrap()
+            .flat_map(|release| fs::read_dir(release.unwrap().path()).unwrap())
+            .map(|file| file.unwrap().path())
+            .filter(|path| path.extension().is_some_and(|extension| extension == "zst"))
+            .collect()
+    }
 }
 
 #[derive(Default)]
@@ -941,7 +983,30 @@ impl Recorded {
             aur: &mut self.aur,
             news: &mut self.news,
             hardware: &mut self.hardware,
+            releases: &mut self.releases,
         }
+    }
+
+    /// GitHub sending `latest`, an address under `releases/latest/download/`,
+    /// to `location`, as recorded from GitHub.
+    pub fn redirect(mut self, latest: &str, location: &str) -> Self {
+        self.releases
+            .redirects
+            .insert(latest.to_owned(), location.to_owned());
+        self
+    }
+
+    /// A release's file at `url`.
+    pub fn release_file(mut self, url: &str, contents: Vec<u8>) -> Self {
+        self.releases.files.insert(url.to_owned(), contents);
+        self
+    }
+
+    /// The releases' files served by the web server at `server`, under the
+    /// paths GitHub has them at.
+    pub fn releases_served_by(mut self, server: &str) -> Self {
+        self.releases.server = Some(server.to_owned());
+        self
     }
 
     /// The AUR's answers, recorded from its RPC interface.
@@ -1129,6 +1194,158 @@ impl Hardware for RecordedHardware {
     fn device_list(&mut self, path: &Path) -> Option<BTreeSet<u16>> {
         self.lists.get(path).cloned()
     }
+}
+
+impl Releases for RecordedReleases {
+    fn latest(&mut self, latest: &str) -> Result<Release, Unavailable> {
+        let location = self
+            .redirects
+            .get(latest)
+            .ok_or_else(|| Unavailable::new(latest, "offline"))?;
+        Release::from_redirect(latest, location)
+            .ok_or_else(|| Unavailable::new(latest, "not a release"))
+    }
+
+    fn download(&mut self, release: &Release) -> Result<Downloaded, Unavailable> {
+        let dir = match &mut self.downloaded {
+            Some(dir) => dir.path().to_owned(),
+            slot @ None => slot.insert(tempfile::tempdir().unwrap()).path().to_owned(),
+        };
+        let name = release.url.rsplit('/').next().unwrap();
+        let file = dir.join(&release.tag).join(name);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let mut fetch = |url: &str, path: &Path| match self.fetch(url) {
+            Some(contents) => {
+                self.downloads += 1;
+                fs::write(path, contents).unwrap();
+                true
+            }
+            None => false,
+        };
+        if !fetch(&release.url, &file) {
+            return Err(Unavailable::new(&release.url, "not found"));
+        }
+        // As GitHubReleases keeps it: not where libalpm would look.
+        let signature = file.with_file_name(format!("{name}.signature"));
+        let signed = fetch(&format!("{}.sig", release.url), &signature);
+        Ok(Downloaded {
+            file,
+            signature: signed.then_some(signature),
+        })
+    }
+}
+
+impl RecordedReleases {
+    /// What is at `url`: recorded, or from the server under the same path.
+    fn fetch(&self, url: &str) -> Option<Vec<u8>> {
+        let Some(server) = &self.server else {
+            return self.files.get(url).cloned();
+        };
+        let path = url.strip_prefix("https://github.com")?;
+        let address = server.strip_prefix("http://")?;
+        let mut stream = TcpStream::connect(address).ok()?;
+        write!(
+            stream,
+            "GET {path} HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\r\n"
+        )
+        .ok()?;
+        let mut answer = Vec::new();
+        io::Read::read_to_end(&mut stream, &mut answer).ok()?;
+        let end = answer.windows(4).position(|window| window == b"\r\n\r\n")?;
+        answer
+            .starts_with(b"HTTP/1.1 200 ")
+            .then(|| answer.split_off(end + 4))
+    }
+}
+
+/// Signs files as GateIron signs its releases, with a key made for one
+/// test, which it forgets afterwards.
+pub struct Signer {
+    home: tempfile::TempDir,
+    /// The public key, armored, as the rules take it.
+    pub key: String,
+    /// The moment it signs at, when not now.
+    at: Option<&'static str>,
+}
+
+impl Signer {
+    pub fn new() -> Self {
+        Self::made(None, "never")
+    }
+
+    /// A signer whose key expired long ago, and signed while it was valid.
+    pub fn expired() -> Self {
+        Self::made(Some("20200101T120000"), "1d")
+    }
+
+    fn made(at: Option<&'static str>, expires: &str) -> Self {
+        let mut signer = Self {
+            home: tempfile::tempdir().unwrap(),
+            key: String::new(),
+            at,
+        };
+        signer.gpg(&[
+            "--quick-gen-key",
+            "GateIron Releases Test",
+            "ed25519",
+            "sign",
+            expires,
+        ]);
+        signer.key = String::from_utf8(signer.gpg(&["--armor", "--export"])).unwrap();
+        signer
+    }
+
+    /// The detached signature of `contents`.
+    pub fn sign(&self, contents: &[u8]) -> Vec<u8> {
+        let file = self.home.path().join("signed");
+        fs::write(&file, contents).unwrap();
+        let signature = self.home.path().join("signed.sig");
+        let _ = fs::remove_file(&signature);
+        self.gpg(&[
+            "--detach-sign",
+            "--output",
+            signature.to_str().unwrap(),
+            file.to_str().unwrap(),
+        ]);
+        fs::read(signature).unwrap()
+    }
+
+    /// The rules as shipped, with this key as GateIron's.
+    pub fn rules(&self) -> Rules {
+        rules_with(&format!("[gateiron]\nkeys = '''\n{}'''\n", self.key))
+    }
+
+    fn gpg(&self, args: &[&str]) -> Vec<u8> {
+        let output = Command::new("gpg")
+            .arg("--homedir")
+            .arg(self.home.path())
+            .args(["--batch", "--pinentry-mode", "loopback", "--passphrase", ""])
+            .args(self.at.iter().flat_map(|at| ["--faked-system-time", at]))
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "gpg {args:?}");
+        output.stdout
+    }
+}
+
+impl Drop for Signer {
+    fn drop(&mut self) {
+        // gpg leaves its agent running for the home it was given.
+        let _ = Command::new("gpgconf")
+            .arg("--homedir")
+            .arg(self.home.path())
+            .args(["--kill", "all"])
+            .status();
+    }
+}
+
+/// The rules as shipped, with `overrides` as `/etc/saferupdate.conf`.
+pub fn rules_with(overrides: &str) -> Rules {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("saferupdate.conf");
+    fs::write(&path, overrides).unwrap();
+    Rules::from_files(&dir.path().join("absent.toml"), &path).unwrap()
 }
 
 impl History for RecordedHistory {

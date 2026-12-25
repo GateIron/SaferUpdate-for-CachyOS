@@ -219,3 +219,88 @@ impl TryFrom<String> for GroupPattern {
         })
     }
 }
+
+/// The address GitHub serves a file of a repository's newest release at:
+/// `https://github.com/OWNER/NAME/releases/latest/download/FILE`.
+/// Temporary, with the rules' `[gateiron]`.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "String")]
+pub(super) struct LatestDownload(String);
+
+impl TryFrom<String> for LatestDownload {
+    type Error = String;
+
+    fn try_from(url: String) -> Result<Self, String> {
+        let file = url
+            .strip_prefix("https://github.com/")
+            .and_then(|rest| rest.split_once("/releases/latest/download/"))
+            .filter(|(repository, _)| GitHubRepository::try_from((*repository).to_owned()).is_ok())
+            .map(|(_, file)| file);
+        match file {
+            Some(file) if crate::foreign::is_component(file) => Ok(Self(url)),
+            _ => Err(format!(
+                "{url:?} is not https://github.com/OWNER/NAME/releases/latest/download/FILE"
+            )),
+        }
+    }
+}
+
+impl Deref for LatestDownload {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+/// OpenPGP public keys, as `gpg --armor --export` writes them, kept as the
+/// packets they armor, which is how gpgv reads a keyring. Empty, there are
+/// none. Temporary, with the rules' `[gateiron]`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "String")]
+pub(super) struct PublicKeys(Vec<u8>);
+
+impl PublicKeys {
+    const BEGIN: &str = "-----BEGIN PGP PUBLIC KEY BLOCK-----";
+    const END: &str = "-----END PGP PUBLIC KEY BLOCK-----";
+
+    pub(super) fn packets(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl TryFrom<String> for PublicKeys {
+    type Error = String;
+
+    fn try_from(text: String) -> Result<Self, String> {
+        let mut packets = Vec::new();
+        let mut lines = text.lines().map(str::trim).filter(|line| !line.is_empty());
+        while let Some(line) = lines.next() {
+            if line != Self::BEGIN {
+                return Err(format!("expected {}, found {line:?}", Self::BEGIN));
+            }
+            let mut body = String::new();
+            for line in lines.by_ref() {
+                if line == Self::END {
+                    break;
+                }
+                // Armor headers name themselves before a colon, which base64
+                // never holds. The checksum after "=" readers may ignore
+                // (RFC 9580, 6.1), as gpg does.
+                if !line.contains(':') && !line.starts_with('=') {
+                    body.push_str(line);
+                }
+            }
+            let block = data_encoding::BASE64
+                .decode(body.as_bytes())
+                .map_err(|error| format!("a key block is not base64: {error}"))?;
+            // A public key packet, in either packet format (RFC 9580, 4.2):
+            // anything else, a private key or a signature, is a mistake.
+            if !matches!(block.first(), Some(0x98..=0x9b | 0xc6)) {
+                return Err("a key block does not start with a public key".to_owned());
+            }
+            packets.extend(block);
+        }
+        Ok(Self(packets))
+    }
+}

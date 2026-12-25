@@ -56,6 +56,7 @@ pub struct Rules {
     nvidia: NvidiaRules,
     news: NewsRules,
     aur: Aur,
+    gateiron: GateIron,
     checks: Checks,
     install: Install,
     schedule: Schedule,
@@ -79,6 +80,26 @@ struct Aur {
     build_tasks: u32,
     /// The endings of names of packages built elsewhere.
     prebuilt_suffixes: Vec<String>,
+}
+
+/// GateIron's own packages, which update from their newest release on
+/// GitHub until they are on the AUR. Temporary: this goes with
+/// [`crate::gateiron`].
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GateIron {
+    /// The keys their releases must be signed with.
+    keys: values::PublicKeys,
+    packages: Vec<Listed>,
+}
+
+/// One of GateIron's packages.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Listed {
+    name: values::PackageName,
+    /// Where its newest release serves its package.
+    url: values::LatestDownload,
 }
 
 /// What the builds from the AUR may take.
@@ -304,6 +325,27 @@ impl Rules {
             .prebuilt_suffixes
             .iter()
             .any(|suffix| name.ends_with(suffix.as_str()))
+    }
+
+    /// GateIron's own packages, each by name with the address its newest
+    /// release serves it at. Temporary.
+    pub(crate) fn gateiron_packages(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.gateiron
+            .packages
+            .iter()
+            .map(|listed| (&*listed.name, &*listed.url))
+    }
+
+    /// Whether a package is one of GateIron's own, which update only from
+    /// their releases. Temporary.
+    pub(crate) fn is_gateiron(&self, name: &str) -> bool {
+        self.gateiron_packages().any(|(listed, _)| listed == name)
+    }
+
+    /// The keys GateIron's releases must be signed with, as gpgv reads a
+    /// keyring: none until GateIron has one. Temporary.
+    pub(crate) fn gateiron_keys(&self) -> &[u8] {
+        self.gateiron.keys.packets()
     }
 
     /// The recent news items that ask for manual steps with one of
@@ -629,6 +671,67 @@ mod tests {
         assert!(rules.is_keyring("my-keyring"));
         assert!(!rules.is_keyring("archlinux-keyring"));
         assert!(!Rules::default().is_keyring("gnome-keyring"));
+    }
+
+    #[test]
+    fn gateiron_s_list_ships_with_logout_screen_plus_and_no_key() {
+        let rules = Rules::default();
+
+        let listed: Vec<&str> = rules.gateiron_packages().map(|(name, _)| name).collect();
+        assert_eq!(listed, ["logout-screen-plus"]);
+        // Its repository is private until it is published.
+        assert!(!rules.is_gateiron("saferupdate"));
+        assert_eq!(rules.gateiron_keys(), b"");
+    }
+
+    #[test]
+    fn a_gateiron_package_must_come_from_a_latest_release_on_github() {
+        let listed =
+            |url: &str| format!("[gateiron]\npackages = [{{ name = \"lsp\", url = \"{url}\" }}]\n");
+        for url in [
+            "https://example.com/GateIron/lsp/releases/latest/download/lsp.pkg.tar.zst",
+            "https://github.com/GateIron/lsp/releases/download/v1.0/lsp.pkg.tar.zst",
+            "https://github.com/GateIron/lsp/releases/latest/download/",
+            "https://github.com/GateIron/lsp/releases/latest/download/a/lsp.pkg.tar.zst",
+            "http://github.com/GateIron/lsp/releases/latest/download/lsp.pkg.tar.zst",
+        ] {
+            assert_eq!(
+                rejected_path(rules_from(None, Some(&listed(url)))),
+                "saferupdate.conf",
+                "{url}"
+            );
+        }
+        let url = "https://github.com/GateIron/lsp/releases/latest/download/lsp.pkg.tar.zst";
+        let rules = rules_from(None, Some(&listed(url))).unwrap();
+        assert_eq!(
+            rules.gateiron_packages().collect::<Vec<_>>(),
+            [("lsp", url)]
+        );
+    }
+
+    #[test]
+    fn gateiron_s_keys_are_read_as_the_packets_they_armor() {
+        // A public key packet's first bytes, without the rest of a key.
+        let block = |body: &str| {
+            format!(
+                "-----BEGIN PGP PUBLIC KEY BLOCK-----\nComment: a test\n\n{body}\n=AAAA\n\
+                 -----END PGP PUBLIC KEY BLOCK-----\n"
+            )
+        };
+        let keys = |text: &str| {
+            rules_from(
+                None,
+                Some(&format!("[gateiron]\nkeys = \"\"\"\n{text}\"\"\"\n")),
+            )
+        };
+
+        let rules = keys(&(block("mQABBA==") + &block("xgABBA=="))).unwrap();
+
+        assert_eq!(rules.gateiron_keys(), [0x99, 0, 1, 4, 0xc6, 0, 1, 4]);
+        // A private key, base64 that is not, and text that is no key block.
+        for text in [block("lQABBA=="), block("mQABBA"), "mQABBA==\n".to_owned()] {
+            assert_eq!(rejected_path(keys(&text)), "saferupdate.conf", "{text}");
+        }
     }
 
     #[test]

@@ -78,6 +78,12 @@ ColumnLayout {
         title: KI18n.i18nc("@label", "From the AUR and other sources:")
         packages: section.plan.foreign
     }
+    PackageRows {
+        objectName: "gateironRows"
+        Layout.fillWidth: true
+        title: KI18n.i18nc("@label", "From GateIron:")
+        packages: section.plan.gateiron
+    }
     Kirigami.InlineMessage {
         Layout.fillWidth: true
         visible: section.plan.warnings.length > 0

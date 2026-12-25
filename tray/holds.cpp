@@ -231,5 +231,20 @@ QString Holds::describe(const QJsonObject &reason)
                      "Building it needs %1, which is not installed.",
                      missing == u"base_devel" ? u"base-devel"_s : missing);
     }
+    if (kind == u"unsigned_release") {
+        const QString problem = text(reason, u"problem");
+        if (problem == u"no_key") {
+            return i18nc("@info why a package waits", "SaferUpdate's rules give no key to check GateIron's releases with.");
+        }
+        if (problem == u"no_signature") {
+            return i18nc("@info why a package waits", "Its release from GateIron is not signed.");
+        }
+        if (problem == u"keyring_required") {
+            return i18nc("@info why a package waits",
+                         "pacman's LocalFileSigLevel accepts only packages signed by a key in pacman's keyring, which GateIron's is not. Install it by hand, "
+                         "or relax that setting.");
+        }
+        return i18nc("@info why a package waits", "Its release from GateIron is not signed with GateIron's key.");
+    }
     return i18nc("@info why a package waits, for a reason added after this version", "Waits for a reason this version of SaferUpdate does not know.");
 }

@@ -121,18 +121,18 @@ TestCase {
     function test_heldWithReasons() {
         waitForPlan("held.plan.json");
         compare(backend.status.kind, Status.UpdatesReady);
-        compare(backend.plan.readyCount, 5, "two upgrades, the archived kernel and two from the AUR");
-        compare(backend.plan.held.count, 11);
+        compare(backend.plan.readyCount, 6, "two upgrades, the archived kernel, two from the AUR and one from GateIron");
+        compare(backend.plan.held.count, 12);
         compare(backend.plan.delayed.count, 2, "the new kernel and the new Qt series");
         compare(backend.plan.reported.count, 1);
         compare(backend.plan.liftedBySkip, 7, "all but the reported kernel");
         verify(item("delayedRows").visible);
         verify(item("reportedRows").visible);
-        verify(item("heldSentence").text.indexOf("11 updates") >= 0, item("heldSentence").text);
+        verify(item("heldSentence").text.indexOf("12 updates") >= 0, item("heldSentence").text);
 
         const reasons = details(backend.plan.held);
-        compare(reasons.length, 11);
-        const kinds = ["new_boot_build", "same_source", "reported_boot_build", "new_series", "same_group", "depends_on_held", "unsupported_gpu", "no_builder", "maintainer_changed", "base_devel"];
+        compare(reasons.length, 12);
+        const kinds = ["new_boot_build", "same_source", "reported_boot_build", "new_series", "same_group", "depends_on_held", "unsupported_gpu", "no_builder", "maintainer_changed", "base_devel", "unsigned_release", "no_signature"];
         for (const reason of reasons) {
             verify(reason !== "", "every package says why it waits");
             verify(!kinds.some(kind => reason.indexOf(kind) >= 0), "a reason shows a kind's raw name: " + reason);
@@ -144,6 +144,9 @@ TestCase {
         verify(reasons.some(reason => reason.startsWith("The account saferupdate-build, which builds packages from the AUR, is missing.")));
         verify(reasons.indexOf("Its maintainer in the AUR changed from original to newcomer. Review it, then accept the change or update it by hand.") >= 0);
         compare(details(backend.plan.foreign), ["", "Built again for the new icu."]);
+        compare(backend.plan.gateiron.count, 1);
+        verify(item("gateironRows").visible);
+        verify(reasons.indexOf("Its release from GateIron is not signed.") >= 0);
 
         item("heldSentence").linkActivated("held");
         const dialog = item("listDialog");

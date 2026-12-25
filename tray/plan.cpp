@@ -70,6 +70,7 @@ Plan::Plan(QObject *parent)
     : QObject(parent)
     , m_ready(new PackageList(this))
     , m_foreign(new PackageList(this))
+    , m_gateiron(new PackageList(this))
     , m_held(new PackageList(this))
     , m_delayed(new PackageList(this))
     , m_reported(new PackageList(this))
@@ -96,6 +97,11 @@ PackageList *Plan::foreign() const
     return m_foreign;
 }
 
+PackageList *Plan::gateiron() const
+{
+    return m_gateiron;
+}
+
 PackageList *Plan::held() const
 {
     return m_held;
@@ -113,7 +119,7 @@ PackageList *Plan::reported() const
 
 int Plan::readyCount() const
 {
-    return m_ready->rowCount() + m_foreign->rowCount();
+    return m_ready->rowCount() + m_foreign->rowCount() + m_gateiron->rowCount();
 }
 
 int Plan::liftedBySkip() const
@@ -143,6 +149,7 @@ void Plan::load(const QString &json)
 
     QList<PackageList::Package> ready;
     QList<PackageList::Package> foreign;
+    QList<PackageList::Package> gateiron;
     QList<Holds::Held> held;
     QStringList newMaintainers;
     if (m_valid) {
@@ -168,7 +175,8 @@ void Plan::load(const QString &json)
                 const QString version = entry.value(u"version").toString();
                 const QString from = entry.value(u"from").toString();
                 const QString versions = from == version ? version : i18nc("@item a version change", "%1 → %2", from, version);
-                foreign << PackageList::Package{name, versions, rebuilt(entry.value(u"rebuild").toObject())};
+                const PackageList::Package package{name, versions, rebuilt(entry.value(u"rebuild").toObject())};
+                (entry.value(u"origin").toString() == u"gateiron" ? gateiron : foreign) << package;
             } else {
                 const QJsonObject reason = entry.value(u"reason").toObject();
                 const QString kind = reason.value(u"kind").toString();
@@ -188,6 +196,7 @@ void Plan::load(const QString &json)
     m_liftedBySkip = holds.liftedBySkip;
     m_ready->setPackages(ready);
     m_foreign->setPackages(foreign);
+    m_gateiron->setPackages(gateiron);
     m_held->setPackages(holds.all);
     m_delayed->setPackages(holds.delayed);
     m_reported->setPackages(holds.reported);

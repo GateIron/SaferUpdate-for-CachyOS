@@ -7,15 +7,16 @@
 //! A run checks first that it can go ahead, then plans. It downloads what
 //! installs with libalpm on the private copy, into pacman's cache, testing
 //! the mirrors when the download is slow, and checks what it downloaded.
-//! Only then does it take pacman's lock, make the private copy's databases
-//! the system's, and install, through libalpm as pacman does: its lock,
-//! hooks, scriptlets, signature checks and log stay in charge. Each
-//! transaction is checked against the plan before it commits. Until a
-//! package installs, a refusal, a failure or a request to stop leaves the
-//! system as it was. Once the repositories' packages have installed, the
-//! updates from the AUR build, each as an account with no rights, and
-//! install through libalpm once checked against the plan. The run ends with
-//! its record.
+//! GateIron's releases, downloaded and their signatures checked while
+//! planning, install with the repositories' packages. Only then does it
+//! take pacman's lock, make the private copy's databases the system's, and
+//! install, through libalpm as pacman does: its lock, hooks, scriptlets,
+//! signature checks and log stay in charge. Each transaction is checked
+//! against the plan before it commits. Until a package installs, a refusal,
+//! a failure or a request to stop leaves the system as it was. Once the
+//! repositories' packages have installed, the updates from the AUR build,
+//! each as an account with no rights, and install through libalpm once
+//! checked against the plan. The run ends with its record.
 
 mod aur;
 mod cancel;
@@ -626,10 +627,7 @@ impl<'u> Run<'u> {
         self.preflight(&config).map_err(Error::Refused)?;
         let plan = self.plan(&config, sources.reborrow())?;
         let expected = Expected::of(&plan);
-        let builds: Vec<String> = plan
-            .foreign_installs()
-            .map(|update| update.name.clone())
-            .collect();
+        let builds: Vec<String> = plan.builds().map(|update| update.name.clone()).collect();
         if expected.is_empty() && builds.is_empty() {
             return Ok(Outcome::NothingToInstall);
         }
@@ -668,7 +666,7 @@ impl<'u> Run<'u> {
             log: log.clone(),
             source,
         })?;
-        let order = build_order(plan.foreign_installs().collect());
+        let order = build_order(plan.builds().collect());
         let mut errors = Vec::new();
         let mut undone: Vec<&ForeignUpdate> = Vec::new();
         let mut built: BTreeSet<&str> = BTreeSet::new();
@@ -845,10 +843,7 @@ impl<'u> Run<'u> {
     /// would, unless an update left `undone` still needs it. What anything
     /// installed has come to need stays.
     fn remove_build_only(&self, config: &Config, plan: &Plan, undone: &[&ForeignUpdate]) {
-        let runtime: Vec<&String> = plan
-            .foreign_installs()
-            .flat_map(|update| &update.depends)
-            .collect();
+        let runtime: Vec<&String> = plan.builds().flat_map(|update| &update.depends).collect();
         let added: Vec<(&str, &Need)> = plan
             .packages()
             .iter()
@@ -861,7 +856,7 @@ impl<'u> Run<'u> {
         let mut names: BTreeSet<&str> = added
             .iter()
             .filter(|(_, need)| {
-                let for_building = plan.foreign_installs().any(|update| {
+                let for_building = plan.builds().any(|update| {
                     update.name == need.needed_by && update.make_depends.contains(&need.dependency)
                 });
                 for_building
@@ -1502,7 +1497,7 @@ fn now() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::build_order;
-    use crate::plan::{Built, ForeignUpdate};
+    use crate::plan::{Built, ForeignUpdate, Origin};
 
     fn update(name: &str, depends: &[&str], make_depends: &[&str]) -> ForeignUpdate {
         let list = |items: &[&str]| items.iter().map(|&item| item.to_owned()).collect();
@@ -1511,7 +1506,7 @@ mod tests {
             base: name.to_owned(),
             version: "2-1".to_owned(),
             from: "1-1".to_owned(),
-            origin: "aur".to_owned(),
+            origin: Origin::Aur,
             built: Built::Here,
             depends: list(depends),
             make_depends: list(make_depends),
@@ -1519,6 +1514,7 @@ mod tests {
             maintainer: None,
             comaintainers: std::collections::BTreeSet::new(),
             last_modified: 0,
+            file: None,
         }
     }
 

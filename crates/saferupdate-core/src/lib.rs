@@ -10,6 +10,7 @@ pub mod bus;
 mod elf;
 mod error;
 mod foreign;
+mod gateiron;
 pub mod hardware;
 pub mod pacman;
 pub mod plan;

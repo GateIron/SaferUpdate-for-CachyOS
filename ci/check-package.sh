@@ -2,23 +2,37 @@
 # SPDX-FileCopyrightText: 2026 GateIron, LLC
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# Builds the package from this checkout's last commit as an unprivileged
-# user, as makepkg requires, and checks it: namcap finds nothing, it
-# installs, its programs run, its units are valid, and it removes cleanly. Run as root in a
-# clean Arch container with base-devel, git, namcap and the build
-# dependencies installed.
+# Builds the AUR's package, ci/aur/PKGBUILD, from this checkout's last
+# commit as an unprivileged user, as makepkg requires, and checks it:
+# .SRCINFO is the PKGBUILD's, namcap finds nothing, it installs, its
+# programs run, its units are valid, and it removes cleanly. With OUTPUT,
+# the package is copied there. Run as root in a clean Arch container with
+# base-devel, git, namcap and the build dependencies installed.
 set -eu
 if [ ! -e /run/.containerenv ] && [ ! -e /.dockerenv ]; then
     echo "check-package.sh adds a user and installs and removes packages: run it in a container" >&2
     exit 1
 fi
 here=$(cd "$(dirname "$0")" && pwd)
-repo=$(cd "$here/../.." && pwd)
+repo=$(cd "$here/.." && pwd)
 
 id builder >/dev/null 2>&1 || useradd -m builder
 work=$(runuser -u builder -- mktemp -d)
-cp "$here/PKGBUILD" "$work/"
-git -C "$repo" archive --format=tar --prefix=saferupdate/ -o "$work/saferupdate.tar" HEAD
+cp "$here/aur/PKGBUILD" "$work/"
+chown builder: "$work/PKGBUILD"
+srcinfo=$(cd "$work" && runuser -u builder -- makepkg --printsrcinfo)
+if [ "$srcinfo" != "$(cat "$here/aur/.SRCINFO")" ]; then
+    echo "ci/aur/.SRCINFO is not the PKGBUILD's: run makepkg --printsrcinfo > .SRCINFO there"
+    exit 1
+fi
+
+# The PKGBUILD names the last release. It builds this commit instead from
+# the tarball GitHub would make of it, which makepkg finds already there.
+version=$(sed -n 's/^version = "\([^"]*\)"$/\1/p' "$repo/Cargo.toml")
+tarball="$work/saferupdate-$version.tar.gz"
+git -C "$repo" archive --format=tar.gz --prefix="SaferUpdate-for-CachyOS-$version/" -o "$tarball" HEAD
+sum=$(sha256sum "$tarball" | cut -d ' ' -f 1)
+sed -i -e "s/^pkgver=.*/pkgver=$version/" -e "s/^sha256sums=.*/sha256sums=('$sum')/" "$work/PKGBUILD"
 chown -R builder: "$work"
 (cd "$work" && runuser -u builder -- env HOME=/home/builder makepkg --noconfirm)
 
@@ -28,9 +42,10 @@ package=$(ls "$work"/saferupdate-[0-9]*.pkg.tar.zst)
 # A Rust program names the dynamic loader among its libraries, and namcap
 # counts the loader as a library it does not use. The service asks polkit
 # over D-Bus, and the window takes the desktop's style by name at run
-# time, neither of which namcap can see.
+# time, and runs gpgv by its path, none of which namcap can see.
 findings=$(namcap "$work/PKGBUILD" "$package" |
     grep -vF -e "Unused shared library '/usr/lib64/ld-linux-x86-64.so.2'" \
+        -e "Dependency included, but may not be needed ('gnupg')" \
         -e "Dependency included, but may not be needed ('polkit')" \
         -e "Dependency included, but may not be needed ('qqc2-desktop-style')" || true)
 if [ -n "$findings" ]; then
@@ -71,3 +86,6 @@ test ! -e /usr/share/polkit-1/actions/com.gateiron.saferupdate.policy
 test ! -e /usr/lib/sysusers.d/saferupdate.conf
 
 echo "package checked: $(basename "$package")"
+if [ $# -gt 0 ]; then
+    cp "$package" "$1"
+fi

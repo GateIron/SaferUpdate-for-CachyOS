@@ -11,7 +11,7 @@ use jiff::Timestamp;
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 use std::{fmt, io};
 
@@ -126,6 +126,19 @@ impl Plan {
             .iter()
             .filter(|entry| entry.status == Status::Install)
             .map(|entry| &entry.update)
+    }
+
+    /// The foreign updates that install and are built here, from the AUR.
+    pub fn builds(&self) -> impl Iterator<Item = &ForeignUpdate> {
+        self.foreign_installs()
+            .filter(|update| update.origin == Origin::Aur)
+    }
+
+    /// The foreign updates that install from GateIron's releases, with the
+    /// rest of the update. Temporary.
+    pub fn gateiron_installs(&self) -> impl Iterator<Item = &ForeignUpdate> {
+        self.foreign_installs()
+            .filter(|update| update.origin == Origin::GateIron)
     }
 
     /// The news items that ask for manual steps and have not been
@@ -446,6 +459,42 @@ pub enum HoldReason {
         /// What is missing.
         missing: Missing,
     },
+    /// Its release is not signed with GateIron's key. Temporary, with
+    /// [`Origin::GateIron`].
+    UnsignedRelease {
+        /// What is wrong.
+        problem: Unsigned,
+    },
+}
+
+/// Why a release of one of GateIron's packages counts as unsigned.
+/// Temporary, with [`Origin::GateIron`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Unsigned {
+    /// The rules give no key to check it with.
+    NoKey,
+    /// The release has no signature beside the package.
+    NoSignature,
+    /// The signature is not a good one by one of the keys.
+    BadSignature,
+    /// pacman's `LocalFileSigLevel` accepts a package file only signed by
+    /// a key in pacman's keyring, which GateIron's key is not.
+    KeyringRequired,
+}
+
+impl fmt::Display for Unsigned {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::NoKey => "the rules give no key to check GateIron's releases with",
+            Self::NoSignature => "its release is not signed",
+            Self::BadSignature => "its release is not signed with GateIron's key",
+            Self::KeyringRequired => {
+                "pacman's LocalFileSigLevel accepts only a package signed by a key in \
+                 pacman's keyring, which GateIron's is not"
+            }
+        })
+    }
 }
 
 /// What building the updates from the AUR needs that a machine can lack.
@@ -593,6 +642,7 @@ impl fmt::Display for HoldReason {
             Self::NoBuilder { missing } => {
                 write!(f, "building it needs {missing}, which is missing")
             }
+            Self::UnsignedRelease { problem } => write!(f, "{problem}"),
         }
     }
 }
@@ -638,8 +688,8 @@ pub struct ForeignUpdate {
     pub version: String,
     /// The version installed now.
     pub from: String,
-    /// Where the update comes from, such as `aur`.
-    pub origin: String,
+    /// Where the update comes from.
+    pub origin: Origin,
     /// Whether it is built from source here, or packages a build made
     /// elsewhere.
     pub built: Built,
@@ -662,6 +712,23 @@ pub struct ForeignUpdate {
     /// When it last changed in the AUR, in seconds since the Unix epoch.
     #[serde(default)]
     pub last_modified: i64,
+    /// Its package, downloaded and its signature checked, for one from
+    /// GateIron's releases. Temporary, with [`Origin::GateIron`].
+    #[serde(skip)]
+    pub file: Option<PathBuf>,
+}
+
+/// Where a foreign update comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum Origin {
+    /// The AUR.
+    Aur,
+    /// GateIron's newest release on GitHub, until its packages are on the
+    /// AUR. Temporary: it goes with the rules' `[gateiron]`.
+    #[serde(rename = "gateiron")]
+    GateIron,
 }
 
 impl ForeignUpdate {

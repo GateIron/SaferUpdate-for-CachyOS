@@ -3,9 +3,10 @@
 
 //! What the rules learn beyond the package databases: CachyOS's kernel
 //! tracker, CachyOS's archive of older builds, Arch's archive of every
-//! release, the AUR, the news, and the machine's hardware. Each is a trait,
-//! so that planning runs the same on recorded answers as on live ones, which
-//! [`crate::web`] and [`crate::hardware`] read.
+//! release, the AUR, the news, the machine's hardware, and GateIron's
+//! releases on GitHub. Each is a trait, so that planning runs the same on
+//! recorded answers as on live ones, which [`crate::web`] and
+//! [`crate::hardware`] read.
 
 use crate::plan::ArchivedBuild;
 use crate::planner::Relations;
@@ -13,7 +14,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error as StdError;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// An open issue in CachyOS's kernel tracker.
@@ -286,6 +287,73 @@ pub trait Hardware {
     fn device_list(&mut self, path: &Path) -> Option<BTreeSet<u16>>;
 }
 
+/// A release on GitHub of a file that `releases/latest/download/` serves:
+/// temporary, with [`Releases`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Release {
+    /// Its tag, such as `v0.8.0`.
+    pub tag: String,
+    /// Where that release serves the file.
+    pub url: String,
+}
+
+impl Release {
+    /// The release that `latest`, an address of the form
+    /// `https://github.com/OWNER/NAME/releases/latest/download/FILE`, leads
+    /// to when GitHub redirects it to `location`: the same file under
+    /// `releases/download/TAG/`. None for anywhere else.
+    #[must_use]
+    pub fn from_redirect(latest: &str, location: &str) -> Option<Self> {
+        let (repository, file) = latest.split_once("/releases/latest/download/")?;
+        let tag = location
+            .strip_prefix(repository)?
+            .strip_prefix("/releases/download/")?
+            .strip_suffix(file)?
+            .strip_suffix('/')?;
+        crate::foreign::is_component(tag).then(|| Self {
+            tag: tag.to_owned(),
+            url: location.to_owned(),
+        })
+    }
+
+    /// The version its tag names: the tag less a leading `v`.
+    #[must_use]
+    pub fn version(&self) -> &str {
+        self.tag.strip_prefix('v').unwrap_or(&self.tag)
+    }
+}
+
+/// A release's file, downloaded.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Downloaded {
+    /// The file.
+    pub file: PathBuf,
+    /// Its detached signature, `FILE.sig` beside it in the release, when
+    /// the release has one; kept under another name.
+    pub signature: Option<PathBuf>,
+}
+
+/// GitHub's releases of GateIron's own packages, read through the
+/// `releases/latest` redirect rather than GitHub's API, which limits how
+/// often it is asked: temporary, until those packages are on the AUR.
+pub trait Releases {
+    /// The newest release of the file at `latest`, an address under
+    /// `releases/latest/download/`.
+    ///
+    /// # Errors
+    ///
+    /// When GitHub cannot be asked, or leads somewhere that is not a
+    /// release of the file.
+    fn latest(&mut self, latest: &str) -> Result<Release, Unavailable>;
+
+    /// The file `release` serves, with its signature when it has one.
+    ///
+    /// # Errors
+    ///
+    /// When the file cannot be downloaded.
+    fn download(&mut self, release: &Release) -> Result<Downloaded, Unavailable>;
+}
+
 /// The sources the rules read.
 pub struct Sources<'a> {
     /// CachyOS's kernel tracker.
@@ -300,6 +368,8 @@ pub struct Sources<'a> {
     pub news: &'a mut dyn News,
     /// The machine's hardware.
     pub hardware: &'a mut dyn Hardware,
+    /// GateIron's releases: temporary.
+    pub releases: &'a mut dyn Releases,
 }
 
 impl Sources<'_> {
@@ -312,6 +382,7 @@ impl Sources<'_> {
             aur: &mut *self.aur,
             news: &mut *self.news,
             hardware: &mut *self.hardware,
+            releases: &mut *self.releases,
         }
     }
 }
@@ -350,6 +421,39 @@ impl Unavailable {
         Self {
             readable_from: Some(moment),
             ..self
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Release;
+
+    const LATEST: &str = "https://github.com/GateIron/Logout-Screen-Plus/releases/latest/download/logout-screen-plus.pkg.tar.zst";
+
+    #[test]
+    fn a_release_is_read_from_where_github_sends_its_latest_download() {
+        // Recorded from GitHub.
+        let location = "https://github.com/GateIron/Logout-Screen-Plus/releases/download/v0.8.0/logout-screen-plus.pkg.tar.zst";
+
+        let release = Release::from_redirect(LATEST, location).unwrap();
+
+        assert_eq!(release.tag, "v0.8.0");
+        assert_eq!(release.version(), "0.8.0");
+        assert_eq!(release.url, location);
+    }
+
+    #[test]
+    fn a_redirect_anywhere_else_is_no_release() {
+        for location in [
+            // GitHub's page for a repository with no release.
+            "https://github.com/GateIron/Logout-Screen-Plus/releases",
+            "https://github.com/Someone/Logout-Screen-Plus/releases/download/v0.8.0/logout-screen-plus.pkg.tar.zst",
+            "https://github.com/GateIron/Logout-Screen-Plus/releases/download/v0.8.0/other.pkg.tar.zst",
+            "https://github.com/GateIron/Logout-Screen-Plus/releases/download/a/b/logout-screen-plus.pkg.tar.zst",
+            "https://github.com/GateIron/Logout-Screen-Plus/releases/download/../logout-screen-plus.pkg.tar.zst",
+        ] {
+            assert_eq!(Release::from_redirect(LATEST, location), None, "{location}");
         }
     }
 }

@@ -3,9 +3,9 @@
 
 //! What a prepared transaction must do to be the plan: install exactly the
 //! packages the plan installs, at their versions from their repositories,
-//! and the archived builds it chose, from their files, and remove exactly
-//! what those replace. libalpm prepares the transaction on databases that
-//! may have moved since the plan was made.
+//! and the archived builds it chose and GateIron's releases, from their
+//! files, and remove exactly what those replace. libalpm prepares the
+//! transaction on databases that may have moved since the plan was made.
 
 use crate::plan::{ForeignUpdate, Plan, Status};
 use std::collections::{BTreeMap, BTreeSet};
@@ -81,6 +81,13 @@ impl Expected {
                 repository: None,
             };
             installs.insert(archived.build.name.clone(), build);
+        }
+        for update in plan.gateiron_installs() {
+            let build = Build {
+                version: update.version.clone(),
+                repository: None,
+            };
+            installs.insert(update.name.clone(), build);
         }
         Self { installs, removes }
     }

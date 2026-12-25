@@ -11,17 +11,9 @@ use saferupdate_core::plan::{ArchivedBuild, HoldReason, Plan, Status};
 use saferupdate_core::planner::Local;
 use saferupdate_core::rules::Rules;
 use saferupdate_core::sources::NewsItem;
-use support::{Machine, Pkg, Recorded, days_ago, foreign, holds, installs, pkg};
+use support::{Machine, Pkg, Recorded, days_ago, foreign, holds, installs, pkg, rules_with};
 
 const DAY: i64 = 86_400;
-
-/// The rules as shipped, with `overrides` as /etc/saferupdate.conf.
-fn rules_with(overrides: &str) -> Rules {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("saferupdate.conf");
-    std::fs::write(&path, overrides).unwrap();
-    Rules::from_files(&dir.path().join("absent.toml"), &path).unwrap()
-}
 
 fn waits_for(plan: &Plan, name: &str) -> String {
     match holds(plan, name) {

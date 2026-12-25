@@ -7,6 +7,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_call:
 
 permissions:
   contents: read
@@ -43,6 +44,10 @@ jobs:
       # checkout trusts the workspace only during its own step; it is owned by the runner, not root
       - name: Trust the workspace
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      - name: Check the tag is the version
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: sh ci/check-tag.sh "$GITHUB_REF_NAME"
 
       - name: cargo fmt
         run: cargo fmt --all --check
@@ -86,4 +91,14 @@ jobs:
         run: git ls-files -z '*.sh' | xargs -0 shellcheck -s sh
 
       - name: Package
-        run: sh ci/arch/check-package.sh
+        run: sh ci/check-package.sh saferupdate.pkg.tar.zst
+
+      - name: Keep the package for the release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package
+          path: saferupdate.pkg.tar.zst
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0

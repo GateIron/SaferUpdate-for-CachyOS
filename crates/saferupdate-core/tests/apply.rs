@@ -19,7 +19,7 @@
 mod support;
 
 use saferupdate_core::apply::{Progress, Step, Update};
-use saferupdate_core::plan::HoldReason;
+use saferupdate_core::plan::{HoldReason, Unsigned};
 use saferupdate_core::record::{Installed, LastRun, Outcome};
 use saferupdate_core::rules::Rules;
 use saferupdate_core::sources::{Issue, Sources, Tracker, Unavailable};
@@ -30,7 +30,7 @@ use std::process::Command;
 use std::sync::{Mutex, MutexGuard, PoisonError, mpsc};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use support::{Machine, Recorded, Sandbox, pass_signals, pkg, write_repo};
+use support::{Machine, Recorded, Sandbox, Signer, pass_signals, pkg, write_repo};
 
 const LAST_RUN_SCHEMA: &str = include_str!("../../../schema/last-run.schema.json");
 
@@ -335,6 +335,7 @@ fn run_moved(sandbox: &Sandbox, offered: Vec<support::Pkg>) -> LastRun {
         aur: &mut recorded.aur,
         news: &mut recorded.news,
         hardware: &mut recorded.hardware,
+        releases: &mut recorded.releases,
     };
     let record = update(sandbox, &rules).run(sources);
     assert_follows_schema(&record);
@@ -515,6 +516,97 @@ fn an_archived_build_signed_by_a_trusted_key_installs() {
 
     assert_eq!(record.outcome, Outcome::Installed, "{record:#?}");
     assert_eq!(sandbox.installed("linux-test").as_deref(), Some("2-1"));
+}
+
+/// Logout Screen Plus 0.7.0 installed, its signed release 0.8.0 served
+/// over HTTP under GitHub's paths, and an upgrade to what it depends on.
+/// Temporary, with the rules' `[gateiron]`.
+fn gateiron_release(options: &[&str], signer: &Signer) -> (Sandbox, Recorded) {
+    const LATEST: &str = "https://github.com/GateIron/Logout-Screen-Plus/releases/latest/download/logout-screen-plus.pkg.tar.zst";
+    const RELEASE: &str =
+        "/GateIron/Logout-Screen-Plus/releases/download/v0.8.0/logout-screen-plus.pkg.tar.zst";
+    let sandbox = Machine::new()
+        .installed([
+            pkg("logout-screen-plus", "0.7.0-1").depends("plasma-workspace"),
+            pkg("plasma-workspace", "1-1"),
+        ])
+        .repo("extra", [pkg("plasma-workspace", "1-1")])
+        .mirror("extra", [pkg("plasma-workspace", "2-1")])
+        .sandbox(&[None], options);
+    let package = pkg("logout-screen-plus", "0.8.0-1").depends("plasma-workspace>=2");
+    let built = package.build();
+    let file = sandbox.path(&format!("mirror{RELEASE}"));
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(&file, &built).unwrap();
+    fs::write(format!("{}.sig", file.display()), signer.sign(&built)).unwrap();
+    let recorded = Recorded::new()
+        .redirect(LATEST, &format!("https://github.com{RELEASE}"))
+        .releases_served_by(&sandbox.servers[0].url());
+    (sandbox, recorded)
+}
+
+/// Under the level pacman.conf ships for files it is handed, which checks
+/// a signature it finds beside one against pacman's keyring.
+#[test]
+#[ignore = "installs packages: root in a throwaway container only"]
+fn a_signed_gateiron_release_installs_with_the_upgrade() {
+    let _serial = installing();
+    let signer = Signer::new();
+    let (sandbox, mut recorded) = gateiron_release(&["LocalFileSigLevel = Optional"], &signer);
+    let rules = signer.rules();
+
+    let record = update(&sandbox, &rules).run(recorded.sources());
+
+    assert_follows_schema(&record);
+    assert_eq!(record.outcome, Outcome::Installed, "{record:#?}");
+    assert_eq!(
+        sandbox.installed("logout-screen-plus").as_deref(),
+        Some("0.8.0-1")
+    );
+    assert_eq!(
+        sandbox.installed("plasma-workspace").as_deref(),
+        Some("2-1")
+    );
+    assert_eq!(sandbox.locks_left(), Vec::<std::path::PathBuf>::new());
+}
+
+/// GateIron's key vouches for the release, and pacman's policy for files
+/// it is handed still applies: where that wants a signature its own
+/// keyring trusts, the release waits and the rest of the update installs.
+#[test]
+#[ignore = "installs packages: root in a throwaway container only"]
+fn a_gateiron_release_waits_where_pacman_requires_signed_files() {
+    let _serial = installing();
+    let signer = Signer::new();
+    let (sandbox, mut recorded) =
+        gateiron_release(&["LocalFileSigLevel = PackageRequired"], &signer);
+    let rules = signer.rules();
+
+    let record = update(&sandbox, &rules).run(recorded.sources());
+
+    assert_follows_schema(&record);
+    assert_eq!(record.outcome, Outcome::Installed, "{record:#?}");
+    assert_eq!(
+        record.installed,
+        [installed("plasma-workspace", Some("1-1"), "2-1")]
+    );
+    assert!(
+        matches!(
+            record.held[0].reason,
+            HoldReason::UnsignedRelease {
+                problem: Unsigned::KeyringRequired
+            }
+        ),
+        "{record:#?}"
+    );
+    assert_eq!(
+        sandbox.installed("logout-screen-plus").as_deref(),
+        Some("0.7.0-1")
+    );
+    assert_eq!(
+        sandbox.installed("plasma-workspace").as_deref(),
+        Some("2-1")
+    );
 }
 
 /// Signs `file` with a key made here, which pacman's keyring in the sandbox

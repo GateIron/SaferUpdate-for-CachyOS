@@ -33,3 +33,9 @@ SPDX-License-Identifier = "GPL-3.0-or-later"
 path = "autotests/data/**"
 SPDX-FileCopyrightText = "2026 GateIron, LLC"
 SPDX-License-Identifier = "GPL-3.0-or-later"
+
+[[annotations]]
+# makepkg writes it whole, and it has no comments.
+path = "ci/aur/.SRCINFO"
+SPDX-FileCopyrightText = "2026 GateIron, LLC"
+SPDX-License-Identifier = "0BSD"

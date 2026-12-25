@@ -1,0 +1,217 @@
+// SPDX-FileCopyrightText: 2026 GateIron, LLC
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Temporary, with the rules' `[gateiron]`: updates to GateIron's own
+//! packages from their newest releases, on small made-up machines through
+//! the real libalpm, with GitHub's redirects as recorded and releases
+//! signed by keys made for each test.
+
+mod support;
+
+use saferupdate_core::plan::{Built, HoldReason, Origin, Plan, Status, Unsigned};
+use saferupdate_core::rules::Rules;
+use support::{Machine, Pkg, Recorded, Signer, days_ago, foreign, pkg};
+
+const LATEST: &str = "https://github.com/GateIron/Logout-Screen-Plus/releases/latest/download/logout-screen-plus.pkg.tar.zst";
+const RELEASE: &str = "https://github.com/GateIron/Logout-Screen-Plus/releases/download/v0.8.0/logout-screen-plus.pkg.tar.zst";
+
+/// Logout Screen Plus 0.7.0 installed, beside a Qt whose new series waits.
+fn machine() -> Machine {
+    with_installed("0.7.0-1")
+}
+
+/// Logout Screen Plus `version` installed, beside a Qt whose new series
+/// waits.
+fn with_installed(version: &str) -> Machine {
+    Machine::new()
+        .installed([
+            pkg("logout-screen-plus", version),
+            pkg("qt6-base", "6.12.1-1"),
+            pkg("plasma-workspace", "6.5.0-1"),
+        ])
+        .repo(
+            "extra",
+            [
+                pkg("qt6-base", "6.13.0-1").built(days_ago(2)),
+                pkg("plasma-workspace", "6.5.0-1"),
+            ],
+        )
+}
+
+/// Its release 0.8.0, depending on what the package says.
+fn release(package: &Pkg) -> Recorded {
+    Recorded::new()
+        .redirect(LATEST, RELEASE)
+        .release_file(RELEASE, package.build())
+}
+
+/// The release, signed by `signer`.
+fn signed(package: &Pkg, signer: &Signer) -> Recorded {
+    let built = package.build();
+    release(package).release_file(&format!("{RELEASE}.sig"), signer.sign(&built))
+}
+
+fn lsp() -> Pkg {
+    pkg("logout-screen-plus", "0.8.0-1").depends("plasma-workspace")
+}
+
+fn status(plan: &Plan) -> &Status {
+    &foreign(plan, "logout-screen-plus").status
+}
+
+fn unsigned(problem: Unsigned) -> Status {
+    Status::Hold {
+        reason: HoldReason::UnsignedRelease { problem },
+    }
+}
+
+#[test]
+fn a_signed_release_installs_as_an_update_from_gateiron() {
+    let signer = Signer::new();
+    let mut recorded = signed(&lsp(), &signer);
+
+    let plan = machine().plan_with(&signer.rules(), &mut recorded);
+
+    let entry = foreign(&plan, "logout-screen-plus");
+    assert_eq!(entry.status, Status::Install);
+    assert_eq!(entry.update.origin, Origin::GateIron);
+    assert_eq!(entry.update.built, Built::Prebuilt);
+    assert_eq!(entry.update.version, "0.8.0-1");
+    assert_eq!(entry.update.from, "0.7.0-1");
+    assert_eq!(entry.update.depends, ["plasma-workspace"]);
+    let file = entry.update.file.as_deref().expect("the release's file");
+    assert_eq!(std::fs::read(file).unwrap(), lsp().build());
+    assert_eq!(plan.gateiron_installs().count(), 1);
+    assert_eq!(plan.builds().count(), 0, "nothing is built");
+}
+
+#[test]
+fn a_release_waits_when_it_depends_on_a_held_package() {
+    let signer = Signer::new();
+    let package = lsp().depends("qt6-base>=6.13");
+
+    let plan = machine().plan_with(&signer.rules(), &mut signed(&package, &signer));
+
+    assert_eq!(
+        status(&plan),
+        &Status::Hold {
+            reason: HoldReason::DependsOnHeld {
+                waits_for: "qt6-base".to_owned(),
+                dependency: "qt6-base>=6.13".to_owned(),
+            },
+        }
+    );
+    assert_eq!(plan.gateiron_installs().count(), 0);
+}
+
+#[test]
+fn a_release_no_newer_than_the_package_is_not_downloaded() {
+    let signer = Signer::new();
+    let mut recorded = signed(&lsp(), &signer);
+
+    let plan = with_installed("0.8.0-1").plan_with(&signer.rules(), &mut recorded);
+
+    assert_eq!(plan.foreign(), []);
+    assert_eq!(recorded.releases.downloads, 0);
+}
+
+#[test]
+fn without_a_key_in_the_rules_every_release_waits_undownloaded() {
+    let signer = Signer::new();
+    let mut recorded = signed(&lsp(), &signer);
+
+    let plan = machine().plan_with(&Rules::default(), &mut recorded);
+
+    assert_eq!(status(&plan), &unsigned(Unsigned::NoKey));
+    assert_eq!(recorded.releases.downloads, 0);
+}
+
+/// pacman would refuse the file, which no key in its keyring signed.
+#[test]
+fn a_release_waits_undownloaded_where_pacman_requires_signed_files() {
+    let signer = Signer::new();
+    let mut recorded = signed(&lsp(), &signer);
+    let machine = machine().local_file_sig_level(&["PackageRequired"]);
+
+    let plan = machine.plan_with(&signer.rules(), &mut recorded);
+
+    assert_eq!(status(&plan), &unsigned(Unsigned::KeyringRequired));
+    assert_eq!(recorded.releases.downloads, 0);
+}
+
+#[test]
+fn a_release_without_a_signature_waits() {
+    let signer = Signer::new();
+
+    let plan = machine().plan_with(&signer.rules(), &mut release(&lsp()));
+
+    assert_eq!(status(&plan), &unsigned(Unsigned::NoSignature));
+}
+
+#[test]
+fn a_release_signed_by_another_key_waits_and_is_not_kept() {
+    let (signer, stranger) = (Signer::new(), Signer::new());
+    let mut recorded = signed(&lsp(), &stranger);
+
+    let plan = machine().plan_with(&signer.rules(), &mut recorded);
+
+    assert_eq!(status(&plan), &unsigned(Unsigned::BadSignature));
+    // A file replaced in the release then downloads afresh.
+    assert_eq!(recorded.releases.kept(), Vec::<std::path::PathBuf>::new());
+}
+
+/// gpgv accepts a signature by an expired key, saying EXPKEYSIG.
+#[test]
+fn a_release_signed_by_an_expired_key_waits() {
+    let signer = Signer::expired();
+
+    let plan = machine().plan_with(&signer.rules(), &mut signed(&lsp(), &signer));
+
+    assert_eq!(status(&plan), &unsigned(Unsigned::BadSignature));
+}
+
+#[test]
+fn a_release_changed_after_it_was_signed_waits() {
+    let signer = Signer::new();
+    let signature = signer.sign(&lsp().build());
+    let mut recorded = release(&lsp().depends("something-else"))
+        .release_file(&format!("{RELEASE}.sig"), signature);
+
+    let plan = machine().plan_with(&signer.rules(), &mut recorded);
+
+    assert_eq!(status(&plan), &unsigned(Unsigned::BadSignature));
+}
+
+#[test]
+fn a_release_holding_another_package_is_not_installed() {
+    let signer = Signer::new();
+    let other = pkg("logout-screen-plus", "0.9.0-1");
+
+    let plan = machine().plan_with(&signer.rules(), &mut signed(&other, &signer));
+
+    assert_eq!(plan.foreign(), []);
+    assert!(
+        plan.warnings()
+            .iter()
+            .any(|warning| warning.contains("v0.8.0")),
+        "{:?}",
+        plan.warnings()
+    );
+}
+
+#[test]
+fn a_listed_package_never_updates_from_the_aur() {
+    let signer = Signer::new();
+    let mut recorded = Recorded::new().in_aur("logout-screen-plus", "9.0.0-1", &[], &[]);
+
+    let plan = machine().plan_with(&signer.rules(), &mut recorded);
+
+    assert_eq!(plan.foreign(), []);
+    assert!(
+        plan.warnings()
+            .iter()
+            .any(|warning| warning.contains("logout-screen-plus could not be read")),
+        "{:?}",
+        plan.warnings()
+    );
+}

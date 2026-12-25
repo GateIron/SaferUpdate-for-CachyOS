@@ -8,14 +8,15 @@
 //! problem in waits, with the reason. That repeats until the package manager
 //! accepts what is left.
 //!
-//! Updates to foreign packages come from the AUR. What they need from the
-//! repositories is added to the upgrade the same way, and what they cannot
-//! have makes them wait. A library that drops a soname a foreign package
-//! needs installs only with that package built again; while the build
-//! waits, so does the library.
+//! Updates to foreign packages come from the AUR, and for now GateIron's
+//! own from their releases. What they need from the repositories is added
+//! to the upgrade the same way, and what they cannot have makes them wait.
+//! A library that drops a soname a foreign package needs installs only with
+//! that package built again; while the build waits, so does the library.
 
 use crate::Error;
 use crate::foreign;
+use crate::gateiron;
 use crate::plan::{
     ArchivedBuild, ArchivedEntry, ForeignEntry, ForeignUpdate, HoldReason, Need, PendingUpgrade,
     Plan, PlanEntry, Rebuild, Status,
@@ -73,6 +74,11 @@ pub trait PackageManager {
 
     /// The file names of the libraries installed packages have.
     fn libraries(&self) -> BTreeSet<String>;
+
+    /// Whether the package manager refuses a package file it is handed
+    /// unless signed by a key it trusts itself: pacman's
+    /// `LocalFileSigLevel`.
+    fn requires_signed_files(&self) -> bool;
 }
 
 /// What a full upgrade would change, and what it would leave as it is.
@@ -246,12 +252,17 @@ pub fn plan(
         .duration_since(UNIX_EPOCH)
         .map_or(0, |since| since.as_secs().try_into().unwrap_or(i64::MAX));
     let foreign::Found {
-        updates,
-        barred,
+        mut updates,
+        mut barred,
         mut held,
         from_aur,
         mut warnings,
     } = foreign::updates(&pending, manager, rules, sources.aur, local);
+    // Temporary, with the rules' [gateiron].
+    let released = gateiron::updates(&pending, manager, rules, sources.releases);
+    updates.extend(released.updates);
+    barred.extend(released.barred);
+    warnings.extend(released.warnings);
     let (news, unread) = unread_news(rules, &mut sources, now, local, &pending, &updates);
     warnings.extend(unread);
     let Pending { offers, kept } = pending;
@@ -685,8 +696,8 @@ mod tests {
     use crate::plan::{ArchivedBuild, Change, Need, PendingUpgrade, Plan};
     use crate::rules::Rules;
     use crate::sources::{
-        Archive, Aur, AurPackage, Hardware, History, Issue, News, NewsItem, PciDevice, Published,
-        Sources, Tracker, Unavailable,
+        Archive, Aur, AurPackage, Downloaded, Hardware, History, Issue, News, NewsItem, PciDevice,
+        Published, Release, Releases, Sources, Tracker, Unavailable,
     };
     use std::collections::{BTreeMap, BTreeSet};
     use std::path::Path;
@@ -739,6 +750,16 @@ mod tests {
         }
     }
 
+    impl Releases for Silent {
+        fn latest(&mut self, latest: &str) -> Result<Release, Unavailable> {
+            Err(Unavailable::new(latest, "silent"))
+        }
+
+        fn download(&mut self, release: &Release) -> Result<Downloaded, Unavailable> {
+            Err(Unavailable::new(&release.url, "silent"))
+        }
+    }
+
     fn plan(manager: &mut impl PackageManager) -> Result<Plan, Error> {
         let sources = Sources {
             tracker: &mut Silent,
@@ -747,6 +768,7 @@ mod tests {
             aur: &mut Silent,
             news: &mut Silent,
             hardware: &mut Silent,
+            releases: &mut Silent,
         };
         super::plan(
             manager,
@@ -837,6 +859,10 @@ mod tests {
 
         fn libraries(&self) -> BTreeSet<String> {
             BTreeSet::new()
+        }
+
+        fn requires_signed_files(&self) -> bool {
+            false
         }
     }
 

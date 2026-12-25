@@ -2,4 +2,4 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 # Names, not code: without these, pedantic's doc_markdown wants them in backticks.
-doc-valid-idents = ["CachyOS", "SaferUpdate", ".."]
+doc-valid-idents = ["CachyOS", "GateIron", "OpenPGP", "SaferUpdate", ".."]

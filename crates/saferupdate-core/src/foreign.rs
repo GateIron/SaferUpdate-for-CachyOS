@@ -11,7 +11,7 @@
 //! changed since the version installed, or that no one maintains, waits for
 //! a person.
 
-use crate::plan::{Built, ForeignUpdate, HoldReason, Rebuild};
+use crate::plan::{Built, ForeignUpdate, HoldReason, Origin, Rebuild};
 use crate::planner::{Kept, Local, Offer, PackageManager, Pending};
 use crate::rules::Rules;
 use crate::sources::{Aur, AurPackage, Maintainers, Seen};
@@ -19,9 +19,6 @@ use alpm::{Dep, Depend, vercmp};
 use alpm_utils::depends::satisfies_provide;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
-
-/// Where the foreign updates come from in the plan.
-const ORIGIN: &str = "aur";
 
 /// A soname a library's installed build provides and its new build does
 /// not.
@@ -61,7 +58,7 @@ pub(crate) fn updates(
     aur: &mut dyn Aur,
     local: &mut Local,
 ) -> Found {
-    let foreign: Vec<&Kept> = pending.kept.iter().filter(|kept| kept.foreign).collect();
+    let foreign = from_the_aur(pending, rules);
     if foreign.is_empty() {
         return Found::default();
     }
@@ -167,6 +164,17 @@ pub(crate) fn updates(
     found
 }
 
+/// The foreign packages `pending` keeps that update from the AUR: all but
+/// GateIron's own, which update from their releases alone, so that a
+/// package given one of their names in the AUR cannot take them over.
+fn from_the_aur<'p>(pending: &'p Pending, rules: &Rules) -> Vec<&'p Kept> {
+    pending
+        .kept
+        .iter()
+        .filter(|kept| kept.foreign && !rules.is_gateiron(&kept.name))
+        .collect()
+}
+
 /// Whether `name` is a single path component: one a path joined with it
 /// stays inside the directory.
 pub(crate) fn is_component(name: &str) -> bool {
@@ -194,7 +202,7 @@ fn update(
         base: answer.package_base.clone(),
         version: answer.version.clone(),
         from: kept.build.version.clone(),
-        origin: ORIGIN.to_owned(),
+        origin: Origin::Aur,
         built,
         depends: answer.depends.clone(),
         make_depends: answer
@@ -207,6 +215,7 @@ fn update(
         maintainer: answer.maintainer.clone(),
         comaintainers: answer.comaintainers.clone(),
         last_modified: answer.last_modified,
+        file: None,
     }
 }
 

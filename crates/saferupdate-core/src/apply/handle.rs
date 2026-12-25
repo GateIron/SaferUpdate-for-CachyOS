@@ -205,7 +205,7 @@ pub(super) struct Added {
 
 impl Transaction<'_> {
     /// Adds what the plan installs: the upgrade, the packages it adds, and
-    /// the archived builds, from their files.
+    /// the archived builds and GateIron's releases, from their files.
     pub(super) fn add_plan(&self, plan: &Plan, archived: &[String]) -> Result<(), Error> {
         self.sync_sysupgrade(false).map_err(Error::Transaction)?;
         let added: Vec<String> = plan
@@ -222,6 +222,21 @@ impl Transaction<'_> {
         for path in archived {
             let package = self
                 .pkg_load(path.as_str(), true, level)
+                .map_err(Error::Download)?;
+            self.trans_add_pkg(package)
+                .map_err(|refused| Error::Transaction(refused.error))?;
+        }
+        // Downloaded from a release, but loaded as pacman -U loads a file:
+        // its signature by GateIron's own key, which pacman's keyring has
+        // no reason to hold, was checked while planning.
+        let level = self.local_file_siglevel();
+        for path in plan
+            .gateiron_installs()
+            .filter_map(|update| update.file.as_ref())
+        {
+            let file = path.to_string_lossy();
+            let package = self
+                .pkg_load(&*file, true, level)
                 .map_err(Error::Download)?;
             self.trans_add_pkg(package)
                 .map_err(|refused| Error::Transaction(refused.error))?;

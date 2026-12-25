@@ -3,18 +3,20 @@
 
 //! The sources, read live over HTTPS: CachyOS's kernel tracker through
 //! GitHub's REST API, CachyOS's and Arch's archives through their directory
-//! listings, the AUR through its RPC interface, and the news through its
-//! RSS feeds; and the machine's hardware. Each answer is read once a run. The tracker's pages
-//! can be kept between runs, and are then used again while they are as fresh
-//! as the rules ask, and after that asked for again only if they changed.
+//! listings, the AUR through its RPC interface, the news through its RSS
+//! feeds, and GateIron's releases through GitHub's redirects; and the
+//! machine's hardware. Each answer is read once a run. The tracker's pages
+//! can be kept between runs, and are then used again while they are as
+//! fresh as the rules ask, and after that asked for again only if they
+//! changed.
 
 use crate::hardware::Sysfs;
 use crate::plan::ArchivedBuild;
 use crate::planner::Relations;
 use crate::rules::Rules;
 use crate::sources::{
-    Archive, Aur, AurPackage, History, Issue, News, NewsItem, Published, Sources, Tracker,
-    Unavailable,
+    Archive, Aur, AurPackage, Downloaded, History, Issue, News, NewsItem, Published, Release,
+    Releases, Sources, Tracker, Unavailable,
 };
 use curl::easy::{Easy, List};
 use jiff::Timestamp;
@@ -24,7 +26,9 @@ use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
-use std::io;
+use std::ffi::OsString;
+use std::fs::{self, File};
+use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -39,6 +43,16 @@ const MAX_ISSUE_PAGES: usize = 10;
 const MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
 
 const MAX_REDIRECTS: usize = 5;
+
+/// The most read of a package from a release, far more than GateIron's
+/// need.
+const MAX_PACKAGE_BYTES: usize = 256 * 1024 * 1024;
+
+/// The longest a request may take.
+const TIMEOUT: Duration = Duration::from_secs(60);
+
+/// The longest a package from a release may take to download.
+const PACKAGE_TIMEOUT: Duration = Duration::from_secs(600);
 
 /// GitHub's REST API, where the tracker is read and its pages lead.
 const GITHUB_API: &str = "https://api.github.com/";
@@ -60,6 +74,7 @@ pub struct Web {
     aur: AurRpc,
     news: Feeds,
     hardware: Sysfs,
+    releases: GitHubReleases,
 }
 
 impl Web {
@@ -98,15 +113,27 @@ impl Web {
                 read: HashMap::new(),
             },
             hardware: Sysfs::default(),
+            releases: GitHubReleases {
+                asking: Http::default(),
+                downloading: Http {
+                    timeout: PACKAGE_TIMEOUT,
+                    ..Http::default()
+                },
+                kept: None,
+                scratch: None,
+                failed: Vec::new(),
+            },
         }
     }
 
     /// Keeps the tracker's pages in `dir` between runs, so that they are
     /// used again while fresh, and a page is sent again only when it has
-    /// changed.
+    /// changed; and keeps there what GateIron's releases download, so that
+    /// each downloads once.
     #[must_use]
     pub fn keeping_in(mut self, dir: &Path) -> Self {
         self.tracker.kept = Some(dir.join("tracker.json"));
+        self.releases.kept = Some(dir.join("gateiron"));
         self
     }
 
@@ -119,6 +146,7 @@ impl Web {
             aur: &mut self.aur,
             news: &mut self.news,
             hardware: &mut self.hardware,
+            releases: &mut self.releases,
         }
     }
 
@@ -137,6 +165,7 @@ impl Web {
             .chain(history.filter_map(|read| read.as_ref().err()))
             .chain(&self.aur.failed)
             .chain(news.filter_map(|read| read.as_ref().err()))
+            .chain(&self.releases.failed)
             .collect();
         failures.sort_by(|a, b| a.location.cmp(&b.location));
         failures
@@ -467,6 +496,108 @@ fn percent_encode(text: &str) -> String {
         .collect()
 }
 
+/// GateIron's releases on GitHub, read through the redirect GitHub answers
+/// `releases/latest/download/` with. Temporary, with [`Releases`].
+struct GitHubReleases {
+    /// For where `releases/latest` leads.
+    asking: Http,
+    downloading: Http,
+    /// Where downloads are kept between runs, if they are.
+    kept: Option<PathBuf>,
+    /// Where they are kept otherwise, for as long as this lives.
+    scratch: Option<tempfile::TempDir>,
+    failed: Vec<Unavailable>,
+}
+
+impl Releases for GitHubReleases {
+    fn latest(&mut self, latest: &str) -> Result<Release, Unavailable> {
+        let answer = self
+            .asking
+            .location(latest)
+            .map_err(|failure| failure.at(latest))
+            .and_then(|location| {
+                Release::from_redirect(latest, &location).ok_or_else(|| {
+                    Unavailable::new(
+                        latest,
+                        format!("it leads to {location}, which is not a release of it"),
+                    )
+                })
+            });
+        if let Err(unavailable) = &answer {
+            self.failed.push(unavailable.clone());
+        }
+        answer
+    }
+
+    fn download(&mut self, release: &Release) -> Result<Downloaded, Unavailable> {
+        let answer = self.fetch(release);
+        if let Err(unavailable) = &answer {
+            self.failed.push(unavailable.clone());
+        }
+        answer
+    }
+}
+
+impl GitHubReleases {
+    /// Downloads `release`'s file, unless it is kept already, and its
+    /// signature afresh, as `DIR/TAG/FILE` and `FILE.signature` beside it,
+    /// and forgets the other releases of the file.
+    fn fetch(&mut self, release: &Release) -> Result<Downloaded, Unavailable> {
+        let failed = |error: io::Error| Unavailable::new(&release.url, error);
+        let (_, name) = release
+            .url
+            .rsplit_once('/')
+            .ok_or_else(|| Unavailable::new(&release.url, "it names no file"))?;
+        let dir = match (&self.kept, &mut self.scratch) {
+            (Some(kept), _) => kept.clone(),
+            (None, Some(scratch)) => scratch.path().to_owned(),
+            (None, scratch @ None) => scratch
+                .insert(tempfile::tempdir().map_err(failed)?)
+                .path()
+                .to_owned(),
+        };
+        forget_other_releases(&dir, &release.tag, name);
+        let file = dir.join(&release.tag).join(name);
+        if !file.is_file() {
+            self.downloading
+                .download(&release.url, &file)
+                .map_err(|failure| failure.at(&release.url))?;
+        }
+        // Not FILE.sig, which libalpm would check against pacman's keyring
+        // as it loads the file, and refuse.
+        let signature = dir.join(&release.tag).join(format!("{name}.signature"));
+        let signature_url = format!("{}.sig", release.url);
+        let signature = match self.downloading.download(&signature_url, &signature) {
+            Ok(()) => Some(signature),
+            Err(Failure::NotFound) => {
+                let _ = fs::remove_file(&signature);
+                None
+            }
+            Err(failure) => return Err(failure.at(&signature_url)),
+        };
+        Ok(Downloaded { file, signature })
+    }
+}
+
+/// Removes what is kept in `dir` of releases of the file `name` other than
+/// `tag`.
+fn forget_other_releases(dir: &Path, tag: &str, name: &str) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if entry.file_name() == tag {
+            continue;
+        }
+        let release = entry.path();
+        for file in [name.to_owned(), format!("{name}.signature")] {
+            let _ = fs::remove_file(release.join(file));
+        }
+        // Left while it keeps another package's release.
+        let _ = fs::remove_dir(&release);
+    }
+}
+
 /// News feeds, in RSS.
 struct Feeds {
     http: Http,
@@ -646,6 +777,10 @@ fn parse_issues(body: &[u8]) -> Result<Vec<Issue>, serde_json::Error> {
 /// What a package file's `.PKGINFO` says that the rules read.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct PkgInfo {
+    /// The package's name.
+    pub name: String,
+    /// Its version.
+    pub version: String,
     /// When it was built, in seconds since the Unix epoch.
     pub built: i64,
     /// How it relates to other packages.
@@ -659,6 +794,8 @@ impl PkgInfo {
         for (key, value) in text.lines().filter_map(|line| line.split_once(" = ")) {
             let value = value.to_owned();
             match key {
+                "pkgname" => pkginfo.name = value,
+                "pkgver" => pkginfo.version = value,
                 "builddate" => pkginfo.built = value.parse().unwrap_or_default(),
                 "pkgbase" => relations.base = value,
                 "group" => relations.groups.push(value),
@@ -668,6 +805,26 @@ impl PkgInfo {
             }
         }
         pkginfo
+    }
+
+    /// What the `.PKGINFO` of the package file at `path` says.
+    ///
+    /// # Errors
+    ///
+    /// When the file cannot be read, or is not a package.
+    pub fn read(path: &Path) -> io::Result<Self> {
+        let mut file = File::open(path)?;
+        let mut reader = PkgInfoReader::new()?;
+        let mut chunk = vec![0; 64 * 1024];
+        loop {
+            let read = io::Read::read(&mut file, &mut chunk)?;
+            if read == 0 {
+                return Err(missing());
+            }
+            if let Some(pkginfo) = reader.feed(&chunk[..read])? {
+                return Ok(pkginfo);
+            }
+        }
     }
 }
 
@@ -792,6 +949,8 @@ struct Http {
     easy: Easy,
     /// A form to send with the next requests, which are then posts.
     form: Option<String>,
+    /// The longest a request may take.
+    timeout: Duration,
 }
 
 impl Default for Http {
@@ -799,6 +958,7 @@ impl Default for Http {
         Self {
             easy: Easy::new(),
             form: None,
+            timeout: TIMEOUT,
         }
     }
 }
@@ -943,6 +1103,49 @@ impl Http {
         })
     }
 
+    /// Where `url` redirects to, asking only once and reading no answer.
+    fn location(&mut self, url: &str) -> Result<String, Failure> {
+        match self.fetch(url, &[], None, &mut |_| false)? {
+            Fetched::Redirect(to) => Ok(to),
+            _ => Err(Failure::unavailable(url, "it does not redirect")),
+        }
+    }
+
+    /// Downloads what is at `url` to `path`, whole or not at all.
+    fn download(&mut self, url: &str, path: &Path) -> Result<(), Failure> {
+        let failed = |error: io::Error| Failure::unavailable(url, error);
+        let mut partial = OsString::from(path.as_os_str());
+        partial.push(".part");
+        let partial = PathBuf::from(partial);
+        if let Some(dir) = path.parent() {
+            fs::create_dir_all(dir).map_err(failed)?;
+        }
+        let mut file = File::create(&partial).map_err(failed)?;
+        let mut written = 0;
+        let mut error = None;
+        let fetched = self.request(url, &[], None, &mut |data| {
+            written += data.len();
+            if written > MAX_PACKAGE_BYTES {
+                return false;
+            }
+            file.write_all(data).map_err(|e| error = Some(e)).is_ok()
+        });
+        let finished = fetched.and_then(|_| match error {
+            Some(error) => Err(failed(error)),
+            None if written > MAX_PACKAGE_BYTES => {
+                Err(Failure::unavailable(url, "the file is too large"))
+            }
+            None => file
+                .sync_all()
+                .and_then(|()| fs::rename(&partial, path))
+                .map_err(failed),
+        });
+        if finished.is_err() {
+            let _ = fs::remove_file(&partial);
+        }
+        finished
+    }
+
     /// The `.PKGINFO` of the package file at `url`, reading no further.
     fn pkginfo(&mut self, url: &str) -> Result<PkgInfo, Failure> {
         let mut reader = PkgInfoReader::new().map_err(|error| Failure::unavailable(url, error))?;
@@ -1012,7 +1215,7 @@ impl Http {
         easy.useragent(USER_AGENT).map_err(unavailable)?;
         easy.connect_timeout(Duration::from_secs(15))
             .map_err(unavailable)?;
-        easy.timeout(Duration::from_secs(60)).map_err(unavailable)?;
+        easy.timeout(self.timeout).map_err(unavailable)?;
         let mut list = List::new();
         for header in headers {
             list.append(header).map_err(unavailable)?;
@@ -1086,8 +1289,8 @@ fn now() -> i64 {
 mod tests {
     use super::{
         Failure, Headers, Http, Listed, Page, Pages, PkgInfo, PkgInfoReader, autoindex_listing,
-        fancy_listing, next_link, parse_aur_info, parse_issues, parse_rss, percent_decode,
-        percent_encode, version_of, without_tags,
+        fancy_listing, forget_other_releases, next_link, parse_aur_info, parse_issues, parse_rss,
+        percent_decode, percent_encode, version_of, without_tags,
     };
     use crate::planner::Relations;
     use crate::sources::Issue;
@@ -1100,6 +1303,30 @@ mod tests {
     const AUR_INFO: &[u8] = include_bytes!("../tests/fixtures/aur-info.json");
     const ARCH_NEWS: &str = include_str!("../tests/fixtures/arch-news.xml");
     const CACHYOS_RSS: &str = include_str!("../tests/fixtures/cachyos-rss.xml");
+
+    #[test]
+    fn a_new_release_forgets_the_file_s_other_releases_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = |tag: &str, name: &str| dir.path().join(tag).join(name);
+        for (tag, name) in [
+            ("v1", "lsp.pkg.tar.zst"),
+            ("v1", "lsp.pkg.tar.zst.signature"),
+            ("v1", "other.pkg.tar.zst"),
+            ("v0", "lsp.pkg.tar.zst"),
+            ("v2", "lsp.pkg.tar.zst"),
+        ] {
+            std::fs::create_dir_all(file(tag, "")).unwrap();
+            std::fs::write(file(tag, name), name).unwrap();
+        }
+
+        forget_other_releases(dir.path(), "v2", "lsp.pkg.tar.zst");
+
+        assert!(file("v2", "lsp.pkg.tar.zst").exists());
+        assert!(file("v1", "other.pkg.tar.zst").exists());
+        assert!(!file("v1", "lsp.pkg.tar.zst").exists());
+        assert!(!file("v1", "lsp.pkg.tar.zst.signature").exists());
+        assert!(!dir.path().join("v0").exists());
+    }
 
     #[test]
     fn the_aur_answer_gives_each_package_with_what_building_it_needs() {
@@ -1525,6 +1752,8 @@ mod tests {
         assert_eq!(
             read.unwrap(),
             Some(PkgInfo {
+                name: "linux-cachyos-nvidia-open".to_owned(),
+                version: "7.3.9-1".to_owned(),
                 built: 1_797_000_000,
                 relations: Relations {
                     base: "linux-cachyos".to_owned(),

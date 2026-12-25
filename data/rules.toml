@@ -182,6 +182,25 @@ build_memory_mib = 8192
 build_tasks = 4096
 prebuilt_suffixes = ["-bin"]
 
+# Temporary, until SaferUpdate and Logout Screen Plus are on the AUR, when
+# this table and what reads it go. GateIron's own packages update from
+# their newest release on GitHub, as packages built elsewhere: each waits
+# when it is built on a package that waits. A release installs only signed
+# by one of these keys (armored, as gpg --armor --export writes them),
+# which vouch for these packages and nothing else, where a key added to
+# pacman's keyring would vouch for any; with none, the packages wait. A
+# key stops counting when it expires, or once its revocation certificate
+# is added here: nothing else tells gpgv it was revoked. When pacman's
+# LocalFileSigLevel accepts only packages signed by a key in its own
+# keyring, the packages wait too. One listed here never updates from the
+# AUR, whatever has its name there. saferupdate is listed once its
+# repository is public: a private one's releases need signing in.
+[gateiron]
+keys = ""
+packages = [
+    { name = "logout-screen-plus", url = "https://github.com/GateIron/Logout-Screen-Plus/releases/latest/download/logout-screen-plus.pkg.tar.zst" },
+]
+
 # Checked before an update downloads anything. On batteries, it does not
 # start below min_battery percent. The root keeps spare_root_mib free beyond
 # what the update adds, for snapshots and hooks. When kernels install, /boot

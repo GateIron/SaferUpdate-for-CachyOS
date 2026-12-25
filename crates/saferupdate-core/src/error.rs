@@ -57,6 +57,13 @@ pub enum Error {
     /// libalpm could not install the update.
     #[error("cannot install the update")]
     Install(#[source] alpm::Error),
+    /// CachyOS's ranking of the mirrors failed.
+    #[error("cannot rank the mirrors")]
+    Ranking {
+        /// What failed.
+        #[source]
+        source: io::Error,
+    },
     /// A file could not be read.
     #[error("cannot read {}", path.display())]
     Unreadable {

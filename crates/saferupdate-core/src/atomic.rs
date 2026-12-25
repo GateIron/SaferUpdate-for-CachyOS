@@ -12,7 +12,11 @@ use tempfile::NamedTempFile;
 
 /// Writes `contents` to `path` with `mode`: to a new file beside it, synced,
 /// then renamed over it, and the directory synced so the rename lasts.
-pub(crate) fn write(path: &Path, contents: &[u8], mode: u32) -> io::Result<()> {
+///
+/// # Errors
+///
+/// When any of those steps fails; the file is then as it was.
+pub fn write(path: &Path, contents: &[u8], mode: u32) -> io::Result<()> {
     let dir = parent(path);
     let mut file = NamedTempFile::new_in(dir)?;
     file.write_all(contents)?;

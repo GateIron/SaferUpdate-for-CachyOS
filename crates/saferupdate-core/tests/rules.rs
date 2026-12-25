@@ -313,6 +313,17 @@ fn a_series_nine_days_old_waits_no_more() {
 /// The series is dated from its first build in Arch's archive, not from the
 /// build offered, and not from a release candidate.
 #[test]
+fn skipping_the_waits_as_chosen_nothing_waits() {
+    let plan = frameworks_and_browser(pkg("kcoreaddons", "6.33.0-1")).plan_with(
+        &Rules::default().without_time_waits(),
+        &mut frameworks_three_days_old(),
+        Vec::new(),
+    );
+
+    assert_eq!(held_names(&plan), Vec::<&str>::new());
+}
+
+#[test]
 fn a_series_is_dated_from_its_first_release() {
     let recorded = Recorded::new()
         .published("kcoreaddons", "6.33.0rc1-1", days_ago(30))
@@ -529,6 +540,53 @@ fn a_reported_build_waits_however_old() {
 }
 
 #[test]
+fn skipping_the_waits_lifts_a_new_build_s_days_but_not_a_report() {
+    let machine = Machine::new()
+        .installed(kernel("linux-a", "7.3.7-1", None))
+        .installed(kernel("linux-b", "6.18.67-1", None))
+        .repo(
+            KERNEL_REPO,
+            offered(kernel("linux-a", "7.3.7-2", None), days_ago(1))
+                .into_iter()
+                .chain(offered(kernel("linux-b", "6.18.68-1", None), days_ago(1))),
+        );
+
+    let plan = machine.plan_with(
+        &Rules::default().without_time_waits(),
+        &mut Recorded::new().issue(1199, "[BUG] 7.3.7-2 hangs early in boot"),
+        Vec::new(),
+    );
+
+    assert_eq!(
+        holds(&plan, "linux-a"),
+        &HoldReason::ReportedBootBuild {
+            reports: vec![1199],
+        }
+    );
+    installs(&plan, "linux-b");
+}
+
+#[test]
+fn skipping_the_waits_does_not_let_an_unchecked_boot_build_through() {
+    let plan = Machine::new()
+        .installed(kernel("linux-a", "7.3.7-1", None))
+        .repo(
+            KERNEL_REPO,
+            offered(kernel("linux-a", "7.3.7-2", None), days_ago(1)),
+        )
+        .plan_with(
+            &Rules::default().without_time_waits(),
+            &mut Recorded::new().tracker_down(),
+            Vec::new(),
+        );
+
+    assert!(matches!(
+        holds(&plan, "linux-a"),
+        HoldReason::UncheckedBootBuild { .. }
+    ));
+}
+
+#[test]
 fn the_tracker_is_read_only_when_a_boot_package_is_offered() {
     let mut recorded = Recorded::new();
 
@@ -560,7 +618,9 @@ fn without_the_tracker_a_boot_build_past_its_wait_still_waits() {
 
     assert_eq!(
         holds(&plan(days_ago(20)), "linux-a"),
-        &HoldReason::UncheckedBootBuild
+        &HoldReason::UncheckedBootBuild {
+            readable_from: None
+        }
     );
     assert!(matches!(
         holds(&plan(days_ago(3)), "linux-a"),

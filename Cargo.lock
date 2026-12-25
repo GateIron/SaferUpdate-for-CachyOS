@@ -676,6 +676,7 @@ dependencies = [
  "portable-atomic",
  "portable-atomic-util",
  "serde_core",
+ "windows-link 0.2.1",
 ]
 
 [[package]]
@@ -1146,10 +1147,10 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
- "rustix",
  "saferupdate-core",
  "serde_json",
  "signal-hook",
+ "zbus",
 ]
 
 [[package]]
@@ -1180,6 +1181,28 @@ dependencies = [
 [[package]]
 name = "saferupdated"
 version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-channel",
+ "async-io",
+ "async-lock",
+ "blocking",
+ "clap",
+ "futures-lite",
+ "jiff",
+ "jsonschema",
+ "pacmanconf",
+ "roxmltree",
+ "rustix",
+ "saferupdate-core",
+ "serde",
+ "serde_json",
+ "signal-hook",
+ "tar",
+ "tempfile",
+ "zbus",
+ "zstd",
+]
 
 [[package]]
 name = "schannel"

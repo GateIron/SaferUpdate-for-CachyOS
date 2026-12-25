@@ -41,8 +41,8 @@ fn assert_generated<T: JsonSchema>(file: &str) {
 }
 
 /// What the plan adds keeps the format's version: a plan written before
-/// boot packages could install from the archive, or foreign packages were
-/// listed, still follows the schema.
+/// boot packages could install from the archive, foreign packages were
+/// listed, or warnings were kept, still follows the schema and still reads.
 #[test]
 fn a_plan_without_the_later_lists_still_follows_the_schema() {
     let committed = fs::read_to_string(COMMITTED).expect("the schema is committed");
@@ -56,6 +56,8 @@ fn a_plan_without_the_later_lists_still_follows_the_schema() {
     });
 
     assert!(validator.is_valid(&earlier));
+    let read: Plan = serde_json::from_value(earlier).expect("the plan reads");
+    assert_eq!(read.warnings(), &[] as &[String]);
 }
 
 /// Joins a description's lines, which are only where its doc comment wraps.

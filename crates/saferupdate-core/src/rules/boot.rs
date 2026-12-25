@@ -6,7 +6,7 @@
 //! report in CachyOS's kernel tracker that it does not boot.
 
 use super::graph::{Graph, Node};
-use super::values::{DirectoryUrl, GitHubRepository, Phrase};
+use super::values::{DirectoryUrl, FreshMinutes, GitHubRepository, Phrase};
 use super::{days, pkgver};
 use crate::plan::HoldReason;
 use crate::sources::{Issue, Tracker, Unavailable};
@@ -34,6 +34,8 @@ pub(super) struct BootRules {
 pub(super) struct TrackerRules {
     /// The tracker on GitHub.
     pub(super) repository: GitHubRepository,
+    /// How long its answer is used again without asking it.
+    pub(super) fresh_minutes: FreshMinutes,
     /// What a title says when a build does not boot.
     pub(super) phrases: Vec<Phrase>,
     /// What a title can say that contains one of those and does not mean it.
@@ -100,7 +102,9 @@ impl BootRules {
                     }
                 }
                 Err(_) if now < qualifies => HoldReason::NewBootBuild { qualifies },
-                Err(_) => HoldReason::UncheckedBootBuild,
+                Err(unavailable) => HoldReason::UncheckedBootBuild {
+                    readable_from: unavailable.readable_from,
+                },
             };
             holds.entry(package.name.clone()).or_insert(reason);
         }

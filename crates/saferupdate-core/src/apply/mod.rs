@@ -31,7 +31,7 @@ pub use qt::QtMismatch;
 pub use verify::Difference;
 
 use crate::Error;
-use crate::pacman::{Pacman, configured_alpm, link_local_db};
+use crate::pacman::{Pacman, cache_servers, configured_alpm, link_local_db};
 use crate::plan::{Change, Plan, PlanEntry, Status};
 use crate::planner;
 use crate::record::{self, Changes, Held, LastRun, Outcome};
@@ -46,13 +46,16 @@ use pacmanconf::Config;
 use preflight::Room;
 use progress::Reporter;
 use rustix::fs::{FlockOperation, flock};
+use rustix::process::{Pid, Signal, kill_process_group};
 use std::fmt;
 use std::fs::{self, File};
-use std::io::{self, Read, Seek, SeekFrom};
+use std::io::{self, BufRead, Read, Seek, SeekFrom};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use sync::{BareLock, Replaced, Swap};
 use verify::Expected;
 
@@ -96,6 +99,12 @@ impl Target {
     #[must_use]
     pub fn last_run(&self) -> PathBuf {
         self.state_dir.join("last-run.json")
+    }
+
+    /// Where the last plan is kept.
+    #[must_use]
+    pub fn plan(&self) -> PathBuf {
+        self.state_dir.join("plan.json")
     }
 
     fn config(&self) -> Result<Config, Error> {
@@ -253,6 +262,13 @@ impl<'a> Update<'a> {
         self
     }
 
+    /// Stops for `cancel` rather than one of its own.
+    #[must_use]
+    pub fn with_cancel(mut self, cancel: Cancel) -> Self {
+        self.cancel = cancel;
+        self
+    }
+
     /// What stops the run, from another thread or from the program's
     /// signal handling, which must pass SIGINT on: see [`Cancel`].
     #[must_use]
@@ -279,68 +295,132 @@ impl<'a> Update<'a> {
         record
     }
 
-    /// Plans with `sources`, then checks everything a run would check before
-    /// it downloads, and downloads and changes nothing: the dry run. The
-    /// archived builds are left out, since checking them takes their
-    /// download.
+    /// Plans with `sources` on the private copy, refreshed first, and
+    /// downloads and installs nothing: what a run would install now.
     ///
     /// # Errors
     ///
-    /// [`Error::Refused`] when a check refuses, and any error planning
-    /// meets.
-    pub fn check(&self, sources: Sources<'_>) -> Result<Plan, Error> {
+    /// [`Error::Refused`] when a run is going, and any error planning meets.
+    pub fn plan(&self, sources: Sources<'_>) -> Result<Plan, Error> {
+        let mut run = Run::new(&self.target, self.rules, &self.cancel, &self.reporter);
+        let config = self.target.config()?;
+        let _lock = RunLock::take(&self.target.state_dir)?;
+        run.plan(&config, sources)
+    }
+
+    /// Plans with `sources`, then tests the mirrors with packages the plan
+    /// installs, downloading them into pacman's cache, keeps the best speed
+    /// reached as one of this connection's, and prefers a clearly faster
+    /// mirror from then on. This is the test a timer runs now and then
+    /// whatever the speed, so that one slow but steady mirror cannot set
+    /// good enough too low ever to start a test.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Refused`] when a run is going, any error planning meets,
+    /// and when the plan does not prepare or the test is stopped.
+    pub fn test_mirrors(&self, sources: Sources<'_>) -> Result<MirrorReport, Error> {
         let mut run = Run::new(&self.target, self.rules, &self.cancel, &self.reporter);
         let config = self.target.config()?;
         let _lock = RunLock::take(&self.target.state_dir)?;
         let plan = run.plan(&config, sources)?;
-        let mut expected = Expected::of(&plan);
-        let archived: Vec<String> = plan
-            .archived()
-            .iter()
-            .map(|entry| entry.build.name.clone())
-            .collect();
-        expected.split_off(&archived);
-        if expected.is_empty() {
-            return Ok(plan);
+        let mut handle = run.open_handle(&config)?;
+        let mut history = SpeedHistory::load(&run.speeds());
+        let (report, _) = run.test_mirrors(&mut handle, &plan, &[], &history)?;
+        history.record(report.best());
+        run.save_speeds(&history);
+        Ok(report)
+    }
+
+    /// Ranks the mirrors for the runs to come with CachyOS's ranking, which
+    /// rewrites the mirror lists. Without it, the lists stay as they are,
+    /// with a warning: testing them in its place would download real
+    /// packages every night, and the monthly test covers them.
+    ///
+    /// # Errors
+    ///
+    /// When CachyOS's ranking fails, runs too long or is stopped.
+    pub fn rank_mirrors(&self) -> Result<(), Error> {
+        let ranker = Path::new(RANKER);
+        if !ranker.is_file() {
+            self.reporter.send(Progress::Warning(format!(
+                "{RANKER} is not installed, so the mirrors are left as they are"
+            )));
+            return Ok(());
         }
-        let mut handle = Handle::open(&config, &self.target.databases(), &run.shared)?;
-        let mut transaction = handle.begin(TransFlag::DOWNLOAD_ONLY, &plan)?;
-        transaction.add_plan(&plan, &[])?;
-        transaction.prepare(&expected)?;
-        run.room(&config, &transaction)
-            .check()
-            .map_err(Error::Refused)?;
-        Ok(plan)
+        self.reporter.send(Progress::Step(Step::RankingMirrors));
+        let _lock = RunLock::take(&self.target.state_dir)?;
+        let failed = |source| Error::Ranking { source };
+        // A group of its own, so that what it starts stops with it.
+        let mut child = Command::new(ranker)
+            .process_group(0)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(failed)?;
+        let said = child
+            .stderr
+            .take()
+            .map(|stderr| std::thread::spawn(|| last_line(stderr)));
+        let deadline = Instant::now() + RANKING_LIMIT;
+        let status = loop {
+            if let Some(status) = child.try_wait().map_err(failed)? {
+                break status;
+            }
+            if self.cancel.is_requested() || Instant::now() > deadline {
+                if let Some(group) = i32::try_from(child.id()).ok().and_then(Pid::from_raw) {
+                    let _ = kill_process_group(group, Signal::KILL);
+                }
+                let _ = child.wait();
+                self.stop_if_asked()?;
+                return Err(failed(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "it ran too long",
+                )));
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        };
+        if !status.success() {
+            let said = said
+                .and_then(|said| said.join().ok())
+                .filter(|line| !line.is_empty())
+                .map_or_else(String::new, |line| format!(": {line}"));
+            return Err(failed(io::Error::other(format!(
+                "it ended with {status}{said}"
+            ))));
+        }
+        mirrors::Preferred::forget(&self.target.state_dir).map_err(|source| Error::State {
+            path: self.target.state_dir.clone(),
+            source,
+        })?;
+        Ok(())
+    }
+
+    fn stop_if_asked(&self) -> Result<(), Error> {
+        if self.cancel.is_requested() {
+            Err(Error::Cancelled)
+        } else {
+            Ok(())
+        }
     }
 }
 
-/// Tests the mirrors with packages `plan` installs, downloading them into
-/// pacman's cache, and keeps the best speed reached as one of this
-/// connection's. The mirrors stay in the order pacman's configuration
-/// gives. This is the test a timer runs now and then whatever the speed,
-/// so that one slow but steady mirror cannot set good enough too low ever
-/// to start a test.
-///
-/// # Errors
-///
-/// When the databases cannot be opened, the plan no longer prepares, or
-/// the test is stopped.
-pub fn test_mirrors(
-    target: &Target,
-    rules: &Rules,
-    plan: &Plan,
-    cancel: &Cancel,
-) -> Result<MirrorReport, Error> {
-    let reporter = Reporter::default();
-    let run = Run::new(target, rules, cancel, &reporter);
-    let config = target.config()?;
-    let _lock = RunLock::take(&target.state_dir)?;
-    let mut handle = Handle::open(&config, &target.databases(), &run.shared)?;
-    let mut history = SpeedHistory::load(&run.speeds());
-    let (report, _) = run.test_mirrors(&mut handle, plan, &[], &history)?;
-    history.record(report.best());
-    run.save_speeds(&history);
-    Ok(report)
+/// CachyOS's ranking of the mirror lists.
+const RANKER: &str = "/usr/bin/cachyos-rate-mirrors";
+
+/// How long the ranking may run: it fetches from every mirror.
+const RANKING_LIMIT: Duration = Duration::from_secs(600);
+
+/// The last line that is not blank of what `stream` says, kept to the end.
+fn last_line(stream: impl Read) -> String {
+    io::BufReader::new(stream)
+        .lines()
+        .map_while(Result::ok)
+        .filter(|line| !line.trim().is_empty())
+        .last()
+        .map(|line| line.trim().to_owned())
+        .unwrap_or_default()
 }
 
 /// One run's working state.
@@ -381,6 +461,22 @@ impl<'u> Run<'u> {
         self.reporter.send(progress);
     }
 
+    /// libalpm on the private copy, each repository starting on the mirror
+    /// a test preferred.
+    fn open_handle(&self, config: &Config) -> Result<Handle, Error> {
+        let mut handle = Handle::open(config, &self.target.databases(), &self.shared)?;
+        let preferred = mirrors::Preferred::load(&self.target.state_dir);
+        for db in handle.alpm_mut().syncdbs_mut() {
+            let mut servers: Vec<String> = db.servers().iter().map(str::to_owned).collect();
+            if let Some(first) = preferred.among(&servers).filter(|&at| at > 0) {
+                let server = servers.remove(first);
+                servers.insert(0, server);
+                db.set_servers(servers.iter()).map_err(Error::Transaction)?;
+            }
+        }
+        Ok(handle)
+    }
+
     fn stop_if_asked(&self) -> Result<(), Error> {
         if self.cancel.is_requested() {
             Err(Error::Cancelled)
@@ -389,22 +485,28 @@ impl<'u> Run<'u> {
         }
     }
 
-    /// Checks what can be checked before planning, takes the run's lock,
-    /// and plans on the private copy, refreshed first.
+    /// Checks what can be checked before planning.
+    fn preflight(&self, config: &Config) -> Result<(), Refusal> {
+        let target = self.target;
+        let mountinfo = fs::read_to_string(&target.mountinfo).unwrap_or_default();
+        if let Some(number) = preflight::booted_snapshot(&mountinfo) {
+            return Err(Refusal::Snapshot(number));
+        }
+        if !config.xfer_command.is_empty() {
+            return Err(Refusal::XferCommand);
+        }
+        let minimum = self.rules.min_battery();
+        if let Some(charge) = preflight::low_battery(&target.power_supplies, minimum) {
+            return Err(Refusal::LowBattery { charge, minimum });
+        }
+        Ok(())
+    }
+
+    /// Plans on the private copy, refreshed first. The run's lock must be
+    /// held.
     fn plan(&mut self, config: &Config, sources: Sources<'_>) -> Result<Plan, Error> {
         let target = self.target;
         let rules = self.rules;
-        let mountinfo = fs::read_to_string(&target.mountinfo).unwrap_or_default();
-        if let Some(number) = preflight::booted_snapshot(&mountinfo) {
-            return Err(Error::Refused(Refusal::Snapshot(number)));
-        }
-        if !config.xfer_command.is_empty() {
-            return Err(Error::Refused(Refusal::XferCommand));
-        }
-        let minimum = rules.min_battery();
-        if let Some(charge) = preflight::low_battery(&target.power_supplies, minimum) {
-            return Err(Error::Refused(Refusal::LowBattery { charge, minimum }));
-        }
         self.report(Progress::Step(Step::Planning));
         let databases = target.databases();
         link_local_db(Path::new(&config.db_path), &databases).map_err(|source| {
@@ -414,7 +516,13 @@ impl<'u> Run<'u> {
             }
         })?;
         let mut pacman = Pacman::open_fresh_copy(config, &databases)?;
-        let plan = planner::plan(&mut pacman, rules, sources, Vec::new(), SystemTime::now())?;
+        let mut plan = planner::plan(&mut pacman, rules, sources, Vec::new(), SystemTime::now())?;
+        for (repository, server) in cache_servers(&target.pacman_conf) {
+            plan.warn(format!(
+                "{repository} names the cache server {server}, which is not used: \
+                 downloads come from its mirrors"
+            ));
+        }
         self.plan = Some(plan.clone());
         self.stop_if_asked()?;
         Ok(plan)
@@ -432,6 +540,7 @@ impl<'u> Run<'u> {
         let start = file_length(&log);
         self.log = Some((log, start));
         self.running_kernel = running_kernel(Path::new(&config.root_dir));
+        self.preflight(&config).map_err(Error::Refused)?;
         let plan = self.plan(&config, sources)?;
         let expected = Expected::of(&plan);
         if expected.is_empty() {
@@ -457,7 +566,7 @@ impl<'u> Run<'u> {
         plan: &Plan,
         expected: &Expected,
     ) -> Result<Vec<qt::Downloaded>, Error> {
-        let mut handle = Handle::open(config, &self.target.databases(), &self.shared)?;
+        let mut handle = self.open_handle(config)?;
         self.report(Progress::Step(Step::Downloading));
         let archived = self.fetch_archived(&handle, plan)?;
         let mut history = SpeedHistory::load(&self.speeds());
@@ -612,6 +721,13 @@ impl<'u> Run<'u> {
         if let Some(chosen) = chosen {
             report.chosen = servers.get(chosen).cloned();
             move_first(handle, &servers, chosen)?;
+            let mut preferred = mirrors::Preferred::load(&self.target.state_dir);
+            preferred.choose(&servers, chosen);
+            if let Err(error) = preferred.save(&self.target.state_dir) {
+                self.report(Progress::Warning(format!(
+                    "cannot keep the faster mirror for the next run: {error}"
+                )));
+            }
         }
         self.report(Progress::MirrorsTested(report.clone()));
         Ok((report, chosen))

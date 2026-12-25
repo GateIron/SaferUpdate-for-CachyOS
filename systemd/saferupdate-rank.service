@@ -1,0 +1,11 @@
+# SPDX-FileCopyrightText: 2026 GateIron, LLC
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+# Started with the nightly check, and run once it has ended.
+[Unit]
+Description=Rank the mirrors
+After=saferupdate-check.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/saferupdate mirrors rank

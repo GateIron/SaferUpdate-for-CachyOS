@@ -1,0 +1,16 @@
+# SPDX-FileCopyrightText: 2026 GateIron, LLC
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+# Off until chosen. saferupdate schedule turns it on and off, and keeps its
+# time in saferupdate-update.timer.d/schedule.conf under /etc. A night
+# missed while the machine was off or asleep starts it when the machine
+# wakes; the service decides whether it is made up.
+[Unit]
+Description=Install updates every night
+
+[Timer]
+OnCalendar=*-*-* 03:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

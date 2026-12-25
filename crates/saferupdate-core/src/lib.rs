@@ -5,7 +5,7 @@
 //! its service and its command line.
 
 pub mod apply;
-mod atomic;
+pub mod atomic;
 pub mod bus;
 mod error;
 pub mod pacman;

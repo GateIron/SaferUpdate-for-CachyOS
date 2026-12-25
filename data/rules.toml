@@ -49,8 +49,13 @@ packages = ["nvidia-utils"]
 # reports, and so is a title that goes on to say it does not boot ("7.3.7
 # works (black screen at boot)"): a report missed can stop a machine
 # starting, a false one only delays it.
+#
+# GitHub answers 60 requests an hour without signing in, and reports come
+# over days, so an answer younger than fresh_minutes is used again without
+# asking. At most a day.
 [boot.tracker]
 repository = "CachyOS/linux-cachyos"
+fresh_minutes = 60
 phrases = [
     "boot",
     "boots",
@@ -133,3 +138,12 @@ btrfs_unallocated_mib = 1024
 # so that packages signed with a key they bring check.
 [install]
 keyrings = ["archlinux-keyring", "cachyos-keyring"]
+
+# The scheduled update, once chosen. Anyone signed in to the desktop, locked
+# or not, has countdown_seconds to postpone it; with nobody signed in it
+# starts at once. A night missed while the machine was off or asleep is made
+# up when it next wakes only once the last update is catch_up_days old;
+# otherwise it waits for the next night.
+[schedule]
+countdown_seconds = 30
+catch_up_days = 3

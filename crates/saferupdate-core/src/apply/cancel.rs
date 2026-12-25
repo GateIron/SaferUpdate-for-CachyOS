@@ -291,7 +291,12 @@ mod tests {
                     None,
                     || false,
                     || {
-                        let mut fork = Command::new("sleep").arg("30").spawn().unwrap();
+                        // A shell starting this test in the background has
+                        // it ignore SIGINT, which children inherit.
+                        let mut fork = Command::new("env")
+                            .args(["--default-signal=INT", "sleep", "30"])
+                            .spawn()
+                            .unwrap();
                         fork.wait().unwrap()
                     },
                 );

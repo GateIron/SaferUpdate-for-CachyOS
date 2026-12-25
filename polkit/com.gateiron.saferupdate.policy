@@ -1,0 +1,101 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+SPDX-FileCopyrightText: 2026 GateIron, LLC
+SPDX-License-Identifier: GPL-3.0-or-later
+-->
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "https://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<!-- One action for each method of com.gateiron.SaferUpdate1. Root is always
+     allowed, which is how the timers run them. Whoever may start an
+     operation may cancel it without being asked again. -->
+<policyconfig>
+  <vendor>SaferUpdate for CachyOS</vendor>
+  <vendor_url>https://github.com/GateIron/SaferUpdate-for-CachyOS</vendor_url>
+
+  <action id="com.gateiron.saferupdate.check">
+    <description>Check for updates</description>
+    <message>Authentication is required to check for updates.</message>
+    <defaults>
+      <allow_any>yes</allow_any>
+      <allow_inactive>yes</allow_inactive>
+      <allow_active>yes</allow_active>
+    </defaults>
+  </action>
+
+  <action id="com.gateiron.saferupdate.update">
+    <description>Install updates</description>
+    <message>Authentication is required to install updates.</message>
+    <defaults>
+      <allow_any>auth_admin_keep</allow_any>
+      <allow_inactive>auth_admin_keep</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.imply">com.gateiron.saferupdate.cancel</annotate>
+  </action>
+
+  <action id="com.gateiron.saferupdate.cancel">
+    <description>Stop installing updates</description>
+    <message>Authentication is required to stop installing updates.</message>
+    <defaults>
+      <allow_any>auth_admin_keep</allow_any>
+      <allow_inactive>auth_admin_keep</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+  </action>
+
+  <action id="com.gateiron.saferupdate.set-schedule">
+    <description>Change when updates install by themselves</description>
+    <message>Authentication is required to change when updates install by themselves.</message>
+    <defaults>
+      <allow_any>auth_admin_keep</allow_any>
+      <allow_inactive>auth_admin_keep</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+  </action>
+
+  <!-- Anyone at the machine may put tonight's update off: it is their
+       session it would disturb. -->
+  <action id="com.gateiron.saferupdate.postpone">
+    <description>Postpone tonight's update</description>
+    <message>Authentication is required to postpone tonight's update.</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>yes</allow_active>
+    </defaults>
+  </action>
+
+  <!-- Its timer's, as root. -->
+  <action id="com.gateiron.saferupdate.run-schedule">
+    <description>Run the scheduled update</description>
+    <message>Authentication is required to run the scheduled update.</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>no</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.imply">com.gateiron.saferupdate.cancel</annotate>
+  </action>
+
+  <action id="com.gateiron.saferupdate.rank-mirrors">
+    <description>Rank the mirrors</description>
+    <message>Authentication is required to rank the mirrors.</message>
+    <defaults>
+      <allow_any>auth_admin_keep</allow_any>
+      <allow_inactive>auth_admin_keep</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.imply">com.gateiron.saferupdate.cancel</annotate>
+  </action>
+
+  <action id="com.gateiron.saferupdate.test-mirrors">
+    <description>Test the mirrors</description>
+    <message>Authentication is required to test the mirrors.</message>
+    <defaults>
+      <allow_any>auth_admin_keep</allow_any>
+      <allow_inactive>auth_admin_keep</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.imply">com.gateiron.saferupdate.cancel</annotate>
+  </action>
+</policyconfig>

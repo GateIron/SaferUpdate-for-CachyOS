@@ -5,11 +5,13 @@
 //! and why. It is written as JSON, which `schema/plan.schema.json`
 //! describes, and every view reads it rather than working it out again.
 
+use crate::atomic;
 use jiff::Timestamp;
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
-use serde::Serialize;
-use std::fmt;
+use serde::{Deserialize, Serialize};
+use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
+use std::{fmt, io};
 
 /// The version of the plan's format. It goes up only for a change that
 /// breaks readers. These do not: a new field, which readers ignore; a new
@@ -21,7 +23,7 @@ pub const FORMAT_VERSION: u32 = 1;
 /// What a full upgrade would do now: every package it would change, and
 /// whether that package installs or is held back, with what installs in
 /// place of what is held back.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[schemars(title = "SaferUpdate plan")]
 pub struct Plan {
     /// The version of this format, which changes only when a reader would
@@ -43,6 +45,10 @@ pub struct Plan {
     /// before these were listed has none.
     #[serde(default)]
     foreign: Vec<ForeignEntry>,
+    /// What could not be checked or honoured while planning, for a person
+    /// to read. A plan from before these were listed has none.
+    #[serde(default)]
+    warnings: Vec<String>,
 }
 
 fn format_version_schema(_: &mut SchemaGenerator) -> Schema {
@@ -74,6 +80,7 @@ impl Plan {
             packages,
             archived,
             foreign,
+            warnings: Vec::new(),
         }
     }
 
@@ -103,10 +110,43 @@ impl Plan {
     pub fn foreign(&self) -> &[ForeignEntry] {
         &self.foreign
     }
+
+    /// What could not be checked or honoured while planning.
+    #[must_use]
+    pub fn warnings(&self) -> &[String] {
+        &self.warnings
+    }
+
+    /// Notes something that could not be checked or honoured while
+    /// planning.
+    pub fn warn(&mut self, warning: String) {
+        self.warnings.push(warning);
+    }
+
+    /// Whether anything installs with this plan.
+    #[must_use]
+    pub fn installs_anything(&self) -> bool {
+        !self.archived.is_empty()
+            || self
+                .packages
+                .iter()
+                .any(|entry| entry.status == Status::Install)
+    }
+
+    /// Writes the plan to `path`, whole or not at all.
+    ///
+    /// # Errors
+    ///
+    /// When it cannot be written.
+    pub fn write(&self, path: &Path) -> io::Result<()> {
+        let mut json = serde_json::to_vec_pretty(self).map_err(io::Error::other)?;
+        json.push(b'\n');
+        atomic::write(path, &json, 0o644)
+    }
 }
 
 /// One package the upgrade would change, and what is decided for it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct PlanEntry {
     /// The package.
     #[serde(flatten)]
@@ -117,7 +157,7 @@ pub struct PlanEntry {
 }
 
 /// One package that a full upgrade would install.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct PendingUpgrade {
     /// The package's name.
     pub name: String,
@@ -139,7 +179,7 @@ pub struct PendingUpgrade {
 }
 
 /// What installing a package changes.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "change", rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum Change {
@@ -156,7 +196,7 @@ pub enum Change {
 }
 
 /// A dependency, and the package that has it.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
 pub struct Need {
     /// The dependency as the package states it, such as `libffi=3.8.2`.
     pub dependency: String,
@@ -171,7 +211,7 @@ impl fmt::Display for Need {
 }
 
 /// Whether a package installs.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum Status {
     /// It installs with this update.
@@ -184,7 +224,7 @@ pub enum Status {
 }
 
 /// Why a package waits.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum HoldReason {
@@ -231,7 +271,12 @@ pub enum HoldReason {
     },
     /// It starts the machine, and CachyOS's kernel tracker could not be read
     /// to check this build for reports of failing to boot.
-    UncheckedBootBuild,
+    UncheckedBootBuild {
+        /// When the tracker may be read again, in seconds since the Unix
+        /// epoch, when it limits how often it is read and said so.
+        #[serde(default)]
+        readable_from: Option<i64>,
+    },
     /// It begins a new series of a release, which has not been out long
     /// enough.
     NewSeries {
@@ -318,10 +363,16 @@ impl fmt::Display for HoldReason {
                     reports.join(", ")
                 )
             }
-            Self::UncheckedBootBuild => write!(
-                f,
-                "it starts the machine, and CachyOS's kernel tracker could not be checked for reports that it does not boot"
-            ),
+            Self::UncheckedBootBuild { readable_from } => {
+                write!(
+                    f,
+                    "it starts the machine, and CachyOS's kernel tracker could not be checked for reports that it does not boot"
+                )?;
+                match readable_from {
+                    Some(moment) => write!(f, "; it can be read again from {}", Moment(*moment)),
+                    None => Ok(()),
+                }
+            }
             Self::NewSeries { series, qualifies } => write!(
                 f,
                 "{series} is a new series; it may install from {}",
@@ -378,7 +429,7 @@ impl fmt::Display for Moment {
 }
 
 /// An older build of a package, kept in CachyOS's archive.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ArchivedBuild {
     /// The package's name.
     pub name: String,
@@ -394,7 +445,7 @@ pub struct ArchivedBuild {
 
 /// An update to a package that no repository in pacman's configuration
 /// offers.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ForeignUpdate {
     /// The package's name.
     pub name: String,
@@ -410,7 +461,7 @@ pub struct ForeignUpdate {
 }
 
 /// How a foreign package is built.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "built", rename_all = "snake_case")]
 pub enum ForeignBuild {
     /// Built here from source.
@@ -429,7 +480,7 @@ pub enum ForeignBuild {
 
 /// An older build from CachyOS's archive that installs in place of the build
 /// offered, and why.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ArchivedEntry {
     /// The build.
     #[serde(flatten)]
@@ -447,7 +498,7 @@ pub struct ArchivedEntry {
 }
 
 /// An update to a foreign package, and what is decided for it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ForeignEntry {
     /// The update.
     #[serde(flatten)]

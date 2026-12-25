@@ -580,7 +580,7 @@ impl Machine {
         let mut conf = format!(
             "[options]\nRootDir = {root}\nDBPath = {db}/\nCacheDir = {cache}/\n\
              LogFile = {log}\nGPGDir = {gnupg}/\nHookDir = {hooks}/\nArchitecture = x86_64\n\
-             SigLevel = Never\nDownloadUser = alpm\nDisableSandboxFilesystem\n",
+             SigLevel = Never\nDisableSandboxFilesystem\n",
             root = path("root").display(),
             db = path("db").display(),
             cache = path("cache").display(),
@@ -588,6 +588,11 @@ impl Machine {
             gnupg = path("gnupg").display(),
             hooks = path("hooks").display(),
         );
+        // Only root can download as another user: a test run as a person
+        // downloads as that person.
+        if rustix::process::geteuid().is_root() {
+            conf.push_str("DownloadUser = alpm\n");
+        }
         for package in &self.ignored {
             writeln!(conf, "IgnorePkg = {package}").unwrap();
         }
@@ -945,10 +950,18 @@ impl History for RecordedHistory {
 fn assert_follows_schema(plan: &Plan) {
     let schema: serde_json::Value = serde_json::from_str(PLAN_SCHEMA).expect("the schema is JSON");
     let validator = jsonschema::validator_for(&schema).expect("the schema is a valid schema");
-    let plan = serde_json::to_value(plan).expect("the plan serializes");
-    if let Err(error) = validator.validate(&plan) {
-        panic!("the plan does not follow its schema: {error}\n{plan:#}");
+    let json = serde_json::to_value(plan).expect("the plan serializes");
+    if let Err(error) = validator.validate(&json) {
+        panic!("the plan does not follow its schema: {error}\n{json:#}");
     }
+    // What only planning reads is not written, so the plan is compared as
+    // written.
+    let read: Plan = serde_json::from_value(json.clone()).expect("the plan reads back");
+    assert_eq!(
+        serde_json::to_value(read).unwrap(),
+        json,
+        "the plan reads back as written"
+    );
 }
 
 pub fn names(names: &[&str]) -> Vec<String> {

@@ -1,0 +1,730 @@
+// SPDX-FileCopyrightText: 2026 GateIron, LLC
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The service as its clients see it, started by D-Bus activation on a
+//! private bus, with polkit, logind and systemd played by the test.
+
+mod bus;
+#[path = "../../saferupdate-core/tests/support/mod.rs"]
+mod support;
+
+use bus::{Paths, Policy, PrivateBus, Session, System};
+use roxmltree::{Document, Node, ParsingOptions};
+use rustix::process::{Pid, Signal, kill_process};
+use saferupdate_core::bus::{INTERFACE, NAME, PATH, SaferUpdate};
+use saferupdate_core::plan::Plan;
+use saferupdate_core::record::{LastRun, Outcome};
+use std::fs;
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use support::{Machine, Sandbox, pkg};
+use zbus::blocking::Connection;
+use zbus::blocking::fdo::{IntrospectableProxy, PropertiesProxy};
+use zbus::proxy::CacheProperties;
+
+const CONTRACT: &str = include_str!("../../../dbus/com.gateiron.SaferUpdate1.xml");
+
+/// The service on its own bus, with the system around it.
+struct Running {
+    system: System,
+    bus: PrivateBus,
+    client: Connection,
+    dir: tempfile::TempDir,
+}
+
+impl Running {
+    /// A service that runs no operation, with polkit answering by `policy`.
+    fn idle(policy: Policy) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::idle(dir.path());
+        Self::start(dir, &paths, policy, &[], 60)
+    }
+
+    /// A service updating `sandbox`, giving a signed-in person
+    /// `countdown_seconds` to postpone a scheduled update, with polkit
+    /// allowing everything and logind listing `sessions`.
+    fn updating(sandbox: &Sandbox, countdown_seconds: u32, sessions: &[Session]) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("saferupdate.conf");
+        fs::write(
+            &config,
+            format!("[schedule]\ncountdown_seconds = {countdown_seconds}\n"),
+        )
+        .unwrap();
+        let target = &sandbox.target;
+        let paths = Paths {
+            pacman_conf: target.pacman_conf.clone(),
+            state_dir: target.state_dir.clone(),
+            mountinfo: target.mountinfo.clone(),
+            power_supplies: target.power_supplies.clone(),
+            cache_dir: dir.path().join("cache"),
+            config,
+            units: dir.path().join("units"),
+        };
+        Self::start(dir, &paths, Policy::Allow, sessions, 60)
+    }
+
+    fn start(
+        dir: tempfile::TempDir,
+        paths: &Paths,
+        policy: Policy,
+        sessions: &[Session],
+        idle_seconds: u64,
+    ) -> Self {
+        let bus = PrivateBus::start(paths, idle_seconds);
+        let system = System::start(&bus, policy, sessions, &paths.units);
+        let client = bus.connect();
+        Self {
+            system,
+            bus,
+            client,
+            dir,
+        }
+    }
+
+    fn service(&self) -> SaferUpdate<'static> {
+        service_on(&self.client)
+    }
+
+    /// Where systemd's units are for the service.
+    fn units(&self) -> PathBuf {
+        self.dir.path().join("units")
+    }
+
+    /// The command line with `args`, to run against this bus.
+    fn command_line(&self, args: &[&str]) -> Command {
+        // Cargo names only this package's programs to its tests; the
+        // command line's is built beside them when the workspace is.
+        let program = Path::new(env!("CARGO_BIN_EXE_saferupdated")).with_file_name("saferupdate");
+        assert!(
+            program.exists(),
+            "the command line is built: cargo test --workspace"
+        );
+        let mut command = Command::new(program);
+        command
+            .args(args)
+            .env("DBUS_SYSTEM_BUS_ADDRESS", &self.bus.address);
+        command
+    }
+
+    /// The command line, run with `args` against this bus: its exit code,
+    /// standard output and standard error.
+    fn saferupdate(&self, args: &[&str]) -> (Option<i32>, String, String) {
+        let output = self.command_line(args).output().unwrap();
+        (
+            output.status.code(),
+            String::from_utf8(output.stdout).unwrap(),
+            String::from_utf8(output.stderr).unwrap(),
+        )
+    }
+
+    /// Waits until the service's state is `state`.
+    fn wait_for_state(&self, state: &str) {
+        let started = Instant::now();
+        while self.service().state().unwrap() != state {
+            assert!(
+                started.elapsed() < Duration::from_secs(30),
+                "the service reaches {state}"
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+/// The service through `connection`, its properties read afresh each time.
+fn service_on(connection: &Connection) -> SaferUpdate<'static> {
+    SaferUpdate::builder(connection)
+        .cache_properties(CacheProperties::No)
+        .build()
+        .unwrap()
+}
+
+/// The name of the error a call failed with.
+fn error_name<T: std::fmt::Debug>(result: zbus::Result<T>) -> String {
+    match result {
+        Err(zbus::Error::MethodError(name, _, _)) => name.as_str().to_owned(),
+        Err(zbus::Error::FDO(error)) => zbus::DBusError::name(&*error).as_str().to_owned(),
+        other => panic!("the call should fail, but gave {other:?}"),
+    }
+}
+
+fn busy() -> String {
+    "com.gateiron.SaferUpdate1.Error.Busy".to_owned()
+}
+
+/// An editor installed at 1, which its mirror offers at 2.
+fn editor_sandbox() -> Sandbox {
+    Machine::new()
+        .installed([pkg("editor", "1-1")])
+        .mirror("core", [pkg("editor", "2-1")])
+        .sandbox(&[None], &[])
+}
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+}
+
+// --- The interface.
+
+/// Each member of the interface as a line, sorted: a method or signal with
+/// its arguments, a property with its type, access and change signal.
+fn members(xml: &str) -> Vec<String> {
+    let options = ParsingOptions {
+        allow_dtd: true,
+        ..ParsingOptions::default()
+    };
+    let document = Document::parse_with_options(xml, options).expect("well-formed XML");
+    let interface = document
+        .descendants()
+        .find(|node| node.has_tag_name("interface") && node.attribute("name") == Some(INTERFACE))
+        .expect("the interface is described");
+    let args = |member: Node<'_, '_>, default: &str| -> String {
+        member
+            .children()
+            .filter(|node| node.has_tag_name("arg"))
+            .map(|arg| {
+                format!(
+                    "{} {} {}",
+                    arg.attribute("direction").unwrap_or(default),
+                    arg.attribute("type").unwrap_or_default(),
+                    arg.attribute("name").unwrap_or_default()
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let mut members: Vec<String> = interface
+        .children()
+        .filter(Node::is_element)
+        .map(|member| {
+            let name = member.attribute("name").unwrap_or_default();
+            match member.tag_name().name() {
+                "method" => format!("method {name}({})", args(member, "in")),
+                // A signal's arguments go out, whatever they say.
+                "signal" => format!("signal {name}({})", args(member, "out")),
+                "property" => format!(
+                    "property {name} {} {} emits {}",
+                    member.attribute("type").unwrap_or_default(),
+                    member.attribute("access").unwrap_or_default(),
+                    member
+                        .children()
+                        .find(|node| {
+                            node.attribute("name")
+                                == Some("org.freedesktop.DBus.Property.EmitsChangedSignal")
+                        })
+                        .and_then(|node| node.attribute("value"))
+                        .unwrap_or("true")
+                ),
+                other => format!("{other} {name}"),
+            }
+        })
+        .collect();
+    members.sort();
+    members
+}
+
+#[test]
+fn the_service_is_activated_and_its_interface_is_the_contract() {
+    let running = Running::idle(Policy::Deny);
+
+    let introspected = IntrospectableProxy::builder(&running.client)
+        .destination(NAME)
+        .unwrap()
+        .path(PATH)
+        .unwrap()
+        .build()
+        .unwrap()
+        .introspect()
+        .expect("D-Bus starts the service");
+
+    assert_eq!(members(&introspected), members(CONTRACT));
+}
+
+#[test]
+fn the_service_exits_once_idle() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = Paths::idle(dir.path());
+    let running = Running::start(dir, &paths, Policy::Deny, &[], 1);
+
+    running.service().state().unwrap();
+    assert!(running.bus.service_pid().is_some());
+
+    assert!(running.bus.wait_for_exit(Duration::from_secs(10)));
+}
+
+// --- Authorization.
+
+#[test]
+fn every_method_asks_polkit_for_its_own_action_about_the_caller() {
+    let running = Running::idle(Policy::Deny);
+    let service = running.service();
+    let denied = "org.freedesktop.DBus.Error.AccessDenied";
+
+    assert_eq!(error_name(service.check()), denied);
+    assert_eq!(error_name(service.update(false)), denied);
+    assert_eq!(error_name(service.cancel()), denied);
+    assert_eq!(error_name(service.set_schedule(true, "03:00")), denied);
+    assert_eq!(error_name(service.postpone()), denied);
+    assert_eq!(error_name(service.run_schedule()), denied);
+    assert_eq!(error_name(service.rank_mirrors()), denied);
+    assert_eq!(error_name(service.test_mirrors()), denied);
+
+    let asked = running.system.asked();
+    let actions: Vec<&str> = asked.iter().map(|asked| asked.action.as_str()).collect();
+    assert_eq!(
+        actions,
+        [
+            "com.gateiron.saferupdate.check",
+            "com.gateiron.saferupdate.update",
+            "com.gateiron.saferupdate.cancel",
+            "com.gateiron.saferupdate.set-schedule",
+            "com.gateiron.saferupdate.postpone",
+            "com.gateiron.saferupdate.run-schedule",
+            "com.gateiron.saferupdate.rank-mirrors",
+            "com.gateiron.saferupdate.test-mirrors",
+        ]
+    );
+    let me = running.client.unique_name().unwrap().as_str().to_owned();
+    for asked in &asked {
+        assert_eq!(asked.subject_kind, "system-bus-name");
+        assert_eq!(asked.subject_name, me);
+        let interactive = asked.action != "com.gateiron.saferupdate.run-schedule";
+        assert_eq!(asked.flags, u32::from(interactive), "{}", asked.action);
+    }
+    assert_eq!(running.system.take_systemd_calls(), Vec::<String>::new());
+}
+
+#[test]
+fn a_call_that_cannot_ask_for_a_password_is_told_it_needs_one() {
+    let running = Running::idle(Policy::Challenge);
+
+    let silent = running
+        .client
+        .call_method(Some(NAME), PATH, Some(INTERFACE), "Check", &());
+
+    assert_eq!(
+        error_name(silent),
+        "org.freedesktop.DBus.Error.InteractiveAuthorizationRequired"
+    );
+    assert_eq!(
+        error_name(running.service().check()),
+        "org.freedesktop.DBus.Error.AccessDenied"
+    );
+}
+
+// --- Operations.
+
+#[test]
+fn check_keeps_the_plan_and_reports_its_steps() {
+    let sandbox = editor_sandbox();
+    let running = Running::updating(&sandbox, 30, &[]);
+    let service = running.service();
+    let mut steps = service.receive_step_started().unwrap();
+    let mut changes = PropertiesProxy::builder(&running.client)
+        .destination(NAME)
+        .unwrap()
+        .path(PATH)
+        .unwrap()
+        .build()
+        .unwrap()
+        .receive_properties_changed()
+        .unwrap();
+    assert_eq!(service.plan().unwrap(), "");
+
+    service.check().unwrap();
+
+    let plan: Plan = serde_json::from_str(&service.plan().unwrap()).unwrap();
+    assert_eq!(support::installs(&plan, "editor").version, "2-1");
+    assert_eq!(steps.next().unwrap().args().unwrap().step, "planning");
+    let invalidated = changes.find_map(|change| {
+        let args = change.args().unwrap();
+        args.invalidated_properties()
+            .contains(&"Plan")
+            .then_some(())
+    });
+    assert!(invalidated.is_some(), "the plan is announced as changed");
+    assert_eq!(service.state().unwrap(), "idle");
+    assert_eq!(fs::read_dir(sandbox.path("cache")).unwrap().count(), 0);
+}
+
+#[test]
+fn one_operation_runs_at_a_time_and_a_countdown_can_be_postponed() {
+    let sandbox = editor_sandbox();
+    let running = Running::updating(&sandbox, 60, &[Session::desktop()]);
+    let scheduled = {
+        let connection = running.bus.connect();
+        thread::spawn(move || service_on(&connection).run_schedule())
+    };
+
+    running.wait_for_state("countdown");
+    let service = running.service();
+    let ends = service.countdown_ends().unwrap();
+    assert!(ends > now() + 30 && ends <= now() + 60, "{ends}");
+    assert_eq!(error_name(service.check()), busy());
+    assert_eq!(error_name(service.update(true)), busy());
+    assert_eq!(error_name(service.test_mirrors()), busy());
+    service.postpone().unwrap();
+
+    assert_eq!(scheduled.join().unwrap().unwrap(), "postponed");
+    assert_eq!(service.state().unwrap(), "idle");
+    assert_eq!(service.countdown_ends().unwrap(), 0);
+    assert_eq!(service.last_run().unwrap(), "", "nothing ran");
+    assert_eq!(
+        error_name(service.postpone()),
+        "com.gateiron.SaferUpdate1.Error.Idle"
+    );
+}
+
+#[test]
+fn a_countdown_cancelled_stops_the_scheduled_update() {
+    let sandbox = editor_sandbox();
+    let running = Running::updating(&sandbox, 60, &[Session::desktop()]);
+    let scheduled = {
+        let connection = running.bus.connect();
+        thread::spawn(move || service_on(&connection).run_schedule())
+    };
+
+    running.wait_for_state("countdown");
+    running.service().cancel().unwrap();
+
+    assert_eq!(
+        error_name(scheduled.join().unwrap()),
+        "com.gateiron.SaferUpdate1.Error.Cancelled"
+    );
+    assert_eq!(running.service().last_run().unwrap(), "");
+}
+
+#[test]
+fn with_nobody_signed_in_the_scheduled_update_starts_at_once() {
+    let sandbox = editor_sandbox();
+    // A battery too low refuses the update before it downloads, which
+    // shows it started, here and without root.
+    let battery = sandbox.target.power_supplies.join("BAT0");
+    fs::create_dir_all(&battery).unwrap();
+    fs::write(battery.join("type"), "Battery\n").unwrap();
+    fs::write(battery.join("capacity"), "12\n").unwrap();
+    let running = Running::updating(&sandbox, 60, &[Session::greeter()]);
+    let started = Instant::now();
+
+    let refused = running.service().run_schedule();
+
+    assert_eq!(
+        error_name(refused),
+        "com.gateiron.SaferUpdate1.Error.Refused"
+    );
+    assert!(started.elapsed() < Duration::from_secs(30), "no countdown");
+    let record: LastRun = serde_json::from_str(&running.service().last_run().unwrap()).unwrap();
+    assert_eq!(record.outcome, Outcome::Refused);
+}
+
+#[test]
+fn a_night_made_up_too_soon_after_the_last_update_is_not_due() {
+    let sandbox = editor_sandbox();
+    let running = Running::updating(&sandbox, 60, &[]);
+    let service = running.service();
+    // Set for a time that has just passed by more than the two hours a
+    // start may be late.
+    let set_for = jiff::ZonedDateTime::now()
+        .checked_sub(jiff::SignedDuration::from_hours(3))
+        .unwrap();
+    service
+        .set_schedule(
+            true,
+            &format!("{:02}:{:02}", set_for.hour(), set_for.minute()),
+        )
+        .unwrap();
+    fs::create_dir_all(&sandbox.target.state_dir).unwrap();
+    fs::write(
+        sandbox.target.last_run(),
+        format!(
+            "{{\"format_version\":1,\"started\":{t},\"finished\":{t},\"outcome\":\"installed\",\
+             \"installed\":[],\"removed\":[],\"held\":[],\"archived\":[],\"errors\":[],\
+             \"restart\":false}}",
+            t = now() - 86_400
+        ),
+    )
+    .unwrap();
+
+    assert_eq!(service.run_schedule().unwrap(), "not_due");
+    assert_eq!(service.plan().unwrap(), "", "it did not even plan");
+}
+
+// --- The schedule.
+
+#[test]
+fn the_schedule_is_kept_in_the_timer_s_drop_in_and_the_timer_follows() {
+    let running = Running::idle(Policy::Allow);
+    let service = running.service();
+    let units = running.units();
+    assert!(!service.schedule_enabled().unwrap());
+    assert_eq!(service.schedule_time().unwrap(), "03:00");
+
+    service.set_schedule(true, "04:30").unwrap();
+
+    assert_eq!(
+        fs::read_to_string(units.join("saferupdate-update.timer.d/schedule.conf")).unwrap(),
+        "# Written by SaferUpdate: change it with  saferupdate schedule on HH:MM\n\
+         [Timer]\nOnCalendar=\nOnCalendar=*-*-* 04:30\n"
+    );
+    assert_eq!(
+        running.system.take_systemd_calls(),
+        [
+            "EnableUnitFiles saferupdate-update.timer",
+            "Reload",
+            "RestartUnit saferupdate-update.timer replace",
+        ]
+    );
+    assert!(service.schedule_enabled().unwrap());
+    assert_eq!(service.schedule_time().unwrap(), "04:30");
+
+    service.set_schedule(false, "04:30").unwrap();
+
+    assert_eq!(
+        running.system.take_systemd_calls(),
+        [
+            "DisableUnitFiles saferupdate-update.timer",
+            "Reload",
+            "StopUnit saferupdate-update.timer replace",
+        ]
+    );
+    assert!(!service.schedule_enabled().unwrap());
+    assert_eq!(
+        service.schedule_time().unwrap(),
+        "04:30",
+        "off keeps the time"
+    );
+
+    assert_eq!(
+        error_name(service.set_schedule(true, "4:30")),
+        "org.freedesktop.DBus.Error.InvalidArgs"
+    );
+    assert_eq!(running.system.take_systemd_calls(), Vec::<String>::new());
+}
+
+// --- The command line.
+
+#[test]
+fn the_command_line_checks_and_shows_the_plan() {
+    let sandbox = editor_sandbox();
+    let running = Running::updating(&sandbox, 30, &[]);
+
+    assert_eq!(
+        running.saferupdate(&["plan"]),
+        (
+            Some(1),
+            String::new(),
+            "saferupdate: there is no plan yet: run  saferupdate check\n".to_owned()
+        )
+    );
+
+    // Its progress goes to standard error as it comes, and may not all
+    // arrive before it exits.
+    let (code, out, err) = running.saferupdate(&["check"]);
+    assert_eq!(
+        (code, out.as_str()),
+        (Some(0), "editor 1-1 -> 2-1\n"),
+        "{err}"
+    );
+
+    let (code, out, err) = running.saferupdate(&["plan", "--json"]);
+    assert_eq!((code, err.as_str()), (Some(0), ""));
+    let kept = fs::read_to_string(sandbox.target.state_dir.join("plan.json")).unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&out).unwrap(),
+        serde_json::from_str::<serde_json::Value>(&kept).unwrap()
+    );
+}
+
+#[test]
+fn the_command_line_turns_the_schedule_on_and_off() {
+    let running = Running::idle(Policy::Allow);
+    let said = |out: &str| (Some(0), out.to_owned(), String::new());
+
+    assert_eq!(
+        running.saferupdate(&["schedule", "on", "04:30"]),
+        said("The update runs every night at 04:30.\n")
+    );
+    assert_eq!(
+        running.saferupdate(&["schedule"]),
+        said("The update runs every night at 04:30.\n")
+    );
+    assert_eq!(
+        running.saferupdate(&["schedule", "off"]),
+        said("The scheduled update is off.\n")
+    );
+    assert_eq!(
+        running.saferupdate(&["schedule"]),
+        said("The scheduled update is off; on, it runs at 04:30.\n")
+    );
+    assert_eq!(
+        running.saferupdate(&["schedule", "on", "4:30"]),
+        (
+            Some(1),
+            String::new(),
+            "saferupdate: \"4:30\" is not a time as HH:MM\n".to_owned()
+        )
+    );
+}
+
+#[test]
+fn ctrl_c_stops_the_operation_and_the_command_line_exits_as_a_shell_expects() {
+    let sandbox = editor_sandbox();
+    let running = Running::updating(&sandbox, 30, &[Session::desktop()]);
+    let command_line = running
+        .command_line(&["schedule", "run"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    running.wait_for_state("countdown");
+
+    let pid = Pid::from_raw(i32::try_from(command_line.id()).unwrap()).unwrap();
+    kill_process(pid, Signal::INT).unwrap();
+    let output = command_line.wait_with_output().unwrap();
+
+    let err = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(output.status.code(), Some(130), "{err}");
+    assert_eq!(output.stdout, b"");
+    assert!(
+        err.contains("Stopping; once packages install, the update finishes.\n"),
+        "{err}"
+    );
+    assert!(err.ends_with("saferupdate: it was stopped\n"), "{err}");
+    running.wait_for_state("idle");
+}
+
+#[test]
+fn an_update_polkit_refuses_tells_the_person_how_to_be_allowed() {
+    let running = Running::idle(Policy::Deny);
+
+    assert_eq!(
+        running.saferupdate(&["update"]),
+        (
+            Some(1),
+            String::new(),
+            "saferupdate: not allowed: run it with sudo, or in a desktop session that can \
+             ask for the password\n"
+                .to_owned()
+        )
+    );
+    assert_eq!(running.system.asked().len(), 1);
+}
+
+// --- The bus policy, as shipped.
+
+/// Another user, as `dbus-send` run as nobody calls on the bus: whether
+/// the call succeeded, and what it printed.
+fn as_nobody(running: &Running, args: &[&str]) -> (bool, String) {
+    let output = Command::new("dbus-send")
+        .uid(65_534)
+        .gid(65_534)
+        // As the system bus: with --address, it would not say Hello.
+        .env("DBUS_SYSTEM_BUS_ADDRESS", &running.bus.address)
+        .args(["--system", "--print-reply"])
+        .args(args)
+        .output()
+        .expect("dbus-send runs");
+    let said = String::from_utf8_lossy(&output.stdout) + String::from_utf8_lossy(&output.stderr);
+    (output.status.success(), said.into_owned())
+}
+
+#[test]
+#[ignore = "calls as another user, so needs root: run in a container"]
+fn others_may_call_and_read_but_neither_own_the_name_nor_set_a_property() {
+    let running = Running::idle(Policy::Allow);
+    assert_eq!(running.service().state().unwrap(), "idle");
+    let properties = "org.freedesktop.DBus.Properties";
+
+    let (read, said) = as_nobody(
+        &running,
+        &[
+            &format!("--dest={NAME}"),
+            PATH,
+            &format!("{properties}.Get"),
+            &format!("string:{INTERFACE}"),
+            "string:State",
+        ],
+    );
+    assert!(read && said.contains("\"idle\""), "{said}");
+
+    let (called, said) = as_nobody(
+        &running,
+        &[
+            &format!("--dest={NAME}"),
+            PATH,
+            &format!("{INTERFACE}.Cancel"),
+        ],
+    );
+    assert!(
+        !called && said.contains("com.gateiron.SaferUpdate1.Error.Idle"),
+        "the call reaches the service: {said}"
+    );
+
+    let (set, said) = as_nobody(
+        &running,
+        &[
+            &format!("--dest={NAME}"),
+            PATH,
+            &format!("{properties}.Set"),
+            &format!("string:{INTERFACE}"),
+            "string:ScheduleTime",
+            "variant:string:04:00",
+        ],
+    );
+    assert!(
+        !set && said.contains("org.freedesktop.DBus.Error.AccessDenied"),
+        "{said}"
+    );
+
+    let (owned, said) = as_nobody(
+        &running,
+        &[
+            "--dest=org.freedesktop.DBus",
+            "/org/freedesktop/DBus",
+            "org.freedesktop.DBus.RequestName",
+            &format!("string:{NAME}"),
+            "uint32:0",
+        ],
+    );
+    assert!(
+        !owned && said.contains("org.freedesktop.DBus.Error.AccessDenied"),
+        "{said}"
+    );
+}
+
+// --- End to end, installing.
+
+#[test]
+#[ignore = "installs packages: root in a throwaway container only"]
+fn check_then_update_installs_and_keeps_the_record() {
+    let container = Path::new("/run/.containerenv").exists() || Path::new("/.dockerenv").exists();
+    assert!(
+        container && rustix::process::geteuid().is_root(),
+        "this test installs packages, as root in a throwaway container only"
+    );
+    let sandbox = editor_sandbox();
+    let running = Running::updating(&sandbox, 60, &[]);
+    let service = running.service();
+
+    service.check().unwrap();
+    assert_ne!(service.plan().unwrap(), "");
+    let mut packages = service.receive_package_progress().unwrap();
+    service.update(false).unwrap();
+
+    let record: LastRun = serde_json::from_str(&service.last_run().unwrap()).unwrap();
+    assert_eq!(record.outcome, Outcome::Installed);
+    assert_eq!(record.installed[0].name, "editor");
+    assert_eq!(record.installed[0].version, "2-1");
+    assert_eq!(packages.next().unwrap().args().unwrap().name, "editor");
+    assert_eq!(service.plan().unwrap(), "", "the old plan no longer holds");
+
+    service.update(true).unwrap();
+    let record: LastRun = serde_json::from_str(&service.last_run().unwrap()).unwrap();
+    assert_eq!(record.outcome, Outcome::NothingToInstall);
+}

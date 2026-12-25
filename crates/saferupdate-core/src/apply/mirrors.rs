@@ -6,8 +6,9 @@
 //! pacman moves to the next mirror only when a transfer stalls, never when
 //! it is merely slow, and a mirror ranked first can crawl for months. So a
 //! download slower than good enough for this connection stops, the mirrors
-//! are tested, and a clearly faster one is moved first for the rest of it.
-//! Good enough is learned from the best speeds of past downloads.
+//! are tested, and a clearly faster one is moved first for the rest of it
+//! and for the runs after. Good enough is learned from the best speeds of
+//! past downloads.
 
 use crate::atomic;
 use serde::{Deserialize, Serialize};
@@ -84,6 +85,57 @@ impl SpeedHistory {
 /// Where the history is kept in SaferUpdate's state directory.
 pub(super) fn history_path(state_dir: &Path) -> PathBuf {
     state_dir.join("download-speeds.json")
+}
+
+/// The mirrors a test found clearly faster, by host, kept between runs so
+/// that the next starts on them: at most one from each mirror list.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct Preferred {
+    hosts: Vec<String>,
+}
+
+impl Preferred {
+    /// The mirrors kept in `state_dir`, or none.
+    pub(super) fn load(state_dir: &Path) -> Self {
+        fs::read(Self::path(state_dir))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default()
+    }
+
+    pub(super) fn save(&self, state_dir: &Path) -> io::Result<()> {
+        let json = serde_json::to_vec(self).map_err(io::Error::other)?;
+        atomic::write(&Self::path(state_dir), &json, 0o644)
+    }
+
+    /// Forgets them, as a new ranking of the mirror lists supersedes them.
+    pub(super) fn forget(state_dir: &Path) -> io::Result<()> {
+        match fs::remove_file(Self::path(state_dir)) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+            _ => Ok(()),
+        }
+    }
+
+    fn path(state_dir: &Path) -> PathBuf {
+        state_dir.join("mirrors.json")
+    }
+
+    /// Prefers the mirror at `chosen` in `servers` over any other in them.
+    pub(super) fn choose(&mut self, servers: &[String], chosen: usize) {
+        let Some(chosen) = servers.get(chosen) else {
+            return;
+        };
+        self.hosts
+            .retain(|kept| !servers.iter().any(|server| host(server) == kept));
+        self.hosts.push(host(chosen).to_owned());
+    }
+
+    /// Where in `servers` the mirror preferred among them is, if one is.
+    pub(super) fn among(&self, servers: &[String]) -> Option<usize> {
+        servers
+            .iter()
+            .position(|server| self.hosts.iter().any(|kept| host(server) == kept))
+    }
 }
 
 /// Judges a download's speed from samples of its bytes, taken every
@@ -211,7 +263,7 @@ pub(super) fn host(server: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
-    use super::{Candidate, Pace, SpeedHistory, faster, host, test_packages};
+    use super::{Candidate, Pace, Preferred, SpeedHistory, faster, host, test_packages};
     use std::time::{Duration, Instant};
 
     const MB: u64 = 1_000_000;
@@ -250,6 +302,41 @@ mod tests {
             SpeedHistory::load(&dir.path().join("none")),
             SpeedHistory::default()
         );
+    }
+
+    fn servers(hosts: &[&str]) -> Vec<String> {
+        hosts
+            .iter()
+            .map(|host| format!("https://{host}/repo/os/x86_64"))
+            .collect()
+    }
+
+    #[test]
+    fn a_preferred_mirror_replaces_the_one_before_from_its_list() {
+        let arch = servers(&["a1", "a2", "a3"]);
+        let cachy = servers(&["c1", "c2"]);
+        let mut preferred = Preferred::default();
+
+        preferred.choose(&arch, 1);
+        preferred.choose(&cachy, 1);
+        preferred.choose(&arch, 2);
+
+        assert_eq!(preferred.among(&arch), Some(2));
+        assert_eq!(preferred.among(&cachy), Some(1));
+        assert_eq!(preferred.among(&servers(&["x1", "x2"])), None);
+    }
+
+    #[test]
+    fn preferred_mirrors_survive_a_save_until_forgotten() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut preferred = Preferred::default();
+        preferred.choose(&servers(&["a1", "a2"]), 1);
+        preferred.save(dir.path()).unwrap();
+        assert_eq!(Preferred::load(dir.path()), preferred);
+
+        Preferred::forget(dir.path()).unwrap();
+        Preferred::forget(dir.path()).unwrap();
+        assert_eq!(Preferred::load(dir.path()), Preferred::default());
     }
 
     #[test]

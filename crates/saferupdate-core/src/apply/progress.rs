@@ -42,6 +42,8 @@ pub enum Step {
     Downloading,
     /// Testing the mirrors, with packages the download needs.
     TestingMirrors,
+    /// Ranking the mirror lists with CachyOS's ranking.
+    RankingMirrors,
     /// Checking what was downloaded.
     Checking,
     /// Installing. From here the run cannot be stopped.

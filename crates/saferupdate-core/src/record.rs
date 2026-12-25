@@ -8,7 +8,7 @@
 use crate::atomic;
 use crate::plan::{ArchivedBuild, HoldReason};
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::io;
 use std::path::Path;
@@ -18,7 +18,7 @@ use std::path::Path;
 pub const FORMAT_VERSION: u32 = 1;
 
 /// What the last run did.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[schemars(title = "SaferUpdate last run")]
 pub struct LastRun {
     /// The version of this format, which changes only when a reader would
@@ -53,7 +53,7 @@ fn format_version_schema(_: &mut SchemaGenerator) -> Schema {
 }
 
 /// How a run ended.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Outcome {
     /// It installed what the plan installs.
@@ -69,7 +69,7 @@ pub enum Outcome {
 }
 
 /// A package a run installed, upgraded or downgraded.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Installed {
     /// Its name.
     pub name: String,
@@ -80,7 +80,7 @@ pub struct Installed {
 }
 
 /// A package a run removed.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Removed {
     /// Its name.
     pub name: String,
@@ -89,7 +89,7 @@ pub struct Removed {
 }
 
 /// A package that waited.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Held {
     /// Its name.
     pub name: String,

@@ -3,7 +3,9 @@
 
 //! The sources, read live over HTTPS: CachyOS's kernel tracker through
 //! GitHub's REST API, and CachyOS's and Arch's archives through their
-//! directory listings. Each answer is read once a run.
+//! directory listings. Each answer is read once a run. The tracker's pages
+//! can be kept between runs, and are then used again while they are as fresh
+//! as the rules ask, and after that asked for again only if they changed.
 
 use crate::plan::ArchivedBuild;
 use crate::planner::Relations;
@@ -13,13 +15,13 @@ use curl::easy::{Easy, List};
 use jiff::Timestamp;
 use jiff::civil::DateTime;
 use jiff::tz::TimeZone;
-use serde::Deserialize;
 use serde::de::IgnoredAny;
-use std::cell::Cell;
-use std::collections::HashMap;
+use serde::{Deserialize, Serialize};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap};
 use std::io;
-use std::path::Path;
-use std::time::Duration;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const USER_AGENT: &str = concat!("saferupdate/", env!("CARGO_PKG_VERSION"));
 
@@ -32,6 +34,18 @@ const MAX_ISSUE_PAGES: usize = 10;
 const MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
 
 const MAX_REDIRECTS: usize = 5;
+
+/// GitHub's REST API, where the tracker is read and its pages lead.
+const GITHUB_API: &str = "https://api.github.com/";
+
+/// The longest GitHub is not asked when it stops answering: its limits
+/// reset within the hour, and a longer wait, kept between runs, could keep
+/// a report unread for days.
+const LONGEST_LIMIT: i64 = 3_600;
+
+/// How long GitHub is not asked after it refuses without saying how long:
+/// at least a minute, as it documents.
+const UNNAMED_LIMIT: i64 = 60;
 
 /// The sources the rules read, live.
 pub struct Web {
@@ -47,10 +61,12 @@ impl Web {
         Self {
             tracker: GitHubTracker {
                 url: format!(
-                    "https://api.github.com/repos/{}/issues?state=open&per_page=100",
+                    "{GITHUB_API}repos/{}/issues?state=open&per_page=100",
                     rules.tracker_repository()
                 ),
                 http: Http::default(),
+                fresh_for: rules.tracker_fresh_for(),
+                kept: None,
                 read: None,
             },
             archive: CachyArchive {
@@ -65,6 +81,15 @@ impl Web {
                 read: HashMap::new(),
             },
         }
+    }
+
+    /// Keeps the tracker's pages in `dir` between runs, so that they are
+    /// used again while fresh, and a page is sent again only when it has
+    /// changed.
+    #[must_use]
+    pub fn keeping_in(mut self, dir: &Path) -> Self {
+        self.tracker.kept = Some(dir.join("tracker.json"));
+        self
     }
 
     /// The sources, for planning.
@@ -99,39 +124,173 @@ impl Web {
 struct GitHubTracker {
     url: String,
     http: Http,
+    /// How long pages kept are used again without asking.
+    fresh_for: Duration,
+    /// Where the pages are kept between runs, if they are.
+    kept: Option<PathBuf>,
     read: Option<Result<Vec<Issue>, Unavailable>>,
 }
 
 impl Tracker for GitHubTracker {
     fn open_issues(&mut self) -> Result<Vec<Issue>, Unavailable> {
-        let Self { url, http, read } = self;
+        let Self {
+            url,
+            http,
+            fresh_for,
+            kept,
+            read,
+        } = self;
         read.get_or_insert_with(|| {
-            let mut issues = Vec::new();
-            let mut next = Some(url.clone());
-            for _ in 0..MAX_ISSUE_PAGES {
-                let Some(page) = next.take() else {
-                    return Ok(issues);
+            let mut pages = kept.as_deref().map(Pages::load).unwrap_or_default();
+            let issues = pages.open_issues(url, now(), *fresh_for, |page, etag| {
+                let mut headers = vec![
+                    "Accept: application/vnd.github+json".to_owned(),
+                    "X-GitHub-Api-Version: 2022-11-28".to_owned(),
+                ];
+                headers.extend(etag.map(|etag| format!("If-None-Match: {etag}")));
+                let headers: Vec<&str> = headers.iter().map(String::as_str).collect();
+                let Some(response) = http.get_if_changed(page, &headers)? else {
+                    return Ok(None);
                 };
-                let response = http
-                    .get(
-                        &page,
-                        &[
-                            "Accept: application/vnd.github+json",
-                            "X-GitHub-Api-Version: 2022-11-28",
-                        ],
-                    )
-                    .map_err(|failure| failure.at(&page))?;
-                issues.extend(
-                    parse_issues(&response.body).map_err(|error| Unavailable::new(&page, error))?,
-                );
-                next = response.next;
+                let issues = parse_issues(&response.body)
+                    .map_err(|error| Failure::unavailable(page, error))?;
+                if response
+                    .next
+                    .as_ref()
+                    .is_some_and(|next| !next.starts_with(GITHUB_API))
+                {
+                    return Err(Failure::unavailable(
+                        page,
+                        "its next page is not on GitHub's API",
+                    ));
+                }
+                Ok(Some(Page {
+                    etag: response.etag,
+                    issues,
+                    next: response.next,
+                }))
+            });
+            if let Some(path) = kept {
+                // Losing the pages costs only their sending again.
+                let _ = pages.save(path);
             }
-            match next {
-                None => Ok(issues),
-                Some(page) => Err(Unavailable::new(page, "more open issues than are read")),
-            }
+            issues
         })
         .clone()
+    }
+}
+
+/// The tracker's pages as last sent, kept between runs.
+#[derive(Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct Pages {
+    /// Each page by its address.
+    by_address: BTreeMap<String, Page>,
+    /// When they were last read whole, in seconds since the Unix epoch.
+    read_at: Option<i64>,
+    /// When GitHub said it would answer again, in seconds since the Unix
+    /// epoch, after it stopped answering.
+    limited_until: Option<i64>,
+}
+
+/// A page of the tracker's open issues.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct Page {
+    /// The version GitHub gave it, to ask whether it has changed.
+    etag: Option<String>,
+    issues: Vec<Issue>,
+    /// The next page's address.
+    next: Option<String>,
+}
+
+impl Pages {
+    /// The pages kept in `path`, or none when they cannot be read.
+    fn load(path: &Path) -> Self {
+        std::fs::read(path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default()
+    }
+
+    fn save(&self, path: &Path) -> io::Result<()> {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let json = serde_json::to_vec(self).map_err(io::Error::other)?;
+        crate::atomic::write(path, &json, 0o644)
+    }
+
+    /// Every open issue, from `first` and the pages after it, as of `now`:
+    /// the pages kept when they were read whole less than `fresh_for` ago,
+    /// otherwise each as `ask` gives it. `ask` asks for a page, giving the
+    /// version kept of it, if any, and returns none when it has not changed
+    /// since. Until GitHub answers again after it stops, it is not asked.
+    fn open_issues(
+        &mut self,
+        first: &str,
+        now: i64,
+        fresh_for: Duration,
+        mut ask: impl FnMut(&str, Option<&str>) -> Result<Option<Page>, Failure>,
+    ) -> Result<Vec<Issue>, Unavailable> {
+        if let Some(issues) = self.fresh(first, now, fresh_for) {
+            return Ok(issues);
+        }
+        if let Some(until) = self.limited_until.filter(|&until| now < until) {
+            return Err(Failure::Limited { until }.at(first));
+        }
+        self.limited_until = None;
+        let mut read = BTreeMap::new();
+        let mut issues = Vec::new();
+        let mut next = Some(first.to_owned());
+        for _ in 0..MAX_ISSUE_PAGES {
+            let Some(url) = next.take() else {
+                self.by_address = read;
+                self.read_at = Some(now);
+                return Ok(issues);
+            };
+            let kept = self.by_address.get(&url);
+            let page = match ask(&url, kept.and_then(|page| page.etag.as_deref())) {
+                Ok(Some(page)) => page,
+                Ok(None) => kept
+                    .cloned()
+                    .ok_or_else(|| Unavailable::new(&url, "unchanged from a page never sent"))?,
+                Err(Failure::Limited { until }) => {
+                    self.limited_until = Some(until);
+                    return Err(Failure::Limited { until }.at(&url));
+                }
+                Err(failure) => return Err(failure.at(&url)),
+            };
+            issues.extend(page.issues.iter().cloned());
+            next.clone_from(&page.next);
+            read.insert(url, page);
+        }
+        match next {
+            None => {
+                self.by_address = read;
+                self.read_at = Some(now);
+                Ok(issues)
+            }
+            Some(page) => Err(Unavailable::new(page, "more open issues than are read")),
+        }
+    }
+
+    /// Every open issue kept, from `first` on, if they were read whole less
+    /// than `fresh_for` before `now`. A clock set back makes them stale.
+    fn fresh(&self, first: &str, now: i64, fresh_for: Duration) -> Option<Vec<Issue>> {
+        let age = u64::try_from(now - self.read_at?).ok()?;
+        if age >= fresh_for.as_secs() {
+            return None;
+        }
+        let mut issues = Vec::new();
+        let mut next = Some(first);
+        for _ in 0..MAX_ISSUE_PAGES {
+            let Some(url) = next else {
+                return Some(issues);
+            };
+            let page = self.by_address.get(url)?;
+            issues.extend(page.issues.iter().cloned());
+            next = page.next.as_deref();
+        }
+        next.is_none().then_some(issues)
     }
 }
 
@@ -216,7 +375,7 @@ impl History for ArchHistory {
                     })
                     .collect()),
                 Err(Failure::NotFound) => Ok(Vec::new()),
-                Err(Failure::Unavailable(unavailable)) => Err(unavailable),
+                Err(failure) => Err(failure.at(&directory)),
             })
             .clone()
     }
@@ -488,12 +647,19 @@ struct Response {
     body: Vec<u8>,
     /// The next page, when the server paginates.
     next: Option<String>,
+    /// The version of the answer, to ask later whether it has changed.
+    etag: Option<String>,
 }
 
 /// What one request returned.
 enum Fetched {
-    /// The answer, given to the sink, and the next page's address.
-    Response { next: Option<String> },
+    /// The answer, given to the sink.
+    Response {
+        next: Option<String>,
+        etag: Option<String>,
+    },
+    /// Nothing has changed since the version named.
+    NotModified,
     /// Another address to ask.
     Redirect(String),
 }
@@ -502,6 +668,11 @@ enum Fetched {
 enum Failure {
     /// The server has nothing at that address.
     NotFound,
+    /// The server answers no more until this moment, in seconds since the
+    /// Unix epoch.
+    Limited {
+        until: i64,
+    },
     Unavailable(Unavailable),
 }
 
@@ -514,22 +685,93 @@ impl Failure {
     fn at(self, url: &str) -> Unavailable {
         match self {
             Self::NotFound => Unavailable::new(url, "the server has nothing there"),
+            Self::Limited { until } => {
+                Unavailable::new(url, "the server limits how often it is asked")
+                    .readable_from(until)
+            }
             Self::Unavailable(unavailable) => unavailable,
         }
     }
 }
 
+/// The headers of a response that are read.
+#[derive(Default)]
+struct Headers {
+    status: u32,
+    next: Option<String>,
+    etag: Option<String>,
+    /// Requests left before the server stops answering.
+    remaining: Option<u64>,
+    /// When it answers again once they run out, in seconds since the Unix
+    /// epoch.
+    reset: Option<i64>,
+    /// Seconds to wait before asking again.
+    retry_after: Option<i64>,
+}
+
+impl Headers {
+    /// Takes in one header line.
+    fn read(&mut self, line: &str) {
+        if let Some(code) = line.strip_prefix("HTTP/") {
+            *self = Self {
+                status: code
+                    .split_whitespace()
+                    .nth(1)
+                    .and_then(|code| code.parse().ok())
+                    .unwrap_or_default(),
+                ..Self::default()
+            };
+        } else if let Some(link) = next_link(line) {
+            self.next = Some(link);
+        } else if let Some((name, value)) = line.split_once(':') {
+            let value = value.trim();
+            match name.trim().to_ascii_lowercase().as_str() {
+                "etag" => self.etag = Some(value.to_owned()),
+                "x-ratelimit-remaining" => self.remaining = value.parse().ok(),
+                "x-ratelimit-reset" => self.reset = value.parse().ok(),
+                "retry-after" => self.retry_after = value.parse().ok(),
+                _ => {}
+            }
+        }
+    }
+
+    /// When the server answers again, if it answers no more for now: as
+    /// GitHub documents, after a 403 or 429, when it says, or else in a
+    /// minute; never more than an hour on.
+    fn limited_until(&self, now: i64) -> Option<i64> {
+        if !matches!(self.status, 403 | 429) {
+            return None;
+        }
+        let until = match (self.remaining, self.reset, self.retry_after) {
+            (_, _, Some(seconds)) => now.saturating_add(seconds),
+            (Some(0), Some(reset), _) => reset,
+            _ => now + UNNAMED_LIMIT,
+        };
+        Some(until.clamp(now, now + LONGEST_LIMIT))
+    }
+}
+
 impl Http {
     fn get(&mut self, url: &str, headers: &[&str]) -> Result<Response, Failure> {
+        self.get_if_changed(url, headers)?
+            .ok_or_else(|| Failure::unavailable(url, "unchanged, though not asked whether it was"))
+    }
+
+    /// What is at `url`, or none when `headers` ask whether it has changed
+    /// and it has not.
+    fn get_if_changed(&mut self, url: &str, headers: &[&str]) -> Result<Option<Response>, Failure> {
         let mut body = Vec::new();
-        let next = self.request(url, headers, None, &mut |data| {
+        let fetched = self.request(url, headers, None, &mut |data| {
             body.extend_from_slice(data);
             body.len() <= MAX_BODY_BYTES
         })?;
         if body.len() > MAX_BODY_BYTES {
             return Err(Failure::unavailable(url, "the answer is too large"));
         }
-        Ok(Response { body, next })
+        Ok(match fetched {
+            Fetched::Response { next, etag } => Some(Response { body, next, etag }),
+            Fetched::NotModified | Fetched::Redirect(_) => None,
+        })
     }
 
     /// The `.PKGINFO` of the package file at `url`, reading no further.
@@ -560,25 +802,24 @@ impl Http {
     }
 
     /// Hands what is at `url` to `sink` as it arrives, until `sink` answers
-    /// false, and gives the next page's address. With `range`, only that
-    /// many bytes from the start are asked for. Redirects are followed to
-    /// HTTPS addresses only: libcurl's own following would allow any
-    /// protocol it was built with.
+    /// false. With `range`, only that many bytes from the start are asked
+    /// for. Redirects are followed to HTTPS addresses only: libcurl's own
+    /// following would allow any protocol it was built with.
     fn request(
         &mut self,
         url: &str,
         headers: &[&str],
         range: Option<usize>,
         sink: &mut dyn FnMut(&[u8]) -> bool,
-    ) -> Result<Option<String>, Failure> {
+    ) -> Result<Fetched, Failure> {
         let mut url = url.to_owned();
         for _ in 0..=MAX_REDIRECTS {
             if !url.starts_with("https://") {
                 return Err(Failure::unavailable(&url, "not an HTTPS address"));
             }
             match self.fetch(&url, headers, range, sink)? {
-                Fetched::Response { next } => return Ok(next),
                 Fetched::Redirect(to) => url = to,
+                fetched => return Ok(fetched),
             }
         }
         Err(Failure::unavailable(&url, "redirected too many times"))
@@ -608,16 +849,15 @@ impl Http {
             easy.range(&format!("0-{}", range - 1))
                 .map_err(unavailable)?;
         }
-        // The status of the response being read: a redirect's body is not
+        // The headers of the response being read: a redirect's body is not
         // the answer, so it does not reach the sink.
-        let status = Cell::new(0);
+        let read = RefCell::new(Headers::default());
         let mut stopped = false;
-        let mut next = None;
         let performed = {
             let mut transfer = easy.transfer();
             transfer
                 .write_function(|data| {
-                    if !(200..300).contains(&status.get()) {
+                    if !(200..300).contains(&read.borrow().status) {
                         return Ok(data.len());
                     }
                     // A short count makes libcurl stop.
@@ -627,17 +867,8 @@ impl Http {
                 .map_err(unavailable)?;
             transfer
                 .header_function(|line| {
-                    let line = std::str::from_utf8(line).unwrap_or_default();
-                    if let Some(code) = line.strip_prefix("HTTP/") {
-                        status.set(
-                            code.split_whitespace()
-                                .nth(1)
-                                .and_then(|code| code.parse().ok())
-                                .unwrap_or_default(),
-                        );
-                    } else if let Some(link) = next_link(line) {
-                        next = Some(link);
-                    }
+                    read.borrow_mut()
+                        .read(std::str::from_utf8(line).unwrap_or_default());
                     true
                 })
                 .map_err(unavailable)?;
@@ -648,8 +879,16 @@ impl Http {
             Err(error) if error.is_write_error() && stopped => {}
             Err(error) => return Err(unavailable(error)),
         }
+        let headers = read.into_inner();
+        if let Some(until) = headers.limited_until(now()) {
+            return Err(Failure::Limited { until });
+        }
         match easy.response_code().map_err(unavailable)? {
-            200..=299 => Ok(Fetched::Response { next }),
+            200..=299 => Ok(Fetched::Response {
+                next: headers.next,
+                etag: headers.etag,
+            }),
+            304 => Ok(Fetched::NotModified),
             300..=399 => match easy.redirect_url().map_err(unavailable)? {
                 Some(to) => Ok(Fetched::Redirect(to.to_owned())),
                 None => Err(Failure::unavailable(url, "a redirect with no address")),
@@ -663,15 +902,23 @@ impl Http {
     }
 }
 
+/// Now, in seconds since the Unix epoch.
+fn now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs().try_into().unwrap_or(i64::MAX))
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        Failure, Http, Listed, PkgInfo, PkgInfoReader, autoindex_listing, fancy_listing, next_link,
-        parse_issues, percent_decode, version_of,
+        Failure, Headers, Http, Listed, Page, Pages, PkgInfo, PkgInfoReader, autoindex_listing,
+        fancy_listing, next_link, parse_issues, percent_decode, version_of,
     };
     use crate::planner::Relations;
     use crate::sources::Issue;
     use std::io::{self, Read as _};
+    use std::time::Duration;
 
     const FANCY: &str = include_str!("../tests/fixtures/archive-cachyos-v3.html");
     const AUTOINDEX: &str = include_str!("../tests/fixtures/archlinux-kcoreaddons.html");
@@ -776,6 +1023,178 @@ mod tests {
             None
         );
         assert_eq!(next_link("etag: W/\"1\"\r\n"), None);
+    }
+
+    fn issue(number: u64) -> Issue {
+        Issue {
+            number,
+            title: format!("issue {number}"),
+            opened: 0,
+        }
+    }
+
+    fn page(etag: &str, numbers: &[u64], next: Option<&str>) -> Page {
+        Page {
+            etag: Some(etag.to_owned()),
+            issues: numbers.iter().copied().map(issue).collect(),
+            next: next.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn a_page_unchanged_since_it_was_kept_is_read_from_the_copy() {
+        let mut pages = Pages::default();
+        pages
+            .open_issues("p1", 0, Duration::ZERO, |url, _| {
+                Ok(Some(match url {
+                    "p1" => page("a", &[1], Some("p2")),
+                    _ => page("b", &[2], None),
+                }))
+            })
+            .unwrap();
+
+        let mut asked = Vec::new();
+        let issues = pages
+            .open_issues("p1", 0, Duration::ZERO, |url, etag| {
+                asked.push((url.to_owned(), etag.map(str::to_owned)));
+                Ok(match url {
+                    "p1" => None,
+                    _ => Some(page("c", &[3], None)),
+                })
+            })
+            .unwrap();
+
+        assert_eq!(issues, [issue(1), issue(3)]);
+        assert_eq!(
+            asked,
+            [
+                ("p1".to_owned(), Some("a".to_owned())),
+                ("p2".to_owned(), Some("b".to_owned())),
+            ]
+        );
+    }
+
+    #[test]
+    fn pages_read_less_than_the_window_ago_are_used_without_asking() {
+        let hour = Duration::from_secs(3_600);
+        let mut pages = Pages::default();
+        pages
+            .open_issues("p1", 1_000, hour, |url, _| {
+                Ok(Some(match url {
+                    "p1" => page("a", &[1], Some("p2")),
+                    _ => page("b", &[2], None),
+                }))
+            })
+            .unwrap();
+
+        for now in [1_000, 4_599] {
+            let issues = pages
+                .open_issues("p1", now, hour, |_, _| panic!("asked while fresh"))
+                .unwrap();
+            assert_eq!(issues, [issue(1), issue(2)]);
+        }
+
+        for now in [4_600, 999] {
+            let mut asked = 0;
+            pages
+                .open_issues("p1", now, hour, |_, _| {
+                    asked += 1;
+                    Ok(None)
+                })
+                .unwrap();
+            assert_eq!(asked, 2, "at {now}");
+        }
+    }
+
+    #[test]
+    fn once_limited_the_tracker_is_not_asked_until_it_said() {
+        let mut pages = Pages::default();
+        let refused = pages
+            .open_issues("p1", 100, Duration::ZERO, |_, _| {
+                Err(Failure::Limited { until: 500 })
+            })
+            .unwrap_err();
+        assert_eq!(refused.readable_from, Some(500));
+
+        let waiting = pages
+            .open_issues("p1", 499, Duration::ZERO, |_, _| {
+                panic!("asked while limited")
+            })
+            .unwrap_err();
+        assert_eq!(waiting.readable_from, Some(500));
+
+        let issues = pages
+            .open_issues("p1", 500, Duration::ZERO, |_, _| {
+                Ok(Some(page("a", &[1], None)))
+            })
+            .unwrap();
+        assert_eq!(issues, [issue(1)]);
+        assert_eq!(pages.limited_until, None);
+    }
+
+    #[test]
+    fn the_limit_is_read_as_github_documents_it() {
+        let read = |lines: &[&str]| {
+            let mut headers = Headers::default();
+            for line in lines {
+                headers.read(line);
+            }
+            headers.limited_until(1_000)
+        };
+
+        assert_eq!(
+            read(&[
+                "HTTP/2 403\r\n",
+                "x-ratelimit-remaining: 0\r\n",
+                "x-ratelimit-reset: 1500\r\n",
+            ]),
+            Some(1_500)
+        );
+        assert_eq!(
+            read(&[
+                "HTTP/2 403\r\n",
+                "x-ratelimit-remaining: 0\r\n",
+                "x-ratelimit-reset: 1766620800\r\n",
+            ]),
+            Some(4_600),
+            "an hour at most"
+        );
+        assert_eq!(
+            read(&["HTTP/2 429\r\n", "Retry-After: 60\r\n"]),
+            Some(1_060)
+        );
+        assert_eq!(
+            read(&["HTTP/2 403\r\n", "x-ratelimit-remaining: 12\r\n"]),
+            Some(1_060),
+            "a refusal that names no time waits a minute"
+        );
+        assert_eq!(
+            read(&[
+                "HTTP/2 200\r\n",
+                "x-ratelimit-remaining: 0\r\n",
+                "x-ratelimit-reset: 1766620800\r\n",
+            ]),
+            None
+        );
+    }
+
+    #[test]
+    fn kept_pages_survive_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cache").join("tracker.json");
+        let mut pages = Pages::default();
+        pages
+            .open_issues("p1", 0, Duration::ZERO, |_, _| {
+                Ok(Some(page("a", &[1], None)))
+            })
+            .unwrap();
+        pages.save(&path).unwrap();
+
+        assert_eq!(Pages::load(&path), pages);
+        assert_eq!(
+            Pages::load(&dir.path().join("absent.json")),
+            Pages::default()
+        );
     }
 
     /// Bytes that zstd cannot make smaller, as gzipped data is.

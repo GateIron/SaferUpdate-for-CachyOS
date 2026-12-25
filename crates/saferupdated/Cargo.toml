@@ -11,5 +11,31 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[dependencies]
+anyhow.workspace = true
+async-channel.workspace = true
+async-io.workspace = true
+async-lock.workspace = true
+blocking.workspace = true
+clap.workspace = true
+futures-lite.workspace = true
+jiff = { workspace = true, features = ["tz-system", "tzdb-zoneinfo"] }
+saferupdate-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+signal-hook = { workspace = true, features = ["iterator"] }
+zbus.workspace = true
+
+[dev-dependencies]
+# The sandboxes of saferupdate-core's tests, which these share, need its
+# test dependencies.
+jsonschema.workspace = true
+pacmanconf.workspace = true
+roxmltree.workspace = true
+rustix.workspace = true
+tar.workspace = true
+tempfile.workspace = true
+zstd.workspace = true
+
 [lints]
 workspace = true

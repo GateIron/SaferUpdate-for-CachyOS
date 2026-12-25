@@ -1,0 +1,31 @@
+# SPDX-FileCopyrightText: 2026 GateIron, LLC
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+# Started by D-Bus for a call, as com.gateiron.SaferUpdate1, and gone once
+# idle.
+[Unit]
+Description=SaferUpdate for CachyOS
+Documentation=https://github.com/GateIron/SaferUpdate-for-CachyOS
+
+[Service]
+# Notify rather than D-Bus: systemd stops a D-Bus service the moment it
+# gives up its name, before it has answered the calls already sent to it.
+Type=notify
+BusName=com.gateiron.SaferUpdate1
+ExecStart=/usr/lib/saferupdate/saferupdated
+StateDirectory=saferupdate
+CacheDirectory=saferupdate
+# A stop cancels the update at once if nothing has installed yet. Once
+# packages install, it finishes however long it takes: stopped partway, it
+# would leave the machine half updated. Only the service is told to stop,
+# never a scriptlet it runs.
+KillMode=mixed
+TimeoutStopSec=infinity
+# Package scriptlets and hooks run inside this sandbox, and between them
+# they rebuild the initramfs and the boot loader, load kernel modules, set
+# kernel parameters, install setuid programs, mount the ESP and build in
+# home directories. So only what no install step needs is taken away.
+LockPersonality=yes
+RestrictRealtime=yes
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK

@@ -1,0 +1,16 @@
+# SPDX-FileCopyrightText: 2026 GateIron, LLC
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+# Once a month, by day, when the mirrors carry their real load, so that one
+# slow but steady cannot set what counts as slow too low ever to test them.
+# Shipped on, through a link in /usr/lib/systemd/system/timers.target.wants
+# that the package owns, as archlinux-keyring and shadow ship theirs. It has
+# no [Install]: disable cannot remove that link, and pacman would put it
+# back. Turn it off with  systemctl mask  instead.
+[Unit]
+Description=Test the mirrors every month
+
+[Timer]
+OnCalendar=*-*-01 12:00
+RandomizedDelaySec=6h
+Persistent=true

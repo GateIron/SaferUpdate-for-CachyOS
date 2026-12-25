@@ -1,0 +1,518 @@
+// SPDX-FileCopyrightText: 2026 GateIron, LLC
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The service's one object, as `dbus/com.gateiron.SaferUpdate1.xml`
+//! describes it. Each operation runs libalpm on a thread of its own and
+//! replies when it ends; its progress goes out as signals meanwhile.
+
+use crate::activity::{Activity, Ending, Operation, State};
+use crate::error::{Error, chain};
+use crate::lifetime::{Call, Lifetime};
+use crate::logind;
+use crate::polkit::{Action, authorize};
+use crate::schedule::Timer;
+use futures_lite::future;
+use jiff::ZonedDateTime;
+use saferupdate_core::apply::{Progress, Step, Target, Update};
+use saferupdate_core::plan::Plan;
+use saferupdate_core::record::{LastRun, Outcome};
+use saferupdate_core::rules::Rules;
+use saferupdate_core::web::Web;
+use std::fs;
+use std::io;
+use std::path::PathBuf;
+use std::sync::{Arc, mpsc};
+use std::time::{SystemTime, UNIX_EPOCH};
+use zbus::message::Header;
+use zbus::object_server::SignalEmitter;
+use zbus::{Connection, interface};
+
+/// Where the service finds the system and keeps its own state.
+pub struct Settings {
+    pub target: Target,
+    pub rules: Rules,
+    /// Where answers from the web are kept between runs.
+    pub cache_dir: PathBuf,
+    pub timer: Timer,
+}
+
+/// com.gateiron.SaferUpdate1.
+pub struct Service {
+    settings: Arc<Settings>,
+    lifetime: Lifetime,
+    activity: Activity,
+}
+
+#[interface(name = "com.gateiron.SaferUpdate1")]
+impl Service {
+    async fn check(
+        &self,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] connection: &Connection,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+    ) -> Result<(), Error> {
+        let _call = self.admit(connection, &header, Action::Check).await?;
+        let operation = self.begin(State::Checking, &emitter).await?;
+        let planned = self.make_plan(&operation, &emitter).await;
+        self.end(operation, &emitter).await;
+        planned.map(drop)
+    }
+
+    async fn update(
+        &self,
+        skip_wait: bool,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] connection: &Connection,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+    ) -> Result<(), Error> {
+        let _call = self.admit(connection, &header, Action::Update).await?;
+        let rules = if skip_wait {
+            self.settings.rules.without_time_waits()
+        } else {
+            self.settings.rules.clone()
+        };
+        let operation = self.begin(State::Updating, &emitter).await?;
+        let installed = self.install(&operation, &emitter, rules).await;
+        self.end(operation, &emitter).await;
+        installed.map(drop)
+    }
+
+    async fn cancel(
+        &self,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] connection: &Connection,
+    ) -> Result<(), Error> {
+        let _call = self.admit(connection, &header, Action::Cancel).await?;
+        self.activity.cancel()
+    }
+
+    async fn set_schedule(
+        &self,
+        enabled: bool,
+        time: &str,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] connection: &Connection,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+    ) -> Result<(), Error> {
+        let _call = self.admit(connection, &header, Action::SetSchedule).await?;
+        let timer = &self.settings.timer;
+        if enabled {
+            timer.enable(connection, time.parse()?).await?;
+        } else {
+            timer.disable(connection).await?;
+        }
+        self.schedule_enabled_changed(&emitter).await?;
+        self.schedule_time_changed(&emitter).await?;
+        Ok(())
+    }
+
+    async fn postpone(
+        &self,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] connection: &Connection,
+    ) -> Result<(), Error> {
+        let _call = self.admit(connection, &header, Action::Postpone).await?;
+        self.activity.postpone()
+    }
+
+    #[zbus(out_args("outcome"))]
+    async fn run_schedule(
+        &self,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] connection: &Connection,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+    ) -> Result<String, Error> {
+        let _call = self.admit(connection, &header, Action::RunSchedule).await?;
+        let settings = Arc::clone(&self.settings);
+        let due = blocking::unblock(move || {
+            settings.timer.setting().due(
+                &ZonedDateTime::now(),
+                last_update(&settings.target),
+                settings.rules.catch_up_after(),
+            )
+        })
+        .await;
+        if !due {
+            return Ok("not_due".to_owned());
+        }
+        let operation = self.begin(State::Checking, &emitter).await?;
+        let outcome = self.scheduled(&operation, connection, &emitter).await;
+        self.end(operation, &emitter).await;
+        outcome.map(str::to_owned)
+    }
+
+    async fn rank_mirrors(
+        &self,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] connection: &Connection,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+    ) -> Result<(), Error> {
+        let _call = self.admit(connection, &header, Action::RankMirrors).await?;
+        let operation = self.begin(State::RankingMirrors, &emitter).await?;
+        let ranked = self
+            .work(
+                &operation,
+                &emitter,
+                self.settings.rules.clone(),
+                |update, _| update.rank_mirrors(),
+            )
+            .await;
+        self.end(operation, &emitter).await;
+        Ok(ranked?)
+    }
+
+    async fn test_mirrors(
+        &self,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] connection: &Connection,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+    ) -> Result<(), Error> {
+        let _call = self.admit(connection, &header, Action::TestMirrors).await?;
+        let operation = self.begin(State::TestingMirrors, &emitter).await?;
+        let tested = self
+            .work(
+                &operation,
+                &emitter,
+                self.settings.rules.clone(),
+                |update, web| update.test_mirrors(web.sources()).map(drop),
+            )
+            .await;
+        self.end(operation, &emitter).await;
+        Ok(tested?)
+    }
+
+    #[zbus(property)]
+    fn state(&self) -> String {
+        self.activity.state().name().to_owned()
+    }
+
+    #[zbus(property(emits_changed_signal = "invalidates"))]
+    async fn plan(&self) -> String {
+        read_kept(self.settings.target.plan()).await
+    }
+
+    #[zbus(property(emits_changed_signal = "invalidates"))]
+    async fn last_run(&self) -> String {
+        read_kept(self.settings.target.last_run()).await
+    }
+
+    #[zbus(property)]
+    async fn schedule_enabled(
+        &self,
+        #[zbus(connection)] connection: &Connection,
+    ) -> zbus::fdo::Result<bool> {
+        Ok(self.settings.timer.enabled(connection).await?)
+    }
+
+    #[zbus(property)]
+    async fn schedule_time(&self) -> String {
+        let settings = Arc::clone(&self.settings);
+        blocking::unblock(move || settings.timer.setting().time.to_string()).await
+    }
+
+    #[zbus(property)]
+    fn countdown_ends(&self) -> u64 {
+        self.activity.countdown_ends()
+    }
+
+    #[zbus(signal)]
+    async fn step_started(emitter: &SignalEmitter<'_>, step: &str) -> zbus::Result<()>;
+
+    #[zbus(signal)]
+    async fn download_progress(
+        emitter: &SignalEmitter<'_>,
+        bytes: u64,
+        total_bytes: u64,
+        files: u32,
+        total_files: u32,
+        bytes_per_second: u64,
+    ) -> zbus::Result<()>;
+
+    #[zbus(signal)]
+    async fn package_progress(
+        emitter: &SignalEmitter<'_>,
+        name: &str,
+        done: u32,
+        total: u32,
+    ) -> zbus::Result<()>;
+
+    #[zbus(signal)]
+    async fn mirrors_tested(
+        emitter: &SignalEmitter<'_>,
+        tests: Vec<(&str, u64)>,
+        chosen: &str,
+    ) -> zbus::Result<()>;
+
+    #[zbus(signal)]
+    async fn warning(emitter: &SignalEmitter<'_>, message: &str) -> zbus::Result<()>;
+}
+
+impl Service {
+    pub fn new(settings: Settings, lifetime: Lifetime, activity: Activity) -> Self {
+        Self {
+            settings: Arc::new(settings),
+            lifetime,
+            activity,
+        }
+    }
+
+    /// Counts the call as running, and asks polkit whether its caller may
+    /// do `action`.
+    async fn admit(
+        &self,
+        connection: &Connection,
+        header: &Header<'_>,
+        action: Action,
+    ) -> Result<Call, Error> {
+        let call = self.lifetime.call();
+        authorize(connection, header, action).await?;
+        Ok(call)
+    }
+
+    async fn begin(&self, state: State, emitter: &SignalEmitter<'_>) -> Result<Operation, Error> {
+        let operation = self.activity.begin(state)?;
+        self.state_changed(emitter).await?;
+        Ok(operation)
+    }
+
+    async fn end(&self, operation: Operation, emitter: &SignalEmitter<'_>) {
+        let counting_down = self.activity.countdown_ends() != 0;
+        drop(operation);
+        // The operation has ended whether or not these go out: a client
+        // that misses them reads the properties again.
+        let _ = self.state_changed(emitter).await;
+        if counting_down {
+            let _ = self.countdown_ends_changed(emitter).await;
+        }
+    }
+
+    async fn moved_on(&self, operation: &Operation, state: State, emitter: &SignalEmitter<'_>) {
+        operation.set(state);
+        let _ = self.state_changed(emitter).await;
+        let _ = self.countdown_ends_changed(emitter).await;
+    }
+
+    /// Plans, and keeps the plan for the `Plan` property.
+    async fn make_plan(
+        &self,
+        operation: &Operation,
+        emitter: &SignalEmitter<'_>,
+    ) -> Result<Plan, Error> {
+        let plan = self
+            .work(
+                operation,
+                emitter,
+                self.settings.rules.clone(),
+                |update, web| {
+                    let mut plan = update.plan(web.sources())?;
+                    for unavailable in web.unavailable() {
+                        plan.warn(chain(unavailable));
+                    }
+                    Ok::<_, saferupdate_core::Error>(plan)
+                },
+            )
+            .await?;
+        let path = self.settings.target.plan();
+        plan.write(&path).map_err(|error| {
+            Error::failed(
+                "cannot keep the plan",
+                format!("{}: {error}", path.display()),
+            )
+        })?;
+        self.plan_invalidate(emitter).await?;
+        Ok(plan)
+    }
+
+    /// Plans and installs by `rules`, and keeps the record for the
+    /// `LastRun` property. The plan kept before no longer holds once
+    /// anything installed.
+    async fn install(
+        &self,
+        operation: &Operation,
+        emitter: &SignalEmitter<'_>,
+        rules: Rules,
+    ) -> Result<Outcome, Error> {
+        let record = self
+            .work(operation, emitter, rules, |update, web| {
+                update.run(web.sources())
+            })
+            .await;
+        if record.outcome == Outcome::Installed {
+            match fs::remove_file(self.settings.target.plan()) {
+                Err(error) if error.kind() != io::ErrorKind::NotFound => {
+                    let _ = Self::warning(emitter, &format!("cannot remove the old plan: {error}"))
+                        .await;
+                }
+                _ => {}
+            }
+            self.plan_invalidate(emitter).await?;
+        }
+        self.last_run_invalidate(emitter).await?;
+        match record.outcome {
+            Outcome::Installed | Outcome::NothingToInstall => Ok(record.outcome),
+            Outcome::Cancelled => Err(Error::Cancelled),
+            Outcome::Refused => Err(Error::Refused(record.errors.join("; "))),
+            Outcome::Failed => Err(Error::Failed(record.errors.join("; "))),
+        }
+    }
+
+    /// The scheduled update: plans, counts down while anyone signed in may
+    /// postpone it, and installs.
+    async fn scheduled(
+        &self,
+        operation: &Operation,
+        connection: &Connection,
+        emitter: &SignalEmitter<'_>,
+    ) -> Result<&'static str, Error> {
+        let plan = self.make_plan(operation, emitter).await?;
+        if !plan.installs_anything() {
+            return Ok("nothing_to_install");
+        }
+        // Should logind not answer, a countdown nobody sees costs only its
+        // seconds, while an update nobody could postpone costs more.
+        if logind::anyone_signed_in(connection).await.unwrap_or(true) {
+            let countdown = self.settings.rules.countdown();
+            let ending = operation.count_down(now() + countdown.as_secs());
+            let _ = self.state_changed(emitter).await;
+            let _ = self.countdown_ends_changed(emitter).await;
+            let ended = future::or(
+                async {
+                    async_io::Timer::after(countdown).await;
+                    operation.finish_countdown(&ending)
+                },
+                async { ending.recv().await.ok() },
+            )
+            .await;
+            match ended {
+                None => {}
+                Some(Ending::Postponed) => return Ok("postponed"),
+                Some(Ending::Cancelled) => return Err(Error::Cancelled),
+            }
+        }
+        self.moved_on(operation, State::Updating, emitter).await;
+        Ok(
+            match self
+                .install(operation, emitter, self.settings.rules.clone())
+                .await?
+            {
+                Outcome::Installed => "updated",
+                _ => "nothing_to_install",
+            },
+        )
+    }
+
+    /// Runs `work` on a thread of its own, with an update by `rules` that
+    /// `operation` stops and the sources read from the web, sending its
+    /// progress out as signals.
+    async fn work<T, W>(
+        &self,
+        operation: &Operation,
+        emitter: &SignalEmitter<'_>,
+        rules: Rules,
+        work: W,
+    ) -> T
+    where
+        T: Send + 'static,
+        W: FnOnce(&Update<'_>, &mut Web) -> T + Send + 'static,
+    {
+        let (sender, progress) = mpsc::channel();
+        let emitter = emitter.to_owned();
+        // A thread of its own, so the signals go out in the order the work
+        // sends them.
+        let forwarding = blocking::unblock(move || {
+            for event in progress {
+                // A signal no one hears costs nothing; a lost one, only
+                // that client's view.
+                let _ = async_io::block_on(emit(&emitter, event));
+            }
+        });
+        let settings = Arc::clone(&self.settings);
+        let cancel = operation.cancel();
+        let result = blocking::unblock(move || {
+            let update = Update::new(settings.target.clone(), &rules)
+                .with_progress(sender)
+                .with_cancel(cancel);
+            let mut web = Web::new(&rules).keeping_in(&settings.cache_dir);
+            work(&update, &mut web)
+        })
+        .await;
+        forwarding.await;
+        result
+    }
+}
+
+/// When the last update on `target` ended well, in seconds since the Unix
+/// epoch: after one that did not, a night missed is always made up.
+fn last_update(target: &Target) -> Option<i64> {
+    let record: LastRun = serde_json::from_slice(&fs::read(target.last_run()).ok()?).ok()?;
+    matches!(
+        record.outcome,
+        Outcome::Installed | Outcome::NothingToInstall
+    )
+    .then(|| record.finished.try_into().ok())
+    .flatten()
+}
+
+/// What the service keeps at `path`, or nothing.
+async fn read_kept(path: PathBuf) -> String {
+    blocking::unblock(move || fs::read_to_string(path).unwrap_or_default()).await
+}
+
+/// Sends `progress` out as the signal for it.
+async fn emit(emitter: &SignalEmitter<'_>, progress: Progress) -> zbus::Result<()> {
+    match progress {
+        Progress::Step(step) => match step_name(step) {
+            Some(name) => Service::step_started(emitter, name).await,
+            None => Ok(()),
+        },
+        Progress::Download(downloaded) => {
+            Service::download_progress(
+                emitter,
+                downloaded.bytes,
+                downloaded.total,
+                count(downloaded.files),
+                count(downloaded.total_files),
+                downloaded.speed,
+            )
+            .await
+        }
+        Progress::MirrorsTested(report) => {
+            let tests = report
+                .tests
+                .iter()
+                .map(|(server, speed)| (server.as_str(), *speed))
+                .collect();
+            Service::mirrors_tested(emitter, tests, report.chosen.as_deref().unwrap_or_default())
+                .await
+        }
+        Progress::Package { name, done, total } => {
+            Service::package_progress(emitter, &name, count(done), count(total)).await
+        }
+        Progress::Warning(message) => Service::warning(emitter, &message).await,
+        _ => Ok(()),
+    }
+}
+
+/// A step as the interface names it, if it names it.
+fn step_name(step: Step) -> Option<&'static str> {
+    Some(match step {
+        Step::Planning => "planning",
+        Step::Downloading => "downloading",
+        Step::TestingMirrors => "testing_mirrors",
+        Step::RankingMirrors => "ranking_mirrors",
+        Step::Checking => "checking",
+        Step::Installing => "installing",
+        _ => return None,
+    })
+}
+
+fn count(number: usize) -> u32 {
+    number.try_into().unwrap_or(u32::MAX)
+}
+
+/// Now, in seconds since the Unix epoch.
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs())
+}

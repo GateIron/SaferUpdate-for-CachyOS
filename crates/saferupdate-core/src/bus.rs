@@ -8,6 +8,114 @@
 /// The interface the service implements.
 pub const INTERFACE: &str = "com.gateiron.SaferUpdate1";
 
+/// The service's name on the bus.
+pub const NAME: &str = "com.gateiron.SaferUpdate1";
+
+/// The path of the service's one object.
+pub const PATH: &str = "/com/gateiron/SaferUpdate1";
+
+pub use client::*;
+
+/// The proxy, in a module of its own: the signal types the macro makes for
+/// it carry no documentation.
+#[allow(missing_docs)]
+mod client {
+    /// A client of the service. Its operations reply when they end, so a
+    /// client sets no timeout on the connection's calls, and each allows the
+    /// person to be asked for a password.
+    #[zbus::proxy(
+        interface = "com.gateiron.SaferUpdate1",
+        default_service = "com.gateiron.SaferUpdate1",
+        default_path = "/com/gateiron/SaferUpdate1",
+        gen_async = false,
+        blocking_name = "SaferUpdate"
+    )]
+    pub trait SaferUpdate1 {
+        /// Plans, and keeps the plan in `Plan`.
+        #[zbus(allow_interactive_auth)]
+        fn check(&self) -> zbus::Result<()>;
+
+        /// Plans and installs, and keeps the record in `LastRun`.
+        #[zbus(allow_interactive_auth)]
+        fn update(&self, skip_wait: bool) -> zbus::Result<()>;
+
+        /// Stops the operation running.
+        #[zbus(allow_interactive_auth)]
+        fn cancel(&self) -> zbus::Result<()>;
+
+        /// Turns the scheduled update on at `time`, local, as `HH:MM`, or
+        /// off, when `time` is not read.
+        #[zbus(allow_interactive_auth)]
+        fn set_schedule(&self, enabled: bool, time: &str) -> zbus::Result<()>;
+
+        /// Skips tonight's scheduled update, during its countdown.
+        #[zbus(allow_interactive_auth)]
+        fn postpone(&self) -> zbus::Result<()>;
+
+        /// The scheduled update, as its timer runs it.
+        fn run_schedule(&self) -> zbus::Result<String>;
+
+        /// Ranks the mirrors for the runs to come.
+        #[zbus(allow_interactive_auth)]
+        fn rank_mirrors(&self) -> zbus::Result<()>;
+
+        /// Tests the mirrors whatever the speed.
+        #[zbus(allow_interactive_auth)]
+        fn test_mirrors(&self) -> zbus::Result<()>;
+
+        /// What runs.
+        #[zbus(property)]
+        fn state(&self) -> zbus::Result<String>;
+
+        /// The last plan, as JSON, or empty.
+        #[zbus(property)]
+        fn plan(&self) -> zbus::Result<String>;
+
+        /// The last run's record, as JSON, or empty.
+        #[zbus(property)]
+        fn last_run(&self) -> zbus::Result<String>;
+
+        /// Whether the scheduled update is on.
+        #[zbus(property)]
+        fn schedule_enabled(&self) -> zbus::Result<bool>;
+
+        /// When the scheduled update runs, local, as `HH:MM`.
+        #[zbus(property)]
+        fn schedule_time(&self) -> zbus::Result<String>;
+
+        /// When the countdown ends, in seconds since the Unix epoch, or 0.
+        #[zbus(property)]
+        fn countdown_ends(&self) -> zbus::Result<u64>;
+
+        /// An operation moved on to `step`.
+        #[zbus(signal)]
+        fn step_started(&self, step: &str) -> zbus::Result<()>;
+
+        /// How far a download has come.
+        #[zbus(signal)]
+        fn download_progress(
+            &self,
+            bytes: u64,
+            total_bytes: u64,
+            files: u32,
+            total_files: u32,
+            bytes_per_second: u64,
+        ) -> zbus::Result<()>;
+
+        /// A package starts installing or being removed.
+        #[zbus(signal)]
+        fn package_progress(&self, name: &str, done: u32, total: u32) -> zbus::Result<()>;
+
+        /// The mirrors were tested.
+        #[zbus(signal)]
+        fn mirrors_tested(&self, tests: Vec<(&str, u64)>, chosen: &str) -> zbus::Result<()>;
+
+        /// Something a person should know that does not stop the operation.
+        #[zbus(signal)]
+        fn warning(&self, message: &str) -> zbus::Result<()>;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::INTERFACE;

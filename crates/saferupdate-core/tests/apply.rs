@@ -18,7 +18,7 @@
 
 mod support;
 
-use saferupdate_core::apply::{self, Cancel, Progress, Update};
+use saferupdate_core::apply::{Progress, Update};
 use saferupdate_core::plan::HoldReason;
 use saferupdate_core::record::{Installed, LastRun, Outcome};
 use saferupdate_core::rules::Rules;
@@ -82,10 +82,12 @@ fn run(sandbox: &Sandbox, recorded: &mut Recorded) -> LastRun {
 fn assert_follows_schema(record: &LastRun) {
     let schema: serde_json::Value = serde_json::from_str(LAST_RUN_SCHEMA).unwrap();
     let validator = jsonschema::validator_for(&schema).unwrap();
-    let record = serde_json::to_value(record).unwrap();
-    if let Err(error) = validator.validate(&record) {
-        panic!("the record does not follow its schema: {error}\n{record:#}");
+    let json = serde_json::to_value(record).unwrap();
+    if let Err(error) = validator.validate(&json) {
+        panic!("the record does not follow its schema: {error}\n{json:#}");
     }
+    let read: LastRun = serde_json::from_value(json.clone()).unwrap();
+    assert_eq!(serde_json::to_value(read).unwrap(), json, "it reads back");
 }
 
 fn installed(name: &str, from: Option<&str>, version: &str) -> Installed {
@@ -668,14 +670,14 @@ fn an_update_with_no_room_is_refused() {
 
 #[test]
 #[ignore = "installs packages: root in a throwaway container only"]
-fn a_dry_run_downloads_and_changes_nothing() {
+fn a_plan_downloads_and_changes_nothing() {
     let _serial = installing();
     let sandbox = editor_machine().sandbox(&[None], &[]);
     let system_sync = sandbox.system_sync();
     let rules = Rules::default();
 
     let plan = update(&sandbox, &rules)
-        .check(Recorded::new().sources())
+        .plan(Recorded::new().sources())
         .unwrap();
 
     assert_eq!(support::installs(&plan, "editor").version, "2-1");
@@ -701,14 +703,9 @@ fn the_mirror_test_finds_the_faster_mirror() {
         .mirror("core", packages)
         .sandbox(&[Some(500_000), None], &[]);
     let rules = Rules::default();
-    let plan = update(&sandbox, &rules)
-        .check(Recorded::new().sources())
-        .unwrap();
+    let update = update(&sandbox, &rules);
 
-    let cancel = Cancel::new();
-    pass_signals(cancel.clone());
-
-    let report = apply::test_mirrors(&sandbox.target, &rules, &plan, &cancel).unwrap();
+    let report = update.test_mirrors(Recorded::new().sources()).unwrap();
 
     let slow = format!("{}/core", sandbox.servers[0].url());
     let fast = format!("{}/core", sandbox.servers[1].url());
@@ -721,6 +718,12 @@ fn the_mirror_test_finds_the_faster_mirror() {
     assert!(report.tests[1].1 > 2 * report.tests[0].1, "{report:?}");
     assert_eq!(report.chosen.as_deref(), Some(fast.as_str()));
     assert!(sandbox.path("state/download-speeds.json").exists());
+
+    // What the test downloaded would not be downloaded again.
+    fs::remove_dir_all(sandbox.path("cache")).unwrap();
+    fs::create_dir(sandbox.path("cache")).unwrap();
+    let report = update.test_mirrors(Recorded::new().sources()).unwrap();
+    assert_eq!(report.tests[0].0, fast, "the next test starts on it");
 }
 
 #[test]

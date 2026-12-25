@@ -5,8 +5,119 @@ SPDX-License-Identifier: GPL-3.0-or-later
 -->
 <!DOCTYPE node PUBLIC "-//freedesktop//DTD D-BUS Object Introspection 1.0//EN"
  "http://www.freedesktop.org/standards/dbus/1.0/introspect.dtd">
+<!--
+SaferUpdate's service, on the system bus as com.gateiron.SaferUpdate1 at
+/com/gateiron/SaferUpdate1.
+
+One operation runs at a time: a method that starts one while another runs
+fails with Error.Busy. An operation's method replies when it ends, so a
+client calls it with no timeout, and follows it meanwhile by the signals.
+Each method is a polkit action, com.gateiron.saferupdate.<method in
+kebab-case>; a call that would need a password and does not allow
+interactive authorization fails with
+org.freedesktop.DBus.Error.InteractiveAuthorizationRequired, and a refused
+one with org.freedesktop.DBus.Error.AccessDenied.
+
+Errors, as com.gateiron.SaferUpdate1.Error.<name>:
+  Busy       another operation is running
+  Idle       nothing is running that the call could stop or postpone
+  Refused    a check refused the update before anything changed
+  Cancelled  the operation was asked to stop, and stopped, or the
+             service is stopping and starts none
+  Failed     the operation failed; the message says what failed, and
+             the service's journal why
+
+The scheduled update's countdown: when a scheduled update finds something
+to install and someone is signed in to the desktop, State becomes
+"countdown" and CountdownEnds the moment it starts. Until then any signed-in
+person may call Postpone, which skips tonight's update, or anyone allowed
+Cancel. Both changes come with PropertiesChanged.
+-->
 <node>
   <interface name="com.gateiron.SaferUpdate1">
-    <property name="Version" type="s" access="read"/>
+    <!-- Plans with the sync databases refreshed into the service's own
+         copy, and keeps the plan in Plan. Installs nothing. -->
+    <method name="Check"/>
+    <!-- Plans and installs the plan, and keeps the record in LastRun. With
+         skip_wait, packages wait for no time: a build reported not to start
+         the machine, or one that could not be checked, still waits. -->
+    <method name="Update">
+      <arg name="skip_wait" type="b" direction="in"/>
+    </method>
+    <!-- Stops the operation running. Once packages install, the update
+         finishes. -->
+    <method name="Cancel"/>
+    <!-- Turns the scheduled update on at time, local, as HH:MM, or off,
+         keeping the time it had; off, time is not read. -->
+    <method name="SetSchedule">
+      <arg name="enabled" type="b" direction="in"/>
+      <arg name="time" type="s" direction="in"/>
+    </method>
+    <!-- Skips tonight's scheduled update, during its countdown. -->
+    <method name="Postpone"/>
+    <!-- The scheduled update, as its timer runs it. outcome is "updated",
+         "nothing_to_install", "postponed", or "not_due" for a night made up
+         too soon after the last update. -->
+    <method name="RunSchedule">
+      <arg name="outcome" type="s" direction="out"/>
+    </method>
+    <!-- Ranks the mirrors for the runs to come, with CachyOS's
+         cachyos-rate-mirrors; without it, warns and leaves them. -->
+    <method name="RankMirrors"/>
+    <!-- Tests the mirrors with packages the last plan downloads, whatever
+         the speed, and prefers a clearly faster one. -->
+    <method name="TestMirrors"/>
+
+    <!-- What runs: "idle", "checking", "countdown", "updating",
+         "ranking_mirrors" or "testing_mirrors". -->
+    <property name="State" type="s" access="read"/>
+    <!-- The last plan, as JSON (schema/plan.schema.json), or empty. -->
+    <property name="Plan" type="s" access="read">
+      <annotation name="org.freedesktop.DBus.Property.EmitsChangedSignal" value="invalidates"/>
+    </property>
+    <!-- The last run's record, as JSON (schema/last-run.schema.json), or
+         empty. -->
+    <property name="LastRun" type="s" access="read">
+      <annotation name="org.freedesktop.DBus.Property.EmitsChangedSignal" value="invalidates"/>
+    </property>
+    <!-- Whether the scheduled update is on. -->
+    <property name="ScheduleEnabled" type="b" access="read"/>
+    <!-- When the scheduled update runs, local, as HH:MM. -->
+    <property name="ScheduleTime" type="s" access="read"/>
+    <!-- When the countdown ends, in seconds since the Unix epoch, or 0. -->
+    <property name="CountdownEnds" type="t" access="read"/>
+
+    <!-- An operation moved on: "planning", "downloading",
+         "testing_mirrors", "ranking_mirrors", "checking" or
+         "installing". From "installing" it cannot be stopped. -->
+    <signal name="StepStarted">
+      <arg name="step" type="s"/>
+    </signal>
+    <signal name="DownloadProgress">
+      <arg name="bytes" type="t"/>
+      <arg name="total_bytes" type="t"/>
+      <arg name="files" type="u"/>
+      <arg name="total_files" type="u"/>
+      <arg name="bytes_per_second" type="t"/>
+    </signal>
+    <!-- A package starts installing or being removed: the done'th of
+         total. -->
+    <signal name="PackageProgress">
+      <arg name="name" type="s"/>
+      <arg name="done" type="u"/>
+      <arg name="total" type="u"/>
+    </signal>
+    <!-- The mirrors were tested: each server and the bytes a second it
+         reached, and the one moved first, or empty. -->
+    <signal name="MirrorsTested">
+      <arg name="tests" type="a(st)"/>
+      <arg name="chosen" type="s"/>
+      <annotation name="org.qtproject.QtDBus.QtTypeName.Out0" value="QDBusArgument"/>
+    </signal>
+    <!-- Something a person should know that does not stop the
+         operation. -->
+    <signal name="Warning">
+      <arg name="message" type="s"/>
+    </signal>
   </interface>
 </node>

@@ -42,6 +42,14 @@
       "items": {
         "$ref": "#/$defs/PlanEntry"
       }
+    },
+    "warnings": {
+      "description": "What could not be checked or honoured while planning, for a person to read. A plan from before these were listed has none.",
+      "type": "array",
+      "default": [],
+      "items": {
+        "type": "string"
+      }
     }
   },
   "required": [
@@ -364,6 +372,15 @@
             "kind": {
               "type": "string",
               "const": "unchecked_boot_build"
+            },
+            "readable_from": {
+              "description": "When the tracker may be read again, in seconds since the Unix epoch, when it limits how often it is read and said so.",
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int64",
+              "default": null
             }
           },
           "required": [

@@ -31,8 +31,8 @@ jobs:
       - name: Install dependencies
         run: >-
           pacman -Syu --noconfirm --needed
-          base-devel cargo-deny cmake extra-cmake-modules git kcoreaddons ki18n
-          kirigami kstatusnotifieritem namcap ninja qt6-base qt6-declarative reuse
+          base-devel cargo-deny cmake dbus extra-cmake-modules git kcoreaddons ki18n
+          kirigami kstatusnotifieritem namcap ninja polkit qt6-base qt6-declarative reuse
           rust shellcheck
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

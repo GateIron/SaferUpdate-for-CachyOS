@@ -1,0 +1,9 @@
+# SPDX-FileCopyrightText: 2026 GateIron, LLC
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+# D-Bus hands the service's start to systemd, which runs it as its unit.
+[D-BUS Service]
+Name=com.gateiron.SaferUpdate1
+Exec=/bin/false
+User=root
+SystemdService=saferupdated.service

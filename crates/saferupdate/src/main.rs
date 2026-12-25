@@ -1,29 +1,26 @@
 // SPDX-FileCopyrightText: 2026 GateIron, LLC
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The command line of SaferUpdate for CachyOS.
+//! The command line of SaferUpdate for CachyOS: a client of the service on
+//! the system bus, which does the work.
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
-use saferupdate_core::apply::{Cancel, Progress, Step, Target, Update};
-use saferupdate_core::pacman::Pacman;
+use saferupdate_core::bus::SaferUpdate;
 use saferupdate_core::plan::{Change, Plan, Status};
-use saferupdate_core::planner;
 use saferupdate_core::record::{LastRun, Outcome};
-use saferupdate_core::rules::Rules;
-use saferupdate_core::web::Web;
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 use signal_hook::iterator::Signals;
-use std::env;
 use std::io::{self, Write};
-use std::path::PathBuf;
-use std::process::ExitCode;
-use std::sync::mpsc;
+use std::process::{self, ExitCode};
+use std::sync::atomic::{AtomicI32, Ordering};
 use std::thread;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
+use zbus::blocking::Connection;
+use zbus::proxy::CacheProperties;
 
-/// Shows the updates CachyOS offers, and which of them wait because they are
-/// known or likely to stop the machine starting.
+/// Updates CachyOS, holding back what is known or likely to stop the
+/// machine starting.
 #[derive(Parser)]
 #[command(version)]
 struct Cli {
@@ -33,159 +30,288 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Show what an update would install now, and what would wait.
+    /// Work out what an update would install now, and what would wait.
+    Check,
+    /// Show the last plan.
     Plan {
-        /// Print the plan as JSON, as schema/plan.schema.json describes it.
+        /// Print it as JSON, as schema/plan.schema.json describes it.
         #[arg(long)]
         json: bool,
     },
-    /// Install what the plan installs, and keep the record of the run.
-    /// Root only.
+    /// Install what the plan installs.
     Update {
-        /// Plan and check, but download and change nothing.
+        /// Let new packages install without waiting their days. A build
+        /// reported not to start the machine still waits.
         #[arg(long)]
-        dry_run: bool,
+        skip_wait: bool,
+    },
+    /// Stop what is running. Once packages install, the update finishes.
+    Cancel,
+    /// Show or change the scheduled update.
+    Schedule {
+        #[command(subcommand)]
+        action: Option<ScheduleAction>,
+    },
+    /// Rank or test the mirrors.
+    Mirrors {
+        #[command(subcommand)]
+        action: MirrorsAction,
     },
 }
 
-fn main() -> Result<ExitCode> {
-    let mut status = ExitCode::SUCCESS;
-    let output = match Cli::parse().command {
-        Command::Update { dry_run } => {
-            let (text, succeeded) = update(dry_run)?;
-            if !succeeded {
-                status = ExitCode::FAILURE;
+#[derive(Subcommand)]
+enum ScheduleAction {
+    /// Update every night, at the time given or the one set before.
+    On {
+        /// The time, local, as HH:MM.
+        time: Option<String>,
+    },
+    /// Stop updating every night.
+    Off,
+    /// Skip tonight's update, while it counts down.
+    Postpone,
+    /// Run tonight's update now, as its timer does.
+    Run,
+}
+
+#[derive(Subcommand)]
+enum MirrorsAction {
+    /// Rank the mirrors for the updates to come.
+    Rank,
+    /// Test the mirrors with packages an update would download.
+    Test,
+}
+
+/// The signal that stopped the operation, or 0.
+static STOPPED_BY: AtomicI32 = AtomicI32::new(0);
+
+fn main() -> ExitCode {
+    match run(Cli::parse().command) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("saferupdate: {}", describe(&error));
+            match STOPPED_BY.load(Ordering::Relaxed) {
+                // As a shell reports a program a signal stopped.
+                signal if signal != 0 && name(&error).as_deref() == Some(CANCELLED) => {
+                    ExitCode::from(u8::try_from(128 + signal).unwrap_or(u8::MAX))
+                }
+                _ => ExitCode::FAILURE,
             }
-            text
         }
-        Command::Plan { json } => {
-            let plan = make_plan()?;
-            if json {
-                serde_json::to_string_pretty(&plan)? + "\n"
+    }
+}
+
+const CANCELLED: &str = "com.gateiron.SaferUpdate1.Error.Cancelled";
+
+fn run(command: Command) -> Result<()> {
+    let connection = Connection::system().context("cannot reach the system bus")?;
+    let service = SaferUpdate::builder(&connection)
+        .cache_properties(CacheProperties::No)
+        .build()?;
+    match command {
+        Command::Check => {
+            operating(&service)?;
+            service.check()?;
+            print(&plan_text(&read_plan(&service)?))
+        }
+        Command::Plan { json: true } => print(&kept_plan(&service)?),
+        Command::Plan { json: false } => print(&plan_text(&read_plan(&service)?)),
+        Command::Update { skip_wait } => {
+            operating(&service)?;
+            service.update(skip_wait)?;
+            let record: LastRun = serde_json::from_str(&service.last_run()?)
+                .context("the service's record cannot be read")?;
+            print(&record_text(&record))
+        }
+        Command::Cancel => Ok(service.cancel()?),
+        Command::Schedule { action } => schedule(&service, action),
+        Command::Mirrors { action } => {
+            operating(&service)?;
+            match action {
+                MirrorsAction::Rank => service.rank_mirrors()?,
+                MirrorsAction::Test => service.test_mirrors()?,
+            }
+            Ok(())
+        }
+    }
+}
+
+fn schedule(service: &SaferUpdate<'static>, action: Option<ScheduleAction>) -> Result<()> {
+    match action {
+        None => {
+            let time = service.schedule_time()?;
+            print(&if service.schedule_enabled()? {
+                format!("The update runs every night at {time}.\n")
             } else {
-                plan_text(&plan)
+                format!("The scheduled update is off; on, it runs at {time}.\n")
+            })
+        }
+        Some(ScheduleAction::On { time }) => {
+            let time = match time {
+                Some(time) => time,
+                None => service.schedule_time()?,
+            };
+            service.set_schedule(true, &time)?;
+            print(&format!("The update runs every night at {time}.\n"))
+        }
+        Some(ScheduleAction::Off) => {
+            service.set_schedule(false, "")?;
+            print("The scheduled update is off.\n")
+        }
+        Some(ScheduleAction::Postpone) => Ok(service.postpone()?),
+        Some(ScheduleAction::Run) => {
+            operating(service)?;
+            print(match service.run_schedule()?.as_str() {
+                "updated" => "Updated.\n",
+                "nothing_to_install" => "Nothing to install.\n",
+                "postponed" => "Postponed until tomorrow night.\n",
+                "not_due" => "Not due: the last update was too recent to make up a night missed.\n",
+                _ => "Done.\n",
+            })
+        }
+    }
+}
+
+/// The last plan, or why there is none.
+fn read_plan(service: &SaferUpdate<'_>) -> Result<Plan> {
+    serde_json::from_str(&kept_plan(service)?).context("the service's plan cannot be read")
+}
+
+/// The last plan as the service keeps it, or why there is none.
+fn kept_plan(service: &SaferUpdate<'_>) -> Result<String> {
+    let json = service.plan()?;
+    if json.is_empty() {
+        bail!("there is no plan yet: run  saferupdate check");
+    }
+    Ok(json)
+}
+
+/// Follows the operation about to start: prints its progress on standard
+/// error, and stops it for the first SIGINT, SIGTERM or SIGHUP, leaving
+/// for the second.
+fn operating(service: &SaferUpdate<'static>) -> Result<()> {
+    let mut steps = service.receive_step_started()?;
+    thread::spawn(move || {
+        for signal in &mut steps {
+            if let Ok(args) = signal.args() {
+                eprintln!("{}", step_text(args.step));
             }
         }
-    };
-    match io::stdout().lock().write_all(output.as_bytes()) {
-        // A reader that stops early, such as head, is not an error.
-        Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Ok(()),
-        result => result.context("cannot write to standard output"),
-    }?;
-    Ok(status)
-}
-
-/// Plans by the machine's rules on this user's own copy of the sync
-/// databases, refreshed first, saying what could not be checked.
-fn make_plan() -> Result<Plan> {
-    let rules = Rules::load()?;
-    let mut pacman = Pacman::from_system(&sync_copy_dir()?)?;
-    let mut web = Web::new(&rules);
-    let plan = planner::plan(
-        &mut pacman,
-        &rules,
-        web.sources(),
-        Vec::new(),
-        SystemTime::now(),
-    )?;
-    for unavailable in web.unavailable() {
-        eprintln!("warning: {:#}", anyhow::Error::new(unavailable.clone()));
-    }
-    Ok(plan)
-}
-
-/// Updates this machine, reporting progress on standard error, and returns
-/// what to print when it is done, and whether it succeeded.
-fn update(dry_run: bool) -> Result<(String, bool)> {
-    if !rustix::process::geteuid().is_root() {
-        bail!("only root can update: run  sudo saferupdate update");
-    }
-    let rules = Rules::load()?;
-    let mut web = Web::new(&rules);
-    let (sender, progress) = mpsc::channel();
-    let update = Update::new(Target::default(), &rules).with_progress(sender);
-    stop_on_signals(update.cancel()).context("cannot handle signals")?;
-    let reporter = thread::spawn(move || report(&progress));
-    let result = if dry_run {
-        update
-            .check(web.sources())
-            .map(|plan| (plan_text(&plan), true))
-    } else {
-        let record = update.run(web.sources());
-        let succeeded = matches!(
-            record.outcome,
-            Outcome::Installed | Outcome::NothingToInstall
-        );
-        Ok((record_text(&record), succeeded))
-    };
-    drop(update);
-    let _ = reporter.join();
-    for unavailable in web.unavailable() {
-        eprintln!("warning: {:#}", anyhow::Error::new(unavailable.clone()));
-    }
-    Ok(result?)
-}
-
-/// Passes SIGINT, SIGTERM and SIGHUP to the update, which stops for them
-/// before anything installs, for the rest of the process's life. libalpm
-/// raises SIGINT in this process when the download it runs is interrupted,
-/// so SIGINT never takes its default action again.
-fn stop_on_signals(cancel: Cancel) -> io::Result<()> {
-    let mut signals = Signals::new([SIGINT, SIGTERM, SIGHUP])?;
-    thread::Builder::new()
-        .name("signals".to_owned())
-        .spawn(move || {
-            for signal in signals.forever() {
-                if signal == SIGINT {
-                    cancel.interrupted();
+    });
+    let mut downloads = service.receive_download_progress()?;
+    thread::spawn(move || {
+        const EVERY: Duration = Duration::from_secs(3);
+        let mut last: Option<Instant> = None;
+        for signal in &mut downloads {
+            let Ok(args) = signal.args() else { continue };
+            if last.is_some_and(|last| last.elapsed() < EVERY) {
+                continue;
+            }
+            last = Some(Instant::now());
+            eprintln!(
+                "  {} of {} MiB, {} of {} files, {} KiB/s",
+                args.bytes / (1024 * 1024),
+                args.total_bytes.div_ceil(1024 * 1024),
+                args.files,
+                args.total_files,
+                args.bytes_per_second / 1024
+            );
+        }
+    });
+    let mut packages = service.receive_package_progress()?;
+    thread::spawn(move || {
+        for signal in &mut packages {
+            if let Ok(args) = signal.args() {
+                eprintln!("  ({}/{}) {}", args.done, args.total, args.name);
+            }
+        }
+    });
+    let mut tests = service.receive_mirrors_tested()?;
+    thread::spawn(move || {
+        for signal in &mut tests {
+            if let Ok(args) = signal.args() {
+                if args.chosen.is_empty() {
+                    eprintln!("  no mirror was faster");
                 } else {
-                    cancel.request();
+                    eprintln!("  downloads now come from {}", args.chosen);
                 }
             }
-        })?;
+        }
+    });
+    let mut warnings = service.receive_warning()?;
+    thread::spawn(move || {
+        for signal in &mut warnings {
+            if let Ok(args) = signal.args() {
+                eprintln!("warning: {}", args.message);
+            }
+        }
+    });
+    let mut signals = Signals::new([SIGINT, SIGTERM, SIGHUP]).context("cannot handle signals")?;
+    let service = service.clone();
+    thread::spawn(move || {
+        let mut signals = signals.forever();
+        if let Some(signal) = signals.next() {
+            eprintln!("Stopping; once packages install, the update finishes.");
+            STOPPED_BY.store(signal, Ordering::Relaxed);
+            let _ = service.cancel();
+        }
+        if let Some(signal) = signals.next() {
+            process::exit(128 + signal);
+        }
+    });
     Ok(())
 }
 
-/// Prints progress as it comes: each step, warnings, and the download every
-/// few seconds.
-fn report(progress: &mpsc::Receiver<Progress>) {
-    const EVERY: Duration = Duration::from_secs(3);
-    let mut last = Instant::now()
-        .checked_sub(EVERY)
-        .unwrap_or_else(Instant::now);
-    for event in progress {
-        match event {
-            Progress::Step(step) => eprintln!("{}", step_text(step)),
-            Progress::Download(downloaded) if last.elapsed() >= EVERY => {
-                last = Instant::now();
-                eprintln!(
-                    "  {} of {} MiB, {} of {} files, {} KiB/s",
-                    downloaded.bytes / (1024 * 1024),
-                    downloaded.total.div_ceil(1024 * 1024),
-                    downloaded.files,
-                    downloaded.total_files,
-                    downloaded.speed / 1024
-                );
-            }
-            Progress::MirrorsTested(report) => match report.chosen {
-                Some(server) => eprintln!("  the rest downloads from {server}"),
-                None => eprintln!("  no mirror was faster"),
-            },
-            Progress::Package { name, done, total } => eprintln!("  ({done}/{total}) {name}"),
-            Progress::Warning(warning) => eprintln!("warning: {warning}"),
-            _ => {}
-        }
+fn step_text(step: &str) -> &str {
+    match step {
+        "planning" => "Planning",
+        "downloading" => "Downloading",
+        "testing_mirrors" => "Testing the mirrors",
+        "ranking_mirrors" => "Ranking the mirrors",
+        "checking" => "Checking what was downloaded",
+        "installing" => "Installing",
+        other => other,
     }
 }
 
-fn step_text(step: Step) -> &'static str {
-    match step {
-        Step::Planning => "Planning",
-        Step::Downloading => "Downloading",
-        Step::TestingMirrors => "Testing the mirrors: the download is slower than usual",
-        Step::Checking => "Checking what was downloaded",
-        Step::Installing => "Installing",
-        _ => "Working",
+/// The name of the D-Bus error a call failed with, if it was one.
+fn name(error: &anyhow::Error) -> Option<String> {
+    match error.downcast_ref::<zbus::Error>()? {
+        zbus::Error::MethodError(name, _, _) => Some(name.to_string()),
+        zbus::Error::FDO(error) => Some(zbus::DBusError::name(&**error).to_string()),
+        _ => None,
+    }
+}
+
+/// A failure, for a person to read.
+fn describe(error: &anyhow::Error) -> String {
+    let description = match error.downcast_ref::<zbus::Error>() {
+        Some(zbus::Error::MethodError(_, description, _)) => description.clone(),
+        Some(zbus::Error::FDO(error)) => zbus::DBusError::description(&**error).map(str::to_owned),
+        _ => return format!("{error:#}"),
+    };
+    let name = name(error).unwrap_or_default();
+    match name.as_str() {
+        "org.freedesktop.DBus.Error.AccessDenied"
+        | "org.freedesktop.DBus.Error.InteractiveAuthorizationRequired" => {
+            "not allowed: run it with sudo, or in a desktop session that can ask for \
+             the password"
+                .to_owned()
+        }
+        "com.gateiron.SaferUpdate1.Error.Failed" => format!(
+            "{}; journalctl -u saferupdated says why",
+            description.unwrap_or_default()
+        ),
+        _ => description.unwrap_or(name),
+    }
+}
+
+/// Writes `text` to standard output.
+fn print(text: &str) -> Result<()> {
+    match io::stdout().lock().write_all(text.as_bytes()) {
+        // A reader that stops early, such as head, is not an error.
+        Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Ok(()),
+        result => result.context("cannot write to standard output"),
     }
 }
 
@@ -211,18 +337,8 @@ fn record_text(record: &LastRun) -> String {
     lines.into_iter().map(|line| line + "\n").collect()
 }
 
-/// Where this user's copy of the sync databases is kept: under
-/// `$XDG_CACHE_HOME`, or `~/.cache` when that is unset or not absolute.
-fn sync_copy_dir() -> Result<PathBuf> {
-    let cache = env::var_os("XDG_CACHE_HOME")
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
-        .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache")))
-        .context("cannot find a cache directory: HOME is not set")?;
-    Ok(cache.join("saferupdate").join("sync-databases"))
-}
-
-/// The plan for a person to read: a line for each package.
+/// The plan for a person to read: a line for each package, then what could
+/// not be checked.
 fn plan_text(plan: &Plan) -> String {
     let mut lines = Vec::new();
     for entry in plan.packages() {
@@ -257,6 +373,14 @@ fn plan_text(plan: &Plan) -> String {
         let change = format!("{} -> {}", update.from, update.version);
         lines.push(line(&update.name, &change, &entry.status));
     }
+    if lines.is_empty() {
+        lines.push("Nothing to update.".to_owned());
+    }
+    lines.extend(
+        plan.warnings()
+            .iter()
+            .map(|warning| format!("warning: {warning}")),
+    );
     lines.into_iter().map(|line| line + "\n").collect()
 }
 

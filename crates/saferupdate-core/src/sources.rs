@@ -8,11 +8,12 @@
 
 use crate::plan::ArchivedBuild;
 use crate::planner::Relations;
+use serde::{Deserialize, Serialize};
 use std::error::Error as StdError;
 use std::sync::Arc;
 
 /// An open issue in CachyOS's kernel tracker.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Issue {
     /// The issue's number.
     pub number: u64,
@@ -92,6 +93,9 @@ pub struct Unavailable {
     /// Why it could not be.
     #[source]
     pub source: Arc<dyn StdError + Send + Sync>,
+    /// When it may be read again, in seconds since the Unix epoch, when it
+    /// limits how often it is read and said so.
+    pub readable_from: Option<i64>,
 }
 
 impl Unavailable {
@@ -103,6 +107,17 @@ impl Unavailable {
         Self {
             location: location.into(),
             source: Arc::from(source.into()),
+            readable_from: None,
+        }
+    }
+
+    /// The same, from a source that may be read again at `moment`, in
+    /// seconds since the Unix epoch.
+    #[must_use]
+    pub fn readable_from(self, moment: i64) -> Self {
+        Self {
+            readable_from: Some(moment),
+            ..self
         }
     }
 }

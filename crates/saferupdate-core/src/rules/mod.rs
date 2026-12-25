@@ -36,6 +36,7 @@ use release::ReleaseRules;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::time::Duration;
 use std::{fs, io};
 
 /// The rules as shipped, which the package installs as [`Rules::DEFAULTS`].
@@ -49,6 +50,7 @@ pub struct Rules {
     releases: ReleaseRules,
     checks: Checks,
     install: Install,
+    schedule: Schedule,
 }
 
 /// What is checked before an update installs.
@@ -72,6 +74,16 @@ struct Checks {
 struct Install {
     /// The packages of pacman's signing keys, which install first.
     keyrings: Vec<values::PackageName>,
+}
+
+/// How the scheduled update and the mirror ranking behave.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Schedule {
+    /// Seconds a signed-in person has to postpone a scheduled update.
+    countdown_seconds: u32,
+    /// Days since the last update before a night missed is made up.
+    catch_up_days: u32,
 }
 
 /// What the rules decide for an upgrade.
@@ -128,6 +140,19 @@ impl Rules {
         })
     }
 
+    /// These rules with every wait for time lifted, as a person may choose:
+    /// new boot builds, new series and new builds install at once. A build
+    /// reported not to boot still waits, and so does one the tracker could
+    /// not be read to check.
+    #[must_use]
+    pub fn without_time_waits(&self) -> Self {
+        let mut rules = self.clone();
+        rules.boot.wait_days = 0;
+        rules.releases.series_wait_days = 0;
+        rules.releases.build_wait_days = 0;
+        rules
+    }
+
     /// Days from a boot package's build before it may install.
     #[must_use]
     pub fn boot_wait_days(&self) -> u32 {
@@ -172,9 +197,26 @@ impl Rules {
             .any(|keyring| &**keyring == name)
     }
 
+    /// How long a signed-in person has to postpone a scheduled update.
+    #[must_use]
+    pub fn countdown(&self) -> Duration {
+        Duration::from_secs(self.schedule.countdown_seconds.into())
+    }
+
+    /// How long since the last update before a night missed is made up.
+    #[must_use]
+    pub fn catch_up_after(&self) -> Duration {
+        Duration::from_secs(u64::from(self.schedule.catch_up_days) * 86_400)
+    }
+
     /// Where CachyOS's kernel tracker is on GitHub, as `owner/name`.
     pub(crate) fn tracker_repository(&self) -> &str {
         &self.boot.tracker.repository
+    }
+
+    /// How long the tracker's answer is used again without asking it.
+    pub(crate) fn tracker_fresh_for(&self) -> Duration {
+        Duration::from_secs(u64::from(self.boot.tracker.fresh_minutes.get()) * 60)
     }
 
     /// The address of CachyOS's archive.
@@ -411,6 +453,7 @@ mod tests {
             "[boot.tracker]\nclearing_phrases = [\" works\"]\n",
             "[boot.tracker]\nphrases = [\"boot \"]\n",
             "[boot.tracker]\nrepository = \"linux-cachyos\"\n",
+            "[boot.tracker]\nfresh_minutes = 1441\n",
             "[boot.tracker]\nrepository = \"CachyOS/linux cachyos\"\n",
             "[boot.archive]\nurl = \"http://archive.cachyos.org/archive/\"\n",
             "[releases]\nhistory = \"https:///packages/\"\n",

@@ -18,7 +18,39 @@ use std::ops::{Deref, DerefMut};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::symlink;
 use std::path::Path;
+use std::process::Command;
 use std::{fs, io};
+
+/// The cache servers pacman's configuration at `conf` gives, as each
+/// repository's name and server, read with pacman's own parser: the
+/// configuration reader leaves them out, so they are not used.
+pub(crate) fn cache_servers(conf: &Path) -> Vec<(String, String)> {
+    Command::new("/usr/bin/pacman-conf")
+        .arg("--config")
+        .arg(conf)
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .map(|output| cache_servers_in(&String::from_utf8_lossy(&output.stdout)))
+        .unwrap_or_default()
+}
+
+/// The cache servers in a configuration as `pacman-conf` prints it.
+fn cache_servers_in(conf: &str) -> Vec<(String, String)> {
+    let mut section = "";
+    let mut servers = Vec::new();
+    for line in conf.lines() {
+        if let Some(name) = line
+            .strip_prefix('[')
+            .and_then(|line| line.strip_suffix(']'))
+        {
+            section = name;
+        } else if let Some(server) = line.strip_prefix("CacheServer = ") {
+            servers.push((section.to_owned(), server.to_owned()));
+        }
+    }
+    servers
+}
 
 /// pacman's databases as pacman's configuration describes them, with the
 /// repositories, ignored packages and signature levels it sets.
@@ -619,12 +651,30 @@ fn need_on<'a>(alpm: &Alpm, dependent: &'a Package, package: &str) -> Option<&'a
 
 #[cfg(test)]
 mod tests {
-    use super::{configured_alpm, link_local_db, names_kernel_package};
+    use super::{cache_servers, configured_alpm, link_local_db, names_kernel_package};
     use alpm::{SigLevel, Usage};
     use pacmanconf::Config;
     use std::fs;
     use std::os::unix::fs::symlink;
     use std::path::Path;
+
+    #[test]
+    fn cache_servers_are_read_with_their_repository() {
+        let dir = tempfile::tempdir().unwrap();
+        let conf = dir.path().join("pacman.conf");
+        fs::write(
+            &conf,
+            "[options]\n\
+             [core]\nCacheServer = http://cache.lan/$repo\nServer = https://m/$repo\n\
+             [extra]\nServer = https://m/$repo\n",
+        )
+        .unwrap();
+
+        assert_eq!(
+            cache_servers(&conf),
+            [("core".to_owned(), "http://cache.lan/core".to_owned())]
+        );
+    }
 
     /// libalpm, set up from a pacman.conf using most of what it can say,
     /// holds what pacman would give it. pacman-conf merges a repository's

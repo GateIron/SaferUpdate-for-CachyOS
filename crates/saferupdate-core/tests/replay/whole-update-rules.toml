@@ -13,6 +13,7 @@ packages = ["nvidia-utils"]
 
 [boot.tracker]
 repository = "CachyOS/linux-cachyos"
+fresh_minutes = 60
 phrases = [
     "boot",
     "boots",
@@ -64,3 +65,7 @@ btrfs_unallocated_mib = 1024
 
 [install]
 keyrings = ["archlinux-keyring", "cachyos-keyring"]
+
+[schedule]
+countdown_seconds = 30
+catch_up_days = 3

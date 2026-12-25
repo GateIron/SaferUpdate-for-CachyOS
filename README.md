@@ -15,6 +15,23 @@ An independent project, not made or endorsed by the CachyOS team.
 
 Not yet released.
 
+## Use
+
+```
+saferupdate check                 what an update would install now, and what waits
+saferupdate update [--skip-wait]  install it; --skip-wait lets new packages in early
+saferupdate schedule on [HH:MM]   update every night, at 03:00 unless given
+saferupdate schedule off
+```
+
+A service, started when asked, does the work; polkit asks for an
+administrator's password where it is needed. Every night it checks for
+updates and ranks the mirrors, and once a month it tests them by day; to
+stop either, mask its timer (`systemctl mask saferupdate-check.timer`,
+`saferupdate-mirrors.timer`). Once a schedule is on, anyone signed in has
+30 seconds to postpone the update when it starts. A night missed while the
+machine was off is made up only once the last update is three days old.
+
 ## Configuration
 
 The rules ship in `/usr/share/saferupdate/rules.toml`, which says what each

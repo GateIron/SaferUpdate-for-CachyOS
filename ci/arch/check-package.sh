@@ -4,7 +4,7 @@
 #
 # Builds the package from this checkout's last commit as an unprivileged
 # user, as makepkg requires, and checks it: namcap finds nothing, it
-# installs, its programs run, and it removes cleanly. Run as root in a
+# installs, its programs run, its units are valid, and it removes cleanly. Run as root in a
 # clean Arch container with base-devel, git, namcap and the build
 # dependencies installed.
 set -eu
@@ -26,9 +26,11 @@ chown -R builder: "$work"
 package=$(ls "$work"/saferupdate-[0-9]*.pkg.tar.zst)
 
 # A Rust program names the dynamic loader among its libraries, and namcap
-# counts the loader as a library it does not use.
+# counts the loader as a library it does not use. The service asks polkit
+# over D-Bus, which namcap cannot see.
 findings=$(namcap "$work/PKGBUILD" "$package" |
-    grep -vF "Unused shared library '/usr/lib64/ld-linux-x86-64.so.2'" || true)
+    grep -vF -e "Unused shared library '/usr/lib64/ld-linux-x86-64.so.2'" \
+        -e "Dependency included, but may not be needed ('polkit')" || true)
 if [ -n "$findings" ]; then
     echo "namcap:"
     echo "$findings"
@@ -41,10 +43,20 @@ saferupdate --version
 test -x /usr/bin/saferupdate-tray
 test -f /usr/share/dbus-1/interfaces/com.gateiron.SaferUpdate1.xml
 test -f /usr/share/saferupdate/rules.toml
+test -f /usr/share/dbus-1/system-services/com.gateiron.SaferUpdate1.service
+test -f /usr/share/dbus-1/system.d/com.gateiron.SaferUpdate1.conf
+test -f /usr/share/polkit-1/actions/com.gateiron.saferupdate.policy
+test -e /usr/lib/systemd/system/timers.target.wants/saferupdate-check.timer
+test -e /usr/lib/systemd/system/timers.target.wants/saferupdate-mirrors.timer
+systemd-analyze verify --man=no /usr/lib/systemd/system/saferupdated.service \
+    /usr/lib/systemd/system/saferupdate-*.service /usr/lib/systemd/system/saferupdate-*.timer
 
 pacman -R --noconfirm saferupdate
 test ! -e /usr/lib/saferupdate
 test ! -e /usr/bin/saferupdate-tray
 test ! -e /usr/share/saferupdate
+test ! -e /usr/lib/systemd/system/saferupdated.service
+test ! -e /usr/lib/systemd/system/timers.target.wants/saferupdate-check.timer
+test ! -e /usr/share/polkit-1/actions/com.gateiron.saferupdate.policy
 
 echo "package checked: $(basename "$package")"

@@ -12,7 +12,7 @@ pkgver=0
 pkgrel=1
 pkgdesc='Installs the updates CachyOS offers, holding back those known or likely to stop it starting'
 arch=(x86_64)
-url='https://github.com/HumanJHawkins/SaferUpdate-for-CachyOS'
+url='https://github.com/GateIron/SaferUpdate-for-CachyOS'
 license=(GPL-3.0-or-later)
 depends=(glibc
          kcoreaddons

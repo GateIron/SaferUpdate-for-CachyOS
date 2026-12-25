@@ -12,7 +12,6 @@ use crate::plan::HoldReason;
 use crate::sources::{Issue, Tracker, Unavailable};
 use serde::Deserialize;
 use std::collections::BTreeMap;
-use std::ops::Range;
 
 /// What the tracker said, when a boot package was offered and it was asked.
 pub(super) type TrackerAnswer = Result<Vec<Issue>, Unavailable>;
@@ -40,8 +39,6 @@ pub(super) struct TrackerRules {
     pub(super) phrases: Vec<Phrase>,
     /// What a title can say that contains one of those and does not mean it.
     pub(super) excluded_phrases: Vec<Phrase>,
-    /// What a title says next to a build that it names only to clear it.
-    pub(super) clearing_phrases: Vec<Phrase>,
 }
 
 /// Where older builds are kept.
@@ -122,42 +119,22 @@ impl TrackerRules {
     /// `built`, does not boot. A title names a series only for the builds
     /// out when the issue was opened: its reporter could not have seen a
     /// later one.
+    ///
+    /// A title that names the build reports it whatever else it says. Avoid
+    /// reading "works" or "OK" beside a build as clearing it: no rule reads
+    /// every title right ("6.17 boots to a black screen. Revert to 6.16
+    /// works"), and a build cleared wrongly can stop a machine starting,
+    /// where one held wrongly only waits until the report closes or a newer
+    /// build qualifies.
     pub(super) fn reports(&self, issues: &[Issue], version: &str, built: i64) -> Vec<u64> {
         issues
             .iter()
             .filter(|issue| {
                 let title = issue.title.to_lowercase();
-                self.names_build(&title, version, built <= issue.opened) && self.says_no_boot(title)
+                names_build(&title, version, built <= issue.opened) && self.says_no_boot(title)
             })
             .map(|issue| issue.number)
             .collect()
-    }
-
-    /// Whether a title in lower case names the build `version` other than
-    /// to clear it, counting its series only `by_series`.
-    fn names_build(&self, title: &str, version: &str, by_series: bool) -> bool {
-        mentions(title, version, by_series).any(|mention| !self.clears(title, mention))
-    }
-
-    /// Whether a clearing phrase stands flush against a mention of a build
-    /// and the edge of its clause: after it, as `(7.3.5 ok)`, or before it,
-    /// as `fixed in 7.3.8`. Anything between, as `7.3.7 not ok` or `no longer
-    /// works on 7.3.7`, leaves the mention a report, and so does a title
-    /// that goes on to say the machine does not boot, as `7.3.7 works (black
-    /// screen at boot with nvidia)`.
-    fn clears(&self, title: &str, mention: Range<usize>) -> bool {
-        let before = title[..mention.start].trim_end();
-        let after = title[mention.end..].trim_start();
-        let closes = |rest: &str| {
-            rest.trim_start().chars().next().is_none_or(ends_clause)
-                && !self.says_no_boot(rest.to_owned())
-        };
-        self.clearing_phrases.iter().any(|phrase| {
-            after.strip_prefix(&**phrase).is_some_and(closes)
-                || before.strip_suffix(&**phrase).is_some_and(|rest| {
-                    rest.trim_end().chars().next_back().is_none_or(ends_clause) && closes(after)
-                })
-        })
     }
 
     /// Whether a title in lower case has one of the phrases, as words of
@@ -170,12 +147,6 @@ impl TrackerRules {
     }
 }
 
-/// Whether `c` ends a clause in a title. A comma does not, so that `7.3.7
-/// works, then hangs at boot` stays a report, and nor does a question mark.
-fn ends_clause(c: char) -> bool {
-    matches!(c, '(' | ')' | '[' | ']' | ';' | '.')
-}
-
 /// Whether `text` has `word` with no part of a word run into either end.
 pub(super) fn has_word(text: &str, word: &str) -> bool {
     text.match_indices(word).any(|(start, _)| {
@@ -185,47 +156,39 @@ pub(super) fn has_word(text: &str, word: &str) -> bool {
     })
 }
 
-/// Where a title in lower case names the build `version`: by its pkgver,
+/// Whether a title in lower case names the build `version`: by its pkgver,
 /// and if a release follows it, this build's; or by its series, as `7.0.x`,
 /// `7.0.*` or `7.0` alone, which names every build of 7.0. Neither may be
-/// run into other digits or dots, nor followed by a pre-release tag. Each
-/// mention runs on to the end of its word, as `7.3.7-2-cachyos`. Series
+/// run into other digits or dots, nor followed by a pre-release tag. Series
 /// are left out unless `by_series`.
-fn mentions<'t>(
-    title: &'t str,
-    version: &'t str,
-    by_series: bool,
-) -> impl Iterator<Item = Range<usize>> + 't {
+fn names_build(title: &str, version: &str, by_series: bool) -> bool {
     let (pkgver, pkgrel) = pkgver(version);
+    let this_release = |after| pkgrel.is_some_and(|pkgrel| releases(after).any(|r| r == pkgrel));
+    let names_pkgver =
+        written(title, pkgver).any(|after| !starts_release(after) || this_release(after));
     // A series of one number would find every lone 7 in a title.
     let series = pkgver
         .rsplit_once('.')
         .map(|(series, _)| series)
         .filter(|series| by_series && series.contains('.'));
-    let builds = written(title, pkgver).filter_map(move |(start, after)| {
-        let this_release = || pkgrel.is_some_and(|pkgrel| releases(after).any(|r| r == pkgrel));
-        (!starts_release(after) || this_release())
-            .then(|| start..start + pkgver.len() + word_end(after))
-    });
-    let series = series.into_iter().flat_map(move |series| {
-        written(title, series).filter_map(move |(start, after)| {
-            let end = start + series.len();
+    let names_series = series.is_some_and(|series| {
+        written(title, series).any(|after| {
             let wildcard = after
                 .strip_prefix('.')
                 .and_then(|rest| rest.strip_prefix(['x', '*']));
             match wildcard {
-                Some(rest) => (!rest.starts_with(in_word)).then(|| start..end + 2),
-                None => (!starts_release(after)).then(|| start..end + word_end(after)),
+                Some(rest) => !rest.starts_with(in_word),
+                None => !starts_release(after),
             }
         })
     });
-    builds.chain(series)
+    names_pkgver || names_series
 }
 
 /// Where `text` stands in a title as a version of its own: not run into
 /// other digits or dots, nor followed by more of a number or a pre-release
-/// tag. Each with what follows it.
-fn written<'t>(title: &'t str, text: &'t str) -> impl Iterator<Item = (usize, &'t str)> + 't {
+/// tag. What follows each.
+fn written<'t>(title: &'t str, text: &'t str) -> impl Iterator<Item = &'t str> + 't {
     title.match_indices(text).filter_map(move |(start, _)| {
         let before = title[..start].chars().next_back();
         let after = &title[start + text.len()..];
@@ -233,7 +196,7 @@ fn written<'t>(title: &'t str, text: &'t str) -> impl Iterator<Item = (usize, &'
         (!before.is_some_and(|c| c.is_ascii_digit() || c == '.')
             && !continues_number(after)
             && !is_prerelease_tag(tagged))
-        .then_some((start, after))
+        .then_some(after)
     })
 }
 
@@ -261,12 +224,6 @@ fn starts_release(text: &str) -> bool {
         .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
 }
 
-/// How far the word that text starts in runs.
-fn word_end(text: &str) -> usize {
-    text.find(|c: char| !(in_word(c) || c == '-'))
-        .unwrap_or(text.len())
-}
-
 fn in_word(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
@@ -291,7 +248,7 @@ fn continues_number(text: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{Phrase, TrackerRules};
+    use super::TrackerRules;
     use crate::rules::Rules;
     use crate::sources::Issue;
 
@@ -300,7 +257,7 @@ mod tests {
     }
 
     fn names_build(title: &str, version: &str) -> bool {
-        tracker().names_build(title, version, true)
+        super::names_build(title, version, true)
     }
 
     fn issue(number: u64, title: &str, opened: i64) -> Issue {
@@ -399,24 +356,6 @@ mod tests {
         }
     }
 
-    /// #831: the black screen is on every 7.0 build, so a 7.0.2 named only
-    /// to say vanilla Arch's boots does not clear CachyOS's, however its
-    /// phrases are set.
-    #[test]
-    fn a_build_cleared_in_one_place_and_reported_by_its_series_is_reported() {
-        let title =
-            "[BUG] AMD laptop black screen on linux-cachyos 7.0.x; Arch vanilla 7.0.2 boots fine";
-        let mut tracker = tracker();
-        tracker
-            .clearing_phrases
-            .push(Phrase::try_from("boots fine".to_owned()).unwrap());
-
-        assert_eq!(
-            tracker.reports(&[issue(831, title, 0)], "7.0.2-1", 0),
-            [831]
-        );
-    }
-
     /// #1010 names the 7.2 series, and 7.2.2-1 by itself. Its reporter saw
     /// only the builds out by then, so a 7.2 build after it waits only its
     /// days, unless a title names it.
@@ -437,80 +376,44 @@ mod tests {
         );
     }
 
+    /// "Works", "OK" or "fixed in" beside a build does not clear it.
     #[test]
-    fn a_build_named_only_to_clear_it_is_not_named() {
-        assert!(!names_build(
-            "black screen on 7.1.4. lts 6.18.38 unaffected (rtx 5070 ti)",
-            "6.18.38-1"
-        ));
-        assert!(!names_build("hangs boot on 7.3.6 (7.3.5 ok)", "7.3.5-2"));
-        assert!(!names_build(
-            "black screen on 7.3.0-4; lts 6.18.55 works",
-            "6.18.55-2"
-        ));
-        assert!(!names_build(
-            "black screen on 7.2.2; lts and 7.1.8 work",
-            "7.1.8-1"
-        ));
-        assert!(!names_build(
-            "black screen on 7.3.6. fixed in 7.3.7-2",
-            "7.3.7-2"
-        ));
-        assert!(!names_build(
-            "black screen on 7.3.6; 7.3.7-2-cachyos fine",
-            "7.3.7-2"
-        ));
-    }
-
-    #[test]
-    fn a_clearing_word_names_only_the_build_beside_it() {
-        assert!(names_build("hangs boot on 7.3.6 (7.3.5 ok)", "7.3.6-1"));
-        assert!(names_build(
-            "black screen on 7.3.7; vanilla 7.3.7 fine",
-            "7.3.7-2"
-        ));
-    }
-
-    /// A word between the build and the clearing phrase, or between the
-    /// phrase and the end of its clause, leaves the build reported: a report
-    /// missed can stop a machine starting, where a false one only delays it.
-    #[test]
-    fn a_clearing_word_that_does_not_close_its_clause_clears_nothing() {
-        for title in [
-            "7.3.7 not ok: black screen",
-            "black screen: 7.3.7 no longer works",
-            "nothing works on 7.3.7",
-            "still not fixed in 7.3.7",
-            "7.3.7 works, then hangs at boot",
-            "7.3.7 works until reboot",
-            "is 7.3.7 ok? black screen at boot",
-            "7.3.7 okular crashes at boot",
+    fn a_build_named_beside_works_or_ok_is_still_reported() {
+        for (title, version) in [
+            (
+                "6.17 boots to black screen. Revert to 6.16 Works",
+                "6.16.3-1",
+            ),
+            (
+                "[BUG] 7.1.3/7.1.4 + nvidia-open 610.43.03: plymouthd hangs on quit, holds DRM \
+                 master -> kwin_wayland 'Device or resource busy' black screen; separate hard \
+                 freezes ~7s into boot. LTS 6.18.38 unaffected (RTX 5070 Ti)",
+                "6.18.38-1",
+            ),
+            (
+                "[BUG] [Regression] ASUS ProArt PX13 (ACP70): boot-time snd_pci_ps unbind oopses \
+                 in release_resource (snd_acp63_remove) and hangs boot on 7.3.6 (7.3.5 OK)",
+                "7.3.5-2",
+            ),
+            (
+                "[BUG] linux-cachyos 7.3.0-4: black screen on RX 6750 XT (Navi 22) over \
+                 DisplayPort, KWin sees no outputs; LTS 6.18.55 works",
+                "6.18.55-2",
+            ),
+            (
+                "[BUG] linux-cachyos 7.2.0/7.2.2: amdgpu DC REG_WAIT timeout \
+                 (optc314_disable_crtc) causes black screen / greeter crash on Radeon 780M \
+                 (HawkPoint); LTS and 7.1.8 work",
+                "7.1.8-1",
+            ),
+            ("7.3.6-1 hangs at boot; fixed in 7.3.7-2", "7.3.7-2"),
+            (
+                "[BUG] AMD laptop black screen on linux-cachyos 7.0.x; Arch vanilla 7.0.2 boots \
+                 fine",
+                "7.0.2-1",
+            ),
         ] {
-            assert!(names_build(title, "7.3.7-2"), "{title}");
+            assert!(reported(title, version), "{title}");
         }
-    }
-
-    /// #940's bracket says which card it was tried on, and clears the LTS
-    /// build. One that says the machine does not boot clears nothing.
-    #[test]
-    fn a_clearing_word_followed_by_a_failure_to_boot_clears_nothing() {
-        let title = "black screen on 7.1.3; lts 6.18.38 unaffected (rtx 5070 ti)";
-        assert!(!names_build(title, "6.18.38-1"));
-        assert!(names_build(
-            "7.3.7 works (black screen at boot with nvidia)",
-            "7.3.7-2"
-        ));
-        assert!(names_build(
-            "fixed in 7.3.8 (still no boot here)",
-            "7.3.8-1"
-        ));
-    }
-
-    #[test]
-    fn a_report_that_clears_its_build_is_no_report() {
-        let title = "7.3.6-1 hangs at boot; fixed in 7.3.7-2";
-
-        assert!(reported(title, "7.3.6-1"));
-        assert!(!reported(title, "7.3.7-2"));
     }
 }

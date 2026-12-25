@@ -562,6 +562,18 @@ mod tests {
         assert_eq!(rejected_path(result), "saferupdate.conf");
     }
 
+    /// Titles no longer clear a build, so a setting naming what would is
+    /// refused, rather than taken as working while it does nothing.
+    #[test]
+    fn clearing_phrases_are_rejected() {
+        let result = rules_from(
+            None,
+            Some("[boot.tracker]\nclearing_phrases = [\"works\"]\n"),
+        );
+
+        assert_eq!(rejected_path(result), "saferupdate.conf");
+    }
+
     #[test]
     fn an_unknown_section_in_the_overrides_is_rejected() {
         let result = rules_from(None, Some("[kernels]\nwait_days = 21\n"));
@@ -603,8 +615,6 @@ mod tests {
         for overrides in [
             "[boot.tracker]\nphrases = [\"boot\", \"\"]\n",
             "[boot.tracker]\nexcluded_phrases = [\" \"]\n",
-            "[boot.tracker]\nclearing_phrases = [\"works\", \"\"]\n",
-            "[boot.tracker]\nclearing_phrases = [\" works\"]\n",
             "[boot.tracker]\nphrases = [\"boot \"]\n",
             "[boot.tracker]\nrepository = \"linux-cachyos\"\n",
             "[boot.tracker]\nfresh_minutes = 1441\n",

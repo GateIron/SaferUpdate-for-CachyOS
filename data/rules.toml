@@ -40,15 +40,10 @@ packages = ["nvidia-utils"]
 # opened, since its reporter could not have seen a later one: a later build
 # waits its days, and is held only if a title names it.
 #
-# A title can name a build only to clear it: one of the clearing phrases
-# stands between the build and the end of its clause ("LTS 6.18.38
-# unaffected (RTX 5070 Ti)"), or between the start of its clause and the
-# build ("fixed in 7.3.8"). A clause ends at a bracket, a semicolon, a full
-# stop, or the title's start or end. Anything else between leaves the build
-# reported, so "7.3.7 not OK" and "7.3.7 works, then hangs at boot" are
-# reports, and so is a title that goes on to say it does not boot ("7.3.7
-# works (black screen at boot)"): a report missed can stop a machine
-# starting, a false one only delays it.
+# A title that names a build reports it whatever else it says, "works" or
+# "OK" beside the build included: no rule reads every title right, and a
+# build cleared wrongly can stop a machine starting, where one held wrongly
+# only waits until the report closes or a newer build qualifies.
 #
 # GitHub answers 60 requests an hour without signing in, and reports come
 # over days, so an answer younger than fresh_minutes is used again without
@@ -68,16 +63,6 @@ phrases = [
     "wont start",
 ]
 excluded_phrases = ["secure boot", "boot-time"]
-clearing_phrases = [
-    "works",
-    "work",
-    "works on",
-    "fine",
-    "ok",
-    "okay",
-    "unaffected",
-    "fixed in",
-]
 
 # The boot packages that wait take, together, the newest builds that have
 # been out wait_days with no report and fit what installs with them: the

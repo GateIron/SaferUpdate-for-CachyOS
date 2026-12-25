@@ -22,7 +22,6 @@ use jiff::civil::{Date, date};
 use machine::{ARCHIVED_BUILDS, EVERYTHING_ELSE, Night, nights, replay};
 use saferupdate_core::plan::{HoldReason, Status};
 use saferupdate_core::rules::Rules;
-use serde::Deserialize;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -357,13 +356,13 @@ fn issue(number: u64) -> &'static corpus::Issue {
 }
 
 /// Every report the rules read in the tracker's titles, as (build, issue,
-/// days from the build to the issue). 44 of these 54 came within the 14
+/// days from the build to the issue). 46 of these 61 came within the 14
 /// days a boot build waits. A title naming a series, as #843's "7.0.x",
-/// names the builds of it out when the issue was opened. A title that names
-/// a build only to clear it is no report of it: #940's "LTS 6.18.38
+/// names the builds of it out when the issue was opened. A title reports
+/// every build it names, even one it says works: #940's "LTS 6.18.38
 /// unaffected", #1007's "LTS and 7.1.8 work", #1103's "LTS 6.18.55 works"
 /// and #1177's "(7.3.5 OK)".
-const REPORTS: [(&str, u64, i64); 54] = [
+const REPORTS: [(&str, u64, i64); 61] = [
     ("linux-cachyos 6.17.3-2", 588, 0),
     ("linux-cachyos 6.17.4-1", 597, 4),
     ("linux-cachyos 6.17.8-1", 655, 38),
@@ -391,6 +390,7 @@ const REPORTS: [(&str, u64, i64); 54] = [
     ("linux-cachyos 7.1.4-1", 940, 4),
     ("linux-cachyos 7.1.4-2", 940, 2),
     ("linux-cachyos 7.1.8-1", 974, 1),
+    ("linux-cachyos 7.1.8-1", 1007, 18),
     ("linux-cachyos 7.2.0-1", 992, 1),
     ("linux-cachyos 7.2.0-1", 1007, 8),
     ("linux-cachyos 7.2.0-1", 1010, 10),
@@ -408,6 +408,8 @@ const REPORTS: [(&str, u64, i64); 54] = [
     ("linux-cachyos 7.3.1-1", 1127, 5),
     ("linux-cachyos 7.3.1-2", 1127, -2),
     ("linux-cachyos 7.3.4-1", 1154, 4),
+    ("linux-cachyos 7.3.5-1", 1177, 10),
+    ("linux-cachyos 7.3.5-2", 1177, 9),
     ("linux-cachyos 7.3.6-1", 1177, 4),
     ("linux-cachyos 7.3.6-1", 1199, 10),
     ("linux-cachyos 7.3.6-3", 1177, 1),
@@ -417,63 +419,22 @@ const REPORTS: [(&str, u64, i64); 54] = [
     ("linux-cachyos 7.3.7-2", 1214, 4),
     ("linux-cachyos-lts 6.12.58-1", 655, 38),
     ("linux-cachyos-lts 6.18.19-1", 774, 1),
+    ("linux-cachyos-lts 6.18.38-1", 940, 16),
+    ("linux-cachyos-lts 6.18.38-2", 940, 15),
+    ("linux-cachyos-lts 6.18.55-1", 1103, 20),
+    ("linux-cachyos-lts 6.18.55-2", 1103, 15),
     ("nvidia-utils 610.43.03-1", 940, 15),
 ];
 
-/// What the clearing phrases clear: the reports read without them that
-/// are not read with them. Each was checked by hand, so a phrase that comes
-/// to clear a real report shows here.
-#[test]
-fn the_clearing_phrases_clear_only_what_was_checked() {
-    let mut table: toml::Table = include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../data/rules.toml"
-    ))
-    .parse()
-    .expect("the shipped rules are TOML");
-    let tracker = table
-        .get_mut("boot")
-        .and_then(|boot| boot.get_mut("tracker"))
-        .and_then(toml::Value::as_table_mut)
-        .expect("the shipped rules have [boot.tracker]");
-    tracker.insert(
-        "clearing_phrases".to_owned(),
-        toml::Value::Array(Vec::new()),
-    );
-    let without_clearing = Rules::deserialize(table).expect("the rules are valid");
-
-    let cleared: Vec<(String, u64)> = reports(&without_clearing)
-        .into_iter()
-        .filter(|(build, number, _)| {
-            !REPORTS
-                .iter()
-                .any(|report| report.0 == build && report.1 == *number)
-        })
-        .map(|(build, number, _)| (build, number))
-        .collect();
-
-    assert_eq!(
-        cleared,
-        [
-            ("linux-cachyos 7.1.8-1".to_owned(), 1007),
-            ("linux-cachyos 7.3.5-1".to_owned(), 1177),
-            ("linux-cachyos 7.3.5-2".to_owned(), 1177),
-            ("linux-cachyos-lts 6.18.38-1".to_owned(), 940),
-            ("linux-cachyos-lts 6.18.38-2".to_owned(), 940),
-            ("linux-cachyos-lts 6.18.55-1".to_owned(), 1103),
-            ("linux-cachyos-lts 6.18.55-2".to_owned(), 1103),
-        ]
-    );
-}
-
 /// The rules never install a kernel or driver build while an open issue in
-/// the tracker reports that it does not boot. The machine installed 6
+/// the tracker reports that it does not boot. The machine installed 10
 /// builds before a report named them, each more than 14 days after the
 /// build: the wait can only catch what is reported within it. 7.0.0-1 and
 /// 7.0.1-1 installed before #843 named the 7.0 series, #831 having closed
 /// the day it opened. 7.1.3-2 and NVIDIA's 610.43.03-1 installed on
-/// 2026-07-22, a day before #940 named them, 15 days after their builds.
-/// #1117 named 7.2.6-1 43 days after its build.
+/// 2026-07-22, a day before #940 named them with lts 6.18.38, 15 days
+/// after their builds. 7.1.8-1 installed before #1007 named it, lts
+/// 6.18.55-1 before #1103, and #1117 named 7.2.6-1 43 days after its build.
 #[test]
 fn no_build_installs_while_a_report_names_it() {
     let reports = reports(&Rules::default());
@@ -482,7 +443,7 @@ fn no_build_installs_while_a_report_names_it() {
         .map(|&(build, number, after)| (build.to_owned(), number, after))
         .collect();
     assert_eq!(reports, pinned);
-    assert_eq!(reports.iter().filter(|report| report.2 < 14).count(), 44);
+    assert_eq!(reports.iter().filter(|report| report.2 < 14).count(), 46);
     for night in YEAR.iter() {
         for (name, version) in night.installs() {
             let build = format!("{name} {version}");
@@ -516,7 +477,11 @@ fn no_build_installs_while_a_report_names_it() {
             "linux-cachyos 7.0.1-1",
             "linux-cachyos 7.1.3-1",
             "linux-cachyos 7.1.3-2",
+            "linux-cachyos 7.1.8-1",
             "linux-cachyos 7.2.6-1",
+            "linux-cachyos-lts 6.18.38-1",
+            "linux-cachyos-lts 6.18.38-2",
+            "linux-cachyos-lts 6.18.55-1",
             "nvidia-utils 610.43.03-1",
         ]
     );

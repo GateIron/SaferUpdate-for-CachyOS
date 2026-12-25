@@ -1,0 +1,69 @@
+# SPDX-FileCopyrightText: 2026 GateIron, LLC
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Maintainer: Jeff Hawkins
+#
+# Packages this checkout as Arch would, from an archive of its last commit,
+# which check-package.sh makes. The AUR's PKGBUILD, which builds a release,
+# is kept with the AUR package.
+
+pkgname=saferupdate
+pkgver=0
+pkgrel=1
+pkgdesc='Installs the updates CachyOS offers, holding back those known or likely to stop it starting'
+arch=(x86_64)
+url='https://github.com/HumanJHawkins/SaferUpdate-for-CachyOS'
+license=(GPL-3.0-or-later)
+depends=(glibc
+         kcoreaddons
+         ki18n
+         kirigami
+         kstatusnotifieritem
+         libgcc
+         libstdc++
+         qt6-base
+         qt6-declarative)
+makedepends=(cargo cmake extra-cmake-modules)
+source=(saferupdate.tar)
+sha256sums=(SKIP)
+
+# Cargo's version, less the hyphen pacman forbids: 0.2.0-rc.1 becomes
+# 0.2.0rc.1, which pacman sorts before 0.2.0.
+pkgver() {
+  sed -n 's/^version = "\([^"]*\)"$/\1/p' saferupdate/Cargo.toml | tr -d -
+}
+
+prepare() {
+  cd saferupdate
+  export RUSTUP_TOOLCHAIN=stable
+  cargo fetch --locked --target host-tuple
+}
+
+build() {
+  cd saferupdate
+  export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR=target
+  # makepkg strips the programs itself, keeping the symbols for the debug
+  # package; cargo's own stripping would leave that package nothing.
+  export CARGO_PROFILE_RELEASE_STRIP=false
+  cargo build --frozen --release --all-features
+
+  cmake -B build -S . \
+    -W no-author \
+    -D CMAKE_BUILD_TYPE=None \
+    -D CMAKE_INSTALL_PREFIX=/usr
+  cmake --build build
+}
+
+check() {
+  cd saferupdate
+  export RUSTUP_TOOLCHAIN=stable
+  cargo test --frozen --all-features --workspace
+}
+
+package() {
+  cd saferupdate
+  install -Dm0755 -t "$pkgdir/usr/bin/" target/release/saferupdate
+  install -Dm0755 -t "$pkgdir/usr/lib/saferupdate/" target/release/saferupdated
+  DESTDIR="$pkgdir" cmake --install build
+}

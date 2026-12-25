@@ -1,0 +1,42 @@
+# SPDX-FileCopyrightText: 2026 GateIron, LLC
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+cmake_minimum_required(VERSION 3.16)
+
+project(saferupdate)
+
+# Plasma 6.8's own minimums
+set(QT_MIN_VERSION "6.11.0")
+set(KF6_MIN_VERSION "6.30.0")
+
+find_package(ECM ${KF6_MIN_VERSION} REQUIRED NO_MODULE)
+set(CMAKE_MODULE_PATH ${ECM_MODULE_PATH})
+
+include(KDEInstallDirs)
+include(KDECMakeSettings)
+include(KDECompilerSettings NO_POLICY_SCOPE)
+include(ECMDeprecationSettings)
+include(ECMFindQmlModule)
+include(ECMQmlModule)
+include(ECMSetupVersion)
+
+# One version for the whole project: the Cargo workspace's. Not in
+# project(VERSION), which takes only numbers and so no pre-release (0.2.0-rc.1).
+file(STRINGS Cargo.toml version_line REGEX "^version = \"[^\"]+\"$" LIMIT_COUNT 1)
+string(REGEX REPLACE "^version = \"([^\"]+)\"$" "\\1" version "${version_line}")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS Cargo.toml)
+ecm_setup_version(${version} VARIABLE_PREFIX SAFERUPDATE VERSION_HEADER saferupdate_version.h)
+
+find_package(Qt6 ${QT_MIN_VERSION} CONFIG REQUIRED COMPONENTS DBus Quick Widgets)
+find_package(KF6 ${KF6_MIN_VERSION} REQUIRED COMPONENTS CoreAddons I18n StatusNotifierItem)
+ecm_find_qmlmodule(org.kde.kirigami REQUIRED)
+
+ecm_set_disabled_deprecation_versions(
+    QT ${QT_MIN_VERSION}
+    KF ${KF6_MIN_VERSION}
+)
+
+set(SAFERUPDATE_INTERFACE "${PROJECT_SOURCE_DIR}/dbus/com.gateiron.SaferUpdate1.xml")
+install(FILES ${SAFERUPDATE_INTERFACE} DESTINATION ${KDE_INSTALL_DBUSINTERFACEDIR})
+
+add_subdirectory(tray)

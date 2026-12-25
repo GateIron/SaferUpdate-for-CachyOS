@@ -1,0 +1,79 @@
+# SPDX-FileCopyrightText: 2026 GateIron, LLC
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+# On a pull request, a newer push cancels the run before it. On main, every
+# commit's run finishes, because a release has to be a commit with CI green.
+# So each run on main gets a group of its own: within a group, a waiting run
+# is cancelled by the next one queued, whatever cancel-in-progress says.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Install dependencies
+        run: >-
+          pacman -Syu --noconfirm --needed
+          base-devel cargo-deny cmake extra-cmake-modules git kcoreaddons ki18n
+          kirigami kstatusnotifieritem namcap ninja qt6-base qt6-declarative reuse
+          rust shellcheck
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # checkout trusts the workspace only during its own step; it is owned by the runner, not root
+      - name: Trust the workspace
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      - name: cargo fmt
+        run: cargo fmt --all --check
+
+      - name: cargo clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: cargo test
+        run: cargo test --workspace --locked
+
+      - name: cargo deny
+        run: cargo deny --locked check
+
+      # A deprecation stays a warning: on Arch's next Qt or KDE release it
+      # would otherwise turn main red one morning with nothing changed here.
+      - name: Configure
+        run: >-
+          cmake -B build -G Ninja -DCMAKE_COMPILE_WARNING_AS_ERROR=ON
+          -DCMAKE_CXX_FLAGS=-Wno-error=deprecated-declarations
+
+      - name: Build
+        run: cmake --build build
+
+      # .qmllint.ini makes any warning fail it.
+      - name: qmllint
+        run: cmake --build build --target all_qmllint
+
+      - name: REUSE
+        run: reuse lint
+
+      - name: shellcheck
+        run: git ls-files -z '*.sh' | xargs -0 shellcheck -s sh
+
+      - name: Package
+        run: sh ci/arch/check-package.sh

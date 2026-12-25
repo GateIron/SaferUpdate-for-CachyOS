@@ -34,6 +34,13 @@ pub enum Error {
     /// The upgrade is still refused for reasons nothing here can resolve.
     #[error("the upgrade cannot be planned: {}", list(.0))]
     Unresolved(Vec<Problem>),
+    /// The rules and the package manager kept holding more back, each time
+    /// the rules decided again, until planning gave up.
+    #[error("the upgrade cannot be planned: what waits did not settle in {0} attempts")]
+    Unsettled(usize),
+    /// An archived build was to replace a package that is not installed.
+    #[error("{0} is not installed, so no archived build can replace it")]
+    NotInstalled(String),
     /// libalpm put a package in the upgrade or left it out without saying
     /// why.
     #[error("libalpm does not account for {0} in the upgrade")]

@@ -17,12 +17,14 @@ mod machine;
 
 use alpm::vercmp;
 use corpus::Corpus;
+use jiff::Timestamp;
 use jiff::civil::{Date, date};
-use machine::{EVERYTHING_ELSE, Night, nights, replay};
+use machine::{ARCHIVED_BUILDS, EVERYTHING_ELSE, Night, nights, replay};
 use saferupdate_core::plan::{HoldReason, Status};
 use saferupdate_core::rules::Rules;
+use serde::Deserialize;
 use std::cmp::Ordering;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::Path;
 use std::sync::LazyLock;
@@ -81,13 +83,12 @@ fn decisions(year: &[Night]) -> String {
             .filter(|entry| entry.status == Status::Install)
             .map(|entry| format!("{} {}", entry.package.name, entry.package.version))
             .collect();
-        installs.extend(
-            night
-                .plan
-                .archived()
-                .iter()
-                .map(|build| format!("{} {} from the archive", build.name, build.version)),
-        );
+        installs.extend(night.plan.archived().iter().map(|entry| {
+            format!(
+                "{} {} from the archive",
+                entry.build.name, entry.build.version
+            )
+        }));
         if !installs.is_empty() {
             writeln!(text, "{day} installs {}", installs.join(", ")).unwrap();
         }
@@ -217,40 +218,63 @@ fn only_the_base_of_the_system_holds_everything() {
     assert_eq!(everything_waits, 59);
 }
 
-/// How long the machine went without a newer kernel that was in the
-/// repositories, counted from the first one offered. The longest was 71
-/// days, from 2026-07-08 to 2026-09-17: #940 held NVIDIA's 610.43.03 and
-/// every kernel built for it, and once 610.57.04 qualified, on 2026-08-17,
-/// the walkback still found no kernel. It moves only packages that wait,
-/// and that driver waited only because the installed module needed the old
-/// one, so the archived kernel built for it (7.1.6-1, qualified the same
-/// day) did not fit.
+/// How long the machine went without a newer kernel it could have had: one
+/// in the repositories or among the archive's last three, with no open
+/// report naming it, counted from when it was offered. It waits its 14 days,
+/// and a series of glibc, systemd or mkinitcpio can hold everything until
+/// the next install, at most 8 days later, so 22 at most. The year's
+/// longest is 21 days, to 2026-01-09; the walkback that missed a kernel
+/// fitting a driver that qualified reached 32 by 2026-08-27. Builds an open
+/// report names wait while it is open, which this leaves out: #720 named
+/// 6.19.0-1 to 6.19.3-1, by their series, from 2026-02-20 to 2026-03-27,
+/// leaving the kernel 42 days behind its first newer build on 2026-03-14.
 #[test]
-fn how_long_the_kernel_goes_without_a_newer_build() {
+fn how_long_the_kernel_goes_without_a_newer_build_it_could_have() {
+    let rules = Rules::default();
     let package = CORPUS
         .packages
         .iter()
         .find(|package| package.name == "linux-cachyos")
         .expect("the kernel is in the corpus");
+    let reports: BTreeMap<&str, Vec<u64>> = package
+        .builds
+        .iter()
+        .map(|build| {
+            let reports = machine::reports(&rules, &CORPUS, package, build);
+            (build.version.as_str(), reports)
+        })
+        .collect();
     let longest = YEAR
         .iter()
         .filter_map(|night| {
-            let installed = &night.installed[&package.name];
-            let next = package
+            let installed = night.installed[&package.name].as_str();
+            let offered: Vec<&corpus::Build> = package
                 .builds
                 .iter()
-                .skip_while(|build| &build.version != installed)
-                .nth(1)?;
-            (next.offered <= night.at).then(|| {
-                (
-                    (night.at.as_second() - next.offered.as_second()) / DAY,
-                    night.date(),
-                )
-            })
+                .take_while(|build| build.offered <= night.at)
+                .collect();
+            let first = offered[offered.len().saturating_sub(ARCHIVED_BUILDS + 1)..]
+                .iter()
+                .find(|build| {
+                    vercmp(build.version.as_str(), installed) == Ordering::Greater
+                        && !reports[build.version.as_str()]
+                            .iter()
+                            .any(|&number| is_open(number, night.at))
+                })?;
+            Some((
+                (night.at.as_second() - first.offered.as_second()) / DAY,
+                night.date(),
+            ))
         })
         .max();
-    assert_eq!(longest, Some((71, date(2026, 9, 17))));
+    let (_, _, longest_gap) = gap_figures(&gaps(&YEAR));
+    let bound = i64::from(rules.boot_wait_days()) + longest_gap;
+    assert!(
+        longest.is_some_and(|(days, _)| days <= bound),
+        "{longest:?}"
+    );
 }
+
 /// The night three new ways to start the machine came at once, and one of
 /// them did not boot.
 #[test]
@@ -296,8 +320,7 @@ fn on_2026_12_04_every_new_boot_build_waits() {
 /// Each kernel and driver build the rules read a tracker issue as a report
 /// against, whenever the issue was open: the build, the issue, and the
 /// days from the build reaching the repositories to the issue.
-fn reports() -> Vec<(String, u64, i64)> {
-    let rules = Rules::default();
+fn reports(rules: &Rules) -> Vec<(String, u64, i64)> {
     let mut reports = Vec::new();
     for package in CORPUS
         .packages
@@ -305,7 +328,7 @@ fn reports() -> Vec<(String, u64, i64)> {
         .filter(|package| package.kernel || package.name == "nvidia-utils")
     {
         for build in &package.builds {
-            for number in machine::reports(&rules, &CORPUS, package, build) {
+            for number in machine::reports(rules, &CORPUS, package, build) {
                 let issue = issue(number);
                 reports.push((
                     format!("{} {}", package.name, build.version),
@@ -318,6 +341,12 @@ fn reports() -> Vec<(String, u64, i64)> {
     reports
 }
 
+/// Whether the tracker's issue `number` was open at `at`.
+fn is_open(number: u64, at: Timestamp) -> bool {
+    let issue = issue(number);
+    issue.opened <= at && issue.closed.is_none_or(|closed| at < closed)
+}
+
 fn issue(number: u64) -> &'static corpus::Issue {
     CORPUS
         .tracker
@@ -328,38 +357,57 @@ fn issue(number: u64) -> &'static corpus::Issue {
 }
 
 /// Every report the rules read in the tracker's titles, as (build, issue,
-/// days from the build to the issue). 30 of these 42 came within the 14
-/// days a boot build waits. Some name a build only to say it works: #940
-/// says LTS 6.18.38 is unaffected, #1103 that LTS 6.18.55 works.
-const REPORTS: [(&str, u64, i64); 42] = [
+/// days from the build to the issue). 44 of these 54 came within the 14
+/// days a boot build waits. A title naming a series, as #843's "7.0.x",
+/// names the builds of it out when the issue was opened. A title that names
+/// a build only to clear it is no report of it: #940's "LTS 6.18.38
+/// unaffected", #1007's "LTS and 7.1.8 work", #1103's "LTS 6.18.55 works"
+/// and #1177's "(7.3.5 OK)".
+const REPORTS: [(&str, u64, i64); 54] = [
     ("linux-cachyos 6.17.3-2", 588, 0),
     ("linux-cachyos 6.17.4-1", 597, 4),
     ("linux-cachyos 6.17.8-1", 655, 38),
+    ("linux-cachyos 6.19.0-1", 720, 10),
+    ("linux-cachyos 6.19.1-1", 720, 4),
+    ("linux-cachyos 6.19.2-1", 720, 4),
+    ("linux-cachyos 6.19.3-1", 720, 1),
     ("linux-cachyos 6.19.9-1", 774, 1),
     ("linux-cachyos 6.19.10-1", 791, 8),
+    ("linux-cachyos 7.0.0-1", 831, 16),
+    ("linux-cachyos 7.0.0-1", 843, 25),
+    ("linux-cachyos 7.0.1-1", 831, 8),
+    ("linux-cachyos 7.0.1-1", 843, 16),
     ("linux-cachyos 7.0.2-1", 831, 3),
+    ("linux-cachyos 7.0.2-1", 843, 12),
     ("linux-cachyos 7.0.2-2", 831, 2),
+    ("linux-cachyos 7.0.2-2", 843, 10),
+    ("linux-cachyos 7.0.3-1", 843, 8),
+    ("linux-cachyos 7.0.4-1", 843, 2),
+    ("linux-cachyos 7.0.4-2", 843, 1),
+    ("linux-cachyos 7.0.5-1", 843, 1),
     ("linux-cachyos 7.1.1-2", 905, 9),
     ("linux-cachyos 7.1.3-1", 940, 18),
     ("linux-cachyos 7.1.3-2", 940, 15),
     ("linux-cachyos 7.1.4-1", 940, 4),
     ("linux-cachyos 7.1.4-2", 940, 2),
     ("linux-cachyos 7.1.8-1", 974, 1),
-    ("linux-cachyos 7.1.8-1", 1007, 18),
     ("linux-cachyos 7.2.0-1", 992, 1),
     ("linux-cachyos 7.2.0-1", 1007, 8),
+    ("linux-cachyos 7.2.0-1", 1010, 10),
+    ("linux-cachyos 7.2.1-1", 1010, 3),
     ("linux-cachyos 7.2.2-1", 1007, 0),
     ("linux-cachyos 7.2.2-1", 1010, 2),
     ("linux-cachyos 7.2.5-1", 1054, 4),
     ("linux-cachyos 7.2.6-1", 1117, 43),
     ("linux-cachyos 7.2.9-2", 1085, 9),
     ("linux-cachyos 7.2.11-1", 1117, 14),
+    ("linux-cachyos 7.3.0-2", 1108, 4),
+    ("linux-cachyos 7.3.0-3", 1108, 2),
     ("linux-cachyos 7.3.0-4", 1103, 0),
+    ("linux-cachyos 7.3.0-4", 1108, 2),
     ("linux-cachyos 7.3.1-1", 1127, 5),
     ("linux-cachyos 7.3.1-2", 1127, -2),
     ("linux-cachyos 7.3.4-1", 1154, 4),
-    ("linux-cachyos 7.3.5-1", 1177, 10),
-    ("linux-cachyos 7.3.5-2", 1177, 9),
     ("linux-cachyos 7.3.6-1", 1177, 4),
     ("linux-cachyos 7.3.6-1", 1199, 10),
     ("linux-cachyos 7.3.6-3", 1177, 1),
@@ -369,35 +417,78 @@ const REPORTS: [(&str, u64, i64); 42] = [
     ("linux-cachyos 7.3.7-2", 1214, 4),
     ("linux-cachyos-lts 6.12.58-1", 655, 38),
     ("linux-cachyos-lts 6.18.19-1", 774, 1),
-    ("linux-cachyos-lts 6.18.38-1", 940, 16),
-    ("linux-cachyos-lts 6.18.38-2", 940, 15),
-    ("linux-cachyos-lts 6.18.55-1", 1103, 20),
-    ("linux-cachyos-lts 6.18.55-2", 1103, 15),
     ("nvidia-utils 610.43.03-1", 940, 15),
 ];
 
+/// What the clearing phrases clear: the reports read without them that
+/// are not read with them. Each was checked by hand, so a phrase that comes
+/// to clear a real report shows here.
+#[test]
+fn the_clearing_phrases_clear_only_what_was_checked() {
+    let mut table: toml::Table = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../data/rules.toml"
+    ))
+    .parse()
+    .expect("the shipped rules are TOML");
+    let tracker = table
+        .get_mut("boot")
+        .and_then(|boot| boot.get_mut("tracker"))
+        .and_then(toml::Value::as_table_mut)
+        .expect("the shipped rules have [boot.tracker]");
+    tracker.insert(
+        "clearing_phrases".to_owned(),
+        toml::Value::Array(Vec::new()),
+    );
+    let without_clearing = Rules::deserialize(table).expect("the rules are valid");
+
+    let cleared: Vec<(String, u64)> = reports(&without_clearing)
+        .into_iter()
+        .filter(|(build, number, _)| {
+            !REPORTS
+                .iter()
+                .any(|report| report.0 == build && report.1 == *number)
+        })
+        .map(|(build, number, _)| (build, number))
+        .collect();
+
+    assert_eq!(
+        cleared,
+        [
+            ("linux-cachyos 7.1.8-1".to_owned(), 1007),
+            ("linux-cachyos 7.3.5-1".to_owned(), 1177),
+            ("linux-cachyos 7.3.5-2".to_owned(), 1177),
+            ("linux-cachyos-lts 6.18.38-1".to_owned(), 940),
+            ("linux-cachyos-lts 6.18.38-2".to_owned(), 940),
+            ("linux-cachyos-lts 6.18.55-1".to_owned(), 1103),
+            ("linux-cachyos-lts 6.18.55-2".to_owned(), 1103),
+        ]
+    );
+}
+
 /// The rules never install a kernel or driver build while an open issue in
-/// the tracker reports that it does not boot. The machine installed 4
-/// builds before their report was filed, each more than 14 days after the
-/// build: the wait can only catch what is reported within it.
+/// the tracker reports that it does not boot. The machine installed 6
+/// builds before a report named them, each more than 14 days after the
+/// build: the wait can only catch what is reported within it. 7.0.0-1 and
+/// 7.0.1-1 installed before #843 named the 7.0 series, #831 having closed
+/// the day it opened. 7.1.3-2 and NVIDIA's 610.43.03-1 installed on
+/// 2026-07-22, a day before #940 named them, 15 days after their builds.
+/// #1117 named 7.2.6-1 43 days after its build.
 #[test]
 fn no_build_installs_while_a_report_names_it() {
-    let reports = reports();
+    let reports = reports(&Rules::default());
     let pinned: Vec<(String, u64, i64)> = REPORTS
         .iter()
         .map(|&(build, number, after)| (build.to_owned(), number, after))
         .collect();
     assert_eq!(reports, pinned);
-    assert_eq!(reports.iter().filter(|report| report.2 < 14).count(), 30);
+    assert_eq!(reports.iter().filter(|report| report.2 < 14).count(), 44);
     for night in YEAR.iter() {
         for (name, version) in night.installs() {
             let build = format!("{name} {version}");
             for (_, number, _) in reports.iter().filter(|report| report.0 == build) {
-                let issue = issue(*number);
-                let open =
-                    issue.opened <= night.at && issue.closed.is_none_or(|closed| night.at < closed);
                 assert!(
-                    !open,
+                    !is_open(*number, night.at),
                     "{build} installs on {} while #{number} is open",
                     night.date()
                 );
@@ -415,14 +506,18 @@ fn no_build_installs_while_a_report_names_it() {
             })
         })
         .map(|(build, _, _)| *build)
+        .collect::<BTreeSet<_>>()
+        .into_iter()
         .collect();
     assert_eq!(
         before_reports,
         [
+            "linux-cachyos 7.0.0-1",
+            "linux-cachyos 7.0.1-1",
             "linux-cachyos 7.1.3-1",
+            "linux-cachyos 7.1.3-2",
             "linux-cachyos 7.2.6-1",
-            "linux-cachyos-lts 6.18.38-1",
-            "linux-cachyos-lts 6.18.55-1",
+            "nvidia-utils 610.43.03-1",
         ]
     );
 }

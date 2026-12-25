@@ -24,6 +24,16 @@ phrases = [
     "wont start",
 ]
 excluded_phrases = ["secure boot", "boot-time"]
+clearing_phrases = [
+    "works",
+    "work",
+    "works on",
+    "fine",
+    "ok",
+    "okay",
+    "unaffected",
+    "fixed in",
+]
 
 [boot.archive]
 url = "https://archive.cachyos.org/archive/"

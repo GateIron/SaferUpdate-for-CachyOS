@@ -9,11 +9,12 @@
 //! the packages that wait on their own account, the first reason given for
 //! a package standing. If one of them holds everything, everything waits
 //! and the rules are done. Otherwise what waits with them is added until
-//! nothing more does, and a boot package that waits gives way to an older
-//! build from CachyOS's archive, where one qualifies. Foreign packages are
-//! judged last, on what waits once the package manager has settled the
-//! upgrade. The rules decide only from what they are given, with the clock
-//! passed in.
+//! nothing more does, and the boot packages that wait take together the
+//! newest builds that qualify and fit: the ones offered, when only another
+//! package held them back, or older ones from CachyOS's archive. Foreign
+//! packages are judged last, on what waits once the package manager has
+//! settled the upgrade. The rules decide only from what they are given,
+//! with the clock passed in.
 
 mod boot;
 mod foreign;
@@ -26,9 +27,11 @@ pub(crate) use foreign::foreign;
 pub(crate) use graph::Graph;
 
 use crate::Error;
-use crate::plan::{ArchivedBuild, HoldReason};
+use crate::plan::HoldReason;
+use crate::planner::Replacement;
 use crate::sources::Sources;
 use boot::BootRules;
+use graph::Keeps;
 use release::ReleaseRules;
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -51,7 +54,7 @@ pub(crate) struct Decisions {
     /// The packages that wait, and why.
     pub holds: BTreeMap<String, HoldReason>,
     /// The archived builds that install in place of boot packages that wait.
-    pub archived: Vec<ArchivedBuild>,
+    pub archived: Vec<Replacement>,
 }
 
 impl Rules {
@@ -100,6 +103,12 @@ impl Rules {
         })
     }
 
+    /// Days from a boot package's build before it may install.
+    #[must_use]
+    pub fn boot_wait_days(&self) -> u32 {
+        self.boot.wait_days
+    }
+
     /// Where CachyOS's kernel tracker is on GitHub, as `owner/name`.
     pub(crate) fn tracker_repository(&self) -> &str {
         &self.boot.tracker.repository
@@ -116,15 +125,16 @@ impl Rules {
     }
 
     /// Decides which of the packages in `graph` wait as of `now`, in seconds
-    /// since the Unix epoch.
+    /// since the Unix epoch, besides those `held` already.
     pub(crate) fn decide(
         &self,
         graph: &Graph<'_>,
         sources: &mut Sources<'_>,
         now: i64,
+        held: &BTreeMap<String, HoldReason>,
     ) -> Decisions {
         let issues = self.boot.read_tracker(graph, sources.tracker);
-        let mut holds = BTreeMap::new();
+        let mut holds = held.clone();
         self.boot.nominate(graph, issues.as_ref(), now, &mut holds);
         self.releases
             .nominate(graph, sources.history, now, &mut holds);
@@ -141,15 +151,19 @@ impl Rules {
                 archived: Vec::new(),
             };
         }
-        graph.expand(&mut holds, |group| self.releases.is_release_group(group));
-        let archived = match &issues {
-            Some(Ok(issues)) => self
-                .boot
-                .walk_back(graph, &holds, issues, sources.archive, now),
-            // Without the tracker, no build can be shown to have no report.
-            _ => Vec::new(),
+        let expand = |holds: &mut BTreeMap<String, HoldReason>, keeps: &Keeps<'_>| {
+            graph.expand(holds, keeps, |group| self.releases.is_release_group(group));
         };
-        Decisions { holds, archived }
+        let Some(Ok(issues)) = &issues else {
+            // Without the tracker, no build can be shown to have no report.
+            expand(&mut holds, &Keeps::new());
+            return Decisions {
+                holds,
+                archived: Vec::new(),
+            };
+        };
+        self.boot
+            .walk_back(graph, &holds, expand, issues, sources.archive, now)
     }
 }
 
@@ -330,6 +344,9 @@ mod tests {
         for overrides in [
             "[boot.tracker]\nphrases = [\"boot\", \"\"]\n",
             "[boot.tracker]\nexcluded_phrases = [\" \"]\n",
+            "[boot.tracker]\nclearing_phrases = [\"works\", \"\"]\n",
+            "[boot.tracker]\nclearing_phrases = [\" works\"]\n",
+            "[boot.tracker]\nphrases = [\"boot \"]\n",
             "[boot.tracker]\nrepository = \"linux-cachyos\"\n",
             "[boot.tracker]\nrepository = \"CachyOS/linux cachyos\"\n",
             "[boot.archive]\nurl = \"http://archive.cachyos.org/archive/\"\n",

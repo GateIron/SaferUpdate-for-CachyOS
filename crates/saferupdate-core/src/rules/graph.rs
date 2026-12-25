@@ -35,7 +35,12 @@ pub(super) struct Node<'a> {
     installed: Option<Build>,
 }
 
+/// The builds packages that wait keep in place of their installed ones, by
+/// name: older builds from the archive.
+pub(super) type Keeps<'b> = HashMap<&'b str, &'b Build>;
+
 /// One build of a package, with its relations as libalpm reads them.
+#[derive(Clone)]
 pub(super) struct Build {
     version: Version,
     depends: Vec<Depend>,
@@ -99,11 +104,13 @@ impl<'a> Graph<'a> {
     /// Adds to `holds` what waits with each package in it, until nothing
     /// more does: the rest of its release (built from the same source, or in
     /// the same release group), every package whose new build is built on
-    /// it, and every package whose upgrade the build it keeps would no
-    /// longer fit. Each names the package it waits for.
+    /// it, and every package whose upgrade the build it keeps, from `keeps`
+    /// or else the installed one, would no longer fit. Each names the
+    /// package it waits for.
     pub(super) fn expand(
         &self,
         holds: &mut BTreeMap<String, HoldReason>,
+        keeps: &Keeps<'_>,
         is_release_group: impl Fn(&str) -> bool,
     ) {
         let mut by_base: HashMap<&str, Vec<&Node<'a>>> = HashMap::new();
@@ -164,18 +171,22 @@ impl<'a> Graph<'a> {
                     };
                     (node, reason)
                 });
-            let kept_needs = held.installed_depends().filter_map(|dependency| {
-                let node = *by_name.get(dependency.name())?;
-                let breaks =
-                    node.installed_satisfies(dependency) && !node.offered_satisfies(dependency);
-                breaks.then(|| {
-                    let reason = HoldReason::NeededByHeld {
-                        waits_for: waits_for(),
-                        dependency: dependency.to_string(),
-                    };
-                    (node, reason)
-                })
-            });
+            let kept = keeps.get(held.name()).copied().or(held.installed());
+            let kept_needs = kept
+                .into_iter()
+                .flat_map(Build::depends)
+                .filter_map(|dependency| {
+                    let node = *by_name.get(dependency.name())?;
+                    let breaks =
+                        node.installed_satisfies(dependency) && !node.offered_satisfies(dependency);
+                    breaks.then(|| {
+                        let reason = HoldReason::NeededByHeld {
+                            waits_for: waits_for(),
+                            dependency: dependency.to_string(),
+                        };
+                        (node, reason)
+                    })
+                });
             let links: Vec<_> = same_source
                 .chain(same_group)
                 .chain(built_on_it)
@@ -303,10 +314,14 @@ impl<'a> Node<'a> {
         }
     }
 
-    fn installed_depends(&self) -> impl Iterator<Item = &Depend> {
-        self.installed
-            .iter()
-            .flat_map(|installed| &installed.depends)
+    /// The build installed now, unless the package is new to the machine.
+    pub(super) fn installed(&self) -> Option<&Build> {
+        self.installed.as_ref()
+    }
+
+    /// The build the upgrade offers.
+    pub(super) fn offered(&self) -> &Build {
+        &self.offered
     }
 
     fn offered_satisfies(&self, dependency: &Dep) -> bool {
@@ -341,6 +356,10 @@ impl Build {
 
     pub(super) fn depends(&self) -> &[Depend] {
         &self.depends
+    }
+
+    pub(super) fn provides(&self) -> &[Depend] {
+        &self.provides
     }
 
     /// The names a dependency can reach this build of `name` by: its own,

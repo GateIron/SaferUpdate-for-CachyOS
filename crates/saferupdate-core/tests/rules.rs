@@ -799,7 +799,7 @@ fn three_archived(recorded: Recorded) -> Recorded {
 fn archived_versions(plan: &Plan) -> Vec<(&str, &str)> {
     plan.archived()
         .iter()
-        .map(|build| (build.name.as_str(), build.version.as_str()))
+        .map(|entry| (entry.build.name.as_str(), entry.build.version.as_str()))
         .collect()
 }
 
@@ -819,8 +819,10 @@ fn a_kernel_that_waits_gives_way_to_the_newest_archived_build_that_qualifies() {
         archived_versions(&plan),
         [("linux-a", "7.4.0-1"), ("linux-a-headers", "7.4.0-1")]
     );
+    let entry = &plan.archived()[0];
+    assert_eq!(entry.offered_waits.as_ref(), Some(holds(&plan, "linux-a")));
     assert_eq!(
-        plan.archived()[0],
+        entry.build,
         ArchivedBuild {
             name: "linux-a".to_owned(),
             version: "7.4.0-1".to_owned(),
@@ -1010,6 +1012,175 @@ fn the_driver_gives_way_first_and_the_kernel_follows_it() {
             ("linux-a", "7.4.0-1"),
             ("linux-a-headers", "7.4.0-1"),
             ("linux-a-nvidia", "7.4.0-1"),
+        ]
+    );
+}
+
+/// A kernel with an NVIDIA module waits on its own account, and the driver
+/// `new_driver`, out 20 days, waits only because the module installed needs
+/// the old one. The archive has the kernel's builds for both drivers. A
+/// second kernel, offered for the new driver and out 20 days, waits only for
+/// the driver.
+fn driver_that_qualifies(new_driver: Vec<Pkg>) -> (Machine, Recorded) {
+    let machine = Machine::new()
+        .installed(kernel("linux-a", "7.3.8-1", Some("620.85.02")))
+        .installed(kernel("linux-b", "6.18.67-1", Some("620.85.02")))
+        .installed(driver("620.85.02-1"))
+        .repo(
+            KERNEL_REPO,
+            offered(kernel("linux-a", "7.4.0-3", Some("625.10.02")), days_ago(1))
+                .into_iter()
+                .chain(offered(
+                    kernel("linux-b", "6.18.68-1", Some("625.10.02")),
+                    days_ago(20),
+                ))
+                .chain(offered(new_driver, days_ago(20))),
+        );
+    let mut recorded = Recorded::new();
+    for (version, driver, age) in [("7.3.9-1", "620.85.02", 30), ("7.4.0-1", "625.10.02", 16)] {
+        recorded = recorded
+            .archived(KERNEL_REPO, "linux-a", version, days_ago(age), &[])
+            .archived(
+                KERNEL_REPO,
+                "linux-a-headers",
+                version,
+                days_ago(age),
+                &["linux-a"],
+            )
+            .archived(
+                KERNEL_REPO,
+                "linux-a-nvidia",
+                version,
+                days_ago(age),
+                &[
+                    &format!("linux-a={version}"),
+                    &format!("nvidia-utils={driver}"),
+                ],
+            );
+    }
+    (machine, recorded)
+}
+
+#[test]
+fn a_driver_that_qualifies_installs_with_the_newest_archived_kernel_that_fits_it() {
+    let (machine, mut recorded) = driver_that_qualifies(driver("625.10.02-1"));
+
+    let plan = machine.plan_with(&Rules::default(), &mut recorded, Vec::new());
+
+    for name in [
+        "nvidia-utils",
+        "opencl-nvidia",
+        "linux-b",
+        "linux-b-headers",
+        "linux-b-nvidia",
+    ] {
+        installs(&plan, name);
+    }
+    assert!(matches!(
+        holds(&plan, "linux-a"),
+        HoldReason::NewBootBuild { .. }
+    ));
+    assert_eq!(
+        archived_versions(&plan),
+        [
+            ("linux-a", "7.4.0-1"),
+            ("linux-a-headers", "7.4.0-1"),
+            ("linux-a-nvidia", "7.4.0-1")
+        ]
+    );
+    for entry in plan.archived() {
+        assert_eq!(entry.fits, ["nvidia-utils=625.10.02"]);
+    }
+}
+
+#[test]
+fn what_waited_only_for_a_driver_that_installs_installs_with_it() {
+    let (machine, mut recorded) = driver_that_qualifies(driver("625.10.02-1"));
+    let machine = machine
+        .installed([pkg("lib32-nvidia-utils", "620.85.02-1").depends("nvidia-utils=620.85.02")])
+        .repo(
+            "multilib",
+            offered(
+                vec![pkg("lib32-nvidia-utils", "625.10.02-1").depends("nvidia-utils=625.10.02")],
+                days_ago(20),
+            ),
+        );
+
+    let plan = machine.plan_with(&Rules::default(), &mut recorded, Vec::new());
+
+    installs(&plan, "nvidia-utils");
+    installs(&plan, "lib32-nvidia-utils");
+}
+
+/// The rules see nothing wrong with the driver that qualifies, but pacman
+/// holds it back for something no repository offers. The kernel then takes
+/// the archived build for the driver installed, not the one for the driver
+/// that waits.
+#[test]
+fn a_driver_pacman_holds_back_takes_the_archived_kernel_with_it() {
+    let new_driver = driver("625.10.02-1")
+        .into_iter()
+        .map(|package| package.depends("libnvidia-missing"))
+        .collect();
+    let (machine, mut recorded) = driver_that_qualifies(new_driver);
+
+    let plan = machine.plan_with(&Rules::default(), &mut recorded, Vec::new());
+
+    assert!(matches!(
+        holds(&plan, "nvidia-utils"),
+        HoldReason::MissingDependency(_)
+    ));
+    assert_eq!(
+        archived_versions(&plan),
+        [
+            ("linux-a", "7.3.9-1"),
+            ("linux-a-headers", "7.3.9-1"),
+            ("linux-a-nvidia", "7.3.9-1")
+        ]
+    );
+}
+
+/// The driver that qualifies is built on a release that waits, through a
+/// soname the build installed satisfies as well, so it waits too, and the
+/// kernel takes the archived build for the driver installed.
+#[test]
+fn a_driver_another_rule_holds_stays_and_the_kernel_fits_the_installed_one() {
+    let soname = "libnvidia-egl-wayland.so=1-64";
+    let new_driver = vec![
+        pkg("nvidia-utils", "625.10.02-1").depends(soname),
+        pkg("opencl-nvidia", "625.10.02-1").base("nvidia-utils"),
+    ];
+    let (machine, recorded) = driver_that_qualifies(new_driver);
+    let machine = machine
+        .installed([pkg("egl-wayland", "1.1.20-1").provides(soname)])
+        .repo(
+            "extra",
+            offered(
+                vec![pkg("egl-wayland", "1.2.0-1").provides(soname)],
+                days_ago(3),
+            ),
+        );
+
+    let plan = machine.plan_with(
+        &rules_with("[releases.packages]\negl-wayland = { series = 2 }\n"),
+        &mut recorded.published("egl-wayland", "1.2.0-1", days_ago(3)),
+        Vec::new(),
+    );
+
+    assert_eq!(
+        holds(&plan, "nvidia-utils"),
+        &HoldReason::DependsOnHeld {
+            waits_for: "egl-wayland".to_owned(),
+            dependency: soname.to_owned(),
+        }
+    );
+    assert_eq!(waits_for(&plan, "linux-b-nvidia"), "nvidia-utils");
+    assert_eq!(
+        archived_versions(&plan),
+        [
+            ("linux-a", "7.3.9-1"),
+            ("linux-a-headers", "7.3.9-1"),
+            ("linux-a-nvidia", "7.3.9-1")
         ]
     );
 }

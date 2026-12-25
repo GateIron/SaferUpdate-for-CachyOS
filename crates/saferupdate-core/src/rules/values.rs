@@ -70,7 +70,8 @@ impl Deref for GitHubRepository {
 }
 
 /// Words a title is searched for, in lower case. An empty one would be
-/// found in every title.
+/// found in every title, and one with space at either end would miss a
+/// title's start or end, or never sit flush against a build.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(try_from = "String")]
 pub(super) struct Phrase(String);
@@ -81,6 +82,9 @@ impl TryFrom<String> for Phrase {
     fn try_from(phrase: String) -> Result<Self, String> {
         if phrase.trim().is_empty() {
             return Err("a phrase cannot be empty".to_owned());
+        }
+        if phrase.trim() != phrase {
+            return Err(format!("{phrase:?} has space at its start or end"));
         }
         Ok(Self(phrase.to_lowercase()))
     }

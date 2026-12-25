@@ -9,7 +9,7 @@
       "type": "array",
       "default": [],
       "items": {
-        "$ref": "#/$defs/ArchivedBuild"
+        "$ref": "#/$defs/ArchivedEntry"
       }
     },
     "created": {
@@ -51,13 +51,33 @@
     "packages"
   ],
   "$defs": {
-    "ArchivedBuild": {
-      "description": "An older build of a package, kept in CachyOS's archive.",
+    "ArchivedEntry": {
+      "description": "An older build from CachyOS's archive that installs in place of the build offered, and why.",
       "type": "object",
       "properties": {
+        "fits": {
+          "description": "What it and the builds from the same source need of the packages the rules name as starting the machine, as they state it, such as `nvidia-utils=625.10.02`: the driver a kernel's module fits. A plan from before these were listed has none.",
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          }
+        },
         "name": {
           "description": "The package's name.",
           "type": "string"
+        },
+        "offered_waits": {
+          "description": "Why the build offered waits. A plan from before this was listed has none.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HoldReason"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "published": {
           "description": "When the archive received it, in seconds since the Unix epoch.",
@@ -458,11 +478,11 @@
           ]
         },
         {
-          "description": "A package that waits keeps its installed build, which needs a version of this one that the upgrade would replace.",
+          "description": "A package that waits keeps a build, its installed one or an older one from CachyOS's archive, which needs a version of this one that the upgrade would replace.",
           "type": "object",
           "properties": {
             "dependency": {
-              "description": "The dependency, as that installed build states it.",
+              "description": "The dependency, as the build it keeps states it.",
               "type": "string"
             },
             "kind": {

@@ -10,6 +10,7 @@ use crate::planner::Relations;
 use crate::rules::Rules;
 use crate::sources::{Archive, History, Issue, Published, Sources, Tracker, Unavailable};
 use curl::easy::{Easy, List};
+use jiff::Timestamp;
 use jiff::civil::DateTime;
 use jiff::tz::TimeZone;
 use serde::Deserialize;
@@ -314,6 +315,7 @@ fn parse_issues(body: &[u8]) -> Result<Vec<Issue>, serde_json::Error> {
     struct Item {
         number: u64,
         title: String,
+        created_at: Timestamp,
         pull_request: Option<IgnoredAny>,
     }
     let items: Vec<Item> = serde_json::from_slice(body)?;
@@ -323,6 +325,7 @@ fn parse_issues(body: &[u8]) -> Result<Vec<Issue>, serde_json::Error> {
         .map(|item| Issue {
             number: item.number,
             title: item.title,
+            opened: item.created_at.as_second(),
         })
         .collect())
 }
@@ -733,11 +736,13 @@ mod tests {
                 Issue {
                     number: 1271,
                     title: "[BUG] Black screen / hang after login on 7.4.0-3-cachyos".to_owned(),
+                    opened: 1_766_620_800,
                 },
                 Issue {
                     number: 1266,
                     title: "[BUG] [Regression] Linux 7.4.0-2: 10GbE fails to establish link"
                         .to_owned(),
+                    opened: 1_766_448_000,
                 },
             ]
         );

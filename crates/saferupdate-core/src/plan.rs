@@ -38,7 +38,7 @@ pub struct Plan {
     /// install in their place. A plan from before these were listed has
     /// none.
     #[serde(default)]
-    archived: Vec<ArchivedBuild>,
+    archived: Vec<ArchivedEntry>,
     /// Updates to packages that no repository offers, by name. A plan from
     /// before these were listed has none.
     #[serde(default)]
@@ -54,7 +54,7 @@ impl Plan {
     /// of name.
     pub(crate) fn new(
         mut packages: Vec<PlanEntry>,
-        archived: Vec<ArchivedBuild>,
+        archived: Vec<ArchivedEntry>,
         mut foreign: Vec<ForeignEntry>,
         created: SystemTime,
     ) -> Self {
@@ -94,7 +94,7 @@ impl Plan {
 
     /// The archived builds that install in place of boot packages that wait.
     #[must_use]
-    pub fn archived(&self) -> &[ArchivedBuild] {
+    pub fn archived(&self) -> &[ArchivedEntry] {
         &self.archived
     }
 
@@ -265,12 +265,13 @@ pub enum HoldReason {
         /// The dependency, as its new build states it.
         dependency: String,
     },
-    /// A package that waits keeps its installed build, which needs a version
-    /// of this one that the upgrade would replace.
+    /// A package that waits keeps a build, its installed one or an older one
+    /// from CachyOS's archive, which needs a version of this one that the
+    /// upgrade would replace.
     NeededByHeld {
         /// The package it waits for.
         waits_for: String,
-        /// The dependency, as that installed build states it.
+        /// The dependency, as the build it keeps states it.
         dependency: String,
     },
     /// Every other package is built on one that waits.
@@ -351,7 +352,7 @@ impl fmt::Display for HoldReason {
                 dependency,
             } => write!(
                 f,
-                "{waits_for} waits, and its installed build needs {dependency}"
+                "{waits_for} waits, and the build it keeps needs {dependency}"
             ),
             Self::EverythingWaits { waits_for } => {
                 write!(f, "everything is built on {waits_for}, which waits")
@@ -424,6 +425,25 @@ pub enum ForeignBuild {
         #[serde(skip)]
         depends: Vec<String>,
     },
+}
+
+/// An older build from CachyOS's archive that installs in place of the build
+/// offered, and why.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct ArchivedEntry {
+    /// The build.
+    #[serde(flatten)]
+    pub build: ArchivedBuild,
+    /// Why the build offered waits. A plan from before this was listed has
+    /// none.
+    #[serde(default)]
+    pub offered_waits: Option<HoldReason>,
+    /// What it and the builds from the same source need of the packages the
+    /// rules name as starting the machine, as they state it, such as
+    /// `nvidia-utils=625.10.02`: the driver a kernel's module fits. A plan
+    /// from before these were listed has none.
+    #[serde(default)]
+    pub fits: Vec<String>,
 }
 
 /// An update to a foreign package, and what is decided for it.

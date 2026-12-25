@@ -418,11 +418,12 @@ impl Recorded {
         Self::default()
     }
 
-    /// An open issue in the tracker.
+    /// An issue in the tracker, opened now.
     pub fn issue(mut self, number: u64, title: &str) -> Self {
         self.tracker.issues.push(Issue {
             number,
             title: title.to_owned(),
+            opened: days_ago(0),
         });
         self
     }

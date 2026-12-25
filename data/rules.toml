@@ -34,7 +34,21 @@ packages = ["nvidia-utils"]
 
 # A build waits while an open issue here says it does not boot: its title
 # names the build and one of the phrases. Titles only, since every build is
-# named in many bodies.
+# named in many bodies. A title names a build by its version (7.3.7,
+# 7.3.7-2, or 7.3.7-2/-3 for -2 and -3), or by its series (7.3.x, 7.3.* or
+# 7.3 alone). A series names only the builds of it out when the issue was
+# opened, since its reporter could not have seen a later one: a later build
+# waits its days, and is held only if a title names it.
+#
+# A title can name a build only to clear it: one of the clearing phrases
+# stands between the build and the end of its clause ("LTS 6.18.38
+# unaffected (RTX 5070 Ti)"), or between the start of its clause and the
+# build ("fixed in 7.3.8"). A clause ends at a bracket, a semicolon, a full
+# stop, or the title's start or end. Anything else between leaves the build
+# reported, so "7.3.7 not OK" and "7.3.7 works, then hangs at boot" are
+# reports, and so is a title that goes on to say it does not boot ("7.3.7
+# works (black screen at boot)"): a report missed can stop a machine
+# starting, a false one only delays it.
 [boot.tracker]
 repository = "CachyOS/linux-cachyos"
 phrases = [
@@ -49,10 +63,23 @@ phrases = [
     "wont start",
 ]
 excluded_phrases = ["secure boot", "boot-time"]
+clearing_phrases = [
+    "works",
+    "work",
+    "works on",
+    "fine",
+    "ok",
+    "okay",
+    "unaffected",
+    "fixed in",
+]
 
-# A boot build that is too new or reported gives way to the newest build here
-# that has been out wait_days, with no report, newer than the one installed,
-# and that fits what will be installed with it. The archive keeps the last
+# The boot packages that wait take, together, the newest builds that have
+# been out wait_days with no report and fit what installs with them: the
+# build offered, when only another package held it back (a driver the
+# installed module needs the old version of), or one kept here, newer than
+# the one installed. The packages named above choose first, then each kernel
+# takes the newest build that fits the driver. The archive keeps the last
 # three builds of each package, so often none qualifies, and the installed
 # one stays. Every address the rules give must be HTTPS.
 [boot.archive]

@@ -9,7 +9,10 @@
 //! accepts what is left.
 
 use crate::Error;
-use crate::plan::{ForeignUpdate, HoldReason, Need, PendingUpgrade, Plan, PlanEntry, Status};
+use crate::plan::{
+    ArchivedBuild, ArchivedEntry, ForeignUpdate, HoldReason, Need, PendingUpgrade, Plan, PlanEntry,
+    Status,
+};
 use crate::rules::{self, Graph, Rules};
 use crate::sources::Sources;
 use std::collections::btree_map::Entry;
@@ -33,7 +36,8 @@ pub trait PackageManager {
     fn ignores(&self, package: &str) -> bool;
 
     /// Tries a full upgrade that holds back `held` and installs `added`
-    /// with it, each added package for the dependency it satisfies.
+    /// with it, each added package for the dependency it satisfies, and
+    /// `archived` in place of the builds installed.
     ///
     /// # Errors
     ///
@@ -43,6 +47,7 @@ pub trait PackageManager {
         &mut self,
         held: &BTreeSet<String>,
         added: &BTreeMap<String, Need>,
+        archived: &[Replacement],
     ) -> Result<Attempt, Error>;
 
     /// The repository packages that satisfy a dependency.
@@ -94,6 +99,19 @@ pub struct Relations {
     pub depends: Vec<String>,
     /// What it provides.
     pub provides: Vec<String>,
+}
+
+/// An older build from CachyOS's archive that an upgrade installs in place
+/// of the build installed, which no repository offers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Replacement {
+    /// The build.
+    pub build: ArchivedBuild,
+    /// What it provides.
+    pub provides: Vec<String>,
+    /// What it and the builds from the same source need of the packages
+    /// the rules name as starting the machine.
+    pub fits: Vec<String>,
 }
 
 /// The build of a package installed now.
@@ -194,26 +212,45 @@ pub fn plan(
         .duration_since(UNIX_EPOCH)
         .map_or(0, |since| since.as_secs().try_into().unwrap_or(i64::MAX));
     let graph = Graph::new(&offers, &kept);
-    let decisions = rules.decide(&graph, &mut sources, now);
-    let mut resolution = Resolution::new(&offers, manager, decisions.holds);
-    let mut problems = Vec::new();
+    let mut decisions = rules.decide(&graph, &mut sources, now, &BTreeMap::new());
+    let mut resolution = Resolution::new(&offers, manager, decisions.holds.clone());
+    let mut refused = None;
     for _ in 0..MAX_ATTEMPTS {
-        match manager.attempt(&resolution.held(), &resolution.added())? {
+        match manager.attempt(&resolution.held(), &resolution.added(), &decisions.archived)? {
             Attempt::Accepted(installs) => {
+                // The archived builds fit what the rules held, and the package
+                // manager has held more, perhaps something one of them needs.
+                if !decisions.archived.is_empty() && resolution.holds.len() > decisions.holds.len()
+                {
+                    decisions = rules.decide(&graph, &mut sources, now, &resolution.holds);
+                    resolution = Resolution::new(&offers, manager, decisions.holds.clone());
+                    refused = None;
+                    continue;
+                }
                 let foreign = rules::foreign(&graph, &resolution.holds, foreign);
+                let archived = decisions
+                    .archived
+                    .into_iter()
+                    .map(|Replacement { build, fits, .. }| ArchivedEntry {
+                        offered_waits: resolution.holds.get(&build.name).cloned(),
+                        build,
+                        fits,
+                    })
+                    .collect();
                 let pending = offers.iter().map(|offer| offer.package.clone()).collect();
                 let packages = resolution.into_entries(pending, installs)?;
-                return Ok(Plan::new(packages, decisions.archived, foreign, created));
+                return Ok(Plan::new(packages, archived, foreign, created));
             }
-            Attempt::Refused(refusal) => {
-                problems = refusal;
-                if !resolution.resolve(&problems, manager) {
+            Attempt::Refused(problems) => {
+                let changed = resolution.resolve(&problems, manager);
+                refused = Some(problems);
+                if !changed {
                     break;
                 }
             }
         }
     }
-    Err(Error::Unresolved(problems))
+    Err(refused.map_or(Error::Unsettled(MAX_ATTEMPTS), Error::Unresolved))
 }
 
 /// A package added to the upgrade to satisfy a dependency.
@@ -413,7 +450,9 @@ impl Resolution {
 
 #[cfg(test)]
 mod tests {
-    use super::{Attempt, MAX_ATTEMPTS, Offer, PackageManager, Pending, Problem, Satisfiers};
+    use super::{
+        Attempt, MAX_ATTEMPTS, Offer, PackageManager, Pending, Problem, Replacement, Satisfiers,
+    };
     use crate::Error;
     use crate::plan::{ArchivedBuild, Change, Need, PendingUpgrade, Plan};
     use crate::rules::Rules;
@@ -506,6 +545,7 @@ mod tests {
             &mut self,
             _: &BTreeSet<String>,
             _: &BTreeMap<String, Need>,
+            _: &[Replacement],
         ) -> Result<Attempt, Error> {
             self.attempts += 1;
             Ok(Attempt::Refused(vec![Problem::Unmet {

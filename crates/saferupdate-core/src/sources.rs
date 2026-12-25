@@ -18,6 +18,8 @@ pub struct Issue {
     pub number: u64,
     /// Its title. Bodies are not read: every build is named in many of them.
     pub title: String,
+    /// When it was opened, in seconds since the Unix epoch.
+    pub opened: i64,
 }
 
 /// A version of a package as it was first published.

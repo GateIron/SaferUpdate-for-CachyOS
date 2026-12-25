@@ -6,7 +6,8 @@
 use crate::Error;
 use crate::plan::{Change, Need, PendingUpgrade};
 use crate::planner::{
-    Attempt, InstalledBuild, Kept, Offer, PackageManager, Pending, Problem, Relations, Satisfiers,
+    Attempt, InstalledBuild, Kept, Offer, PackageManager, Pending, Problem, Relations, Replacement,
+    Satisfiers,
 };
 use alpm::{Alpm, AlpmList, Db, Dep, Depend, Package, PrepareData, Question, TransFlag, Usage};
 use pacmanconf::Config;
@@ -124,7 +125,7 @@ impl Ignored {
 
 impl PackageManager for Pacman {
     fn pending(&mut self) -> Result<Pending, Error> {
-        let transaction = Transaction::begin(&mut self.alpm, &Ignored::default())?;
+        let transaction = Transaction::begin(&mut self.alpm, &Ignored::default(), &[])?;
         transaction.sysupgrade()?;
         let no_additions = BTreeMap::new();
         let localdb = transaction.localdb();
@@ -165,12 +166,15 @@ impl PackageManager for Pacman {
         &mut self,
         held: &BTreeSet<String>,
         added: &BTreeMap<String, Need>,
+        archived: &[Replacement],
     ) -> Result<Attempt, Error> {
         let mut ignored = self.configured.clone();
         ignored.packages.extend(held.iter().cloned());
-        let mut transaction = Transaction::begin(&mut self.alpm, &ignored)?;
+        let assumed: Vec<Depend> = archived.iter().flat_map(answers_for).collect();
+        let mut transaction = Transaction::begin(&mut self.alpm, &ignored, &assumed)?;
         transaction.sysupgrade()?;
         transaction.add(added.keys())?;
+        transaction.remove(archived.iter().map(|replacement| &replacement.build.name))?;
         let targets: BTreeSet<String> = transaction
             .trans_add()
             .iter()
@@ -182,7 +186,7 @@ impl PackageManager for Pacman {
                 .iter()
                 .map(|package| describe(&transaction, package, added))
                 .collect::<Result<Vec<_>, _>>()?;
-            account_for_removals(&transaction, &installs)?;
+            account_for_removals(&transaction, &installs, archived)?;
             return Ok(Attempt::Accepted(installs));
         };
         Ok(Attempt::Refused(
@@ -271,9 +275,12 @@ fn link_local_db(system_db_path: &Path, dir: &Path) -> io::Result<()> {
 struct Transaction<'a>(&'a mut Alpm);
 
 impl<'a> Transaction<'a> {
-    /// Starts a transaction in which libalpm ignores `ignored`.
-    fn begin(alpm: &'a mut Alpm, ignored: &Ignored) -> Result<Self, Error> {
+    /// Starts a transaction in which libalpm ignores `ignored` and takes
+    /// what `assumed` names as installed.
+    fn begin(alpm: &'a mut Alpm, ignored: &Ignored, assumed: &[Depend]) -> Result<Self, Error> {
         ignored.apply(alpm).map_err(Error::Transaction)?;
+        alpm.set_assume_installed(assumed.iter())
+            .map_err(Error::Transaction)?;
         alpm.trans_init(TransFlag::NO_LOCK)
             .map_err(Error::Transaction)?;
         Ok(Self(alpm))
@@ -293,6 +300,18 @@ impl<'a> Transaction<'a> {
                 .ok_or_else(|| Error::Unaccounted(name.clone()))?;
             self.trans_add_pkg(package)
                 .map_err(|refused| Error::Transaction(refused.error))?;
+        }
+        Ok(())
+    }
+
+    /// Removes the installed packages of these names.
+    fn remove<'n>(&self, names: impl Iterator<Item = &'n String>) -> Result<(), Error> {
+        let localdb = self.localdb();
+        for name in names {
+            let package = localdb
+                .pkg(name.as_str())
+                .map_err(|_| Error::NotInstalled(name.clone()))?;
+            self.trans_remove_pkg(package).map_err(Error::Transaction)?;
         }
         Ok(())
     }
@@ -500,16 +519,35 @@ fn names_kernel_package(path: &[u8]) -> bool {
 }
 
 /// Fails unless every package the transaction removes is one that a package
-/// it installs replaces, so that the plan names everything that goes.
-fn account_for_removals(alpm: &Alpm, installs: &[PendingUpgrade]) -> Result<(), Error> {
+/// it installs replaces, or one an archived build installs in place of, so
+/// that the plan names everything that goes.
+fn account_for_removals(
+    alpm: &Alpm,
+    installs: &[PendingUpgrade],
+    archived: &[Replacement],
+) -> Result<(), Error> {
     match alpm.trans_remove().iter().find(|removed| {
-        !installs
+        let name = removed.name();
+        !archived
             .iter()
-            .any(|install| install.replaces.iter().any(|name| name == removed.name()))
+            .any(|replacement| replacement.build.name == name)
+            && !installs
+                .iter()
+                .any(|install| install.replaces.iter().any(|replaced| replaced == name))
     }) {
         Some(removed) => Err(Error::Unaccounted(removed.name().to_owned())),
         None => Ok(()),
     }
+}
+
+/// What an archived build answers to, for libalpm to take as installed
+/// once the build installed is removed in its favour: its name at its
+/// version, and what it provides.
+fn answers_for(replacement: &Replacement) -> impl Iterator<Item = Depend> + '_ {
+    let build = &replacement.build;
+    std::iter::once(format!("{}={}", build.name, build.version))
+        .chain(replacement.provides.iter().cloned())
+        .map(|answer| Depend::new(answer.as_str()))
 }
 
 /// The installed packages that `package` replaces: those its `replaces`

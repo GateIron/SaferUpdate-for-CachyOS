@@ -31,7 +31,8 @@ use saferupdate_core::plan::{
     ArchivedBuild, Change, HoldReason, Need, PendingUpgrade, Plan, Status,
 };
 use saferupdate_core::planner::{
-    self, Attempt, InstalledBuild, Kept, Offer, PackageManager, Pending, Relations, Satisfiers,
+    self, Attempt, InstalledBuild, Kept, Offer, PackageManager, Pending, Relations, Replacement,
+    Satisfiers,
 };
 use saferupdate_core::rules::Rules;
 use saferupdate_core::sources::{
@@ -44,7 +45,7 @@ use std::time::{Duration, SystemTime};
 pub const EVERYTHING_ELSE: &str = "everything-else";
 
 /// How many builds of each package CachyOS's archive keeps.
-const ARCHIVED_BUILDS: usize = 3;
+pub const ARCHIVED_BUILDS: usize = 3;
 
 /// The plan made on one night, and what the machine had once it was done.
 pub struct Night {
@@ -135,7 +136,7 @@ fn installs(plan: &Plan) -> impl Iterator<Item = (&str, &str)> {
         .chain(
             plan.archived()
                 .iter()
-                .map(|build| (build.name.as_str(), build.version.as_str())),
+                .map(|entry| (entry.build.name.as_str(), entry.build.version.as_str())),
         )
 }
 
@@ -300,6 +301,7 @@ impl PackageManager for Offered {
         &mut self,
         held: &BTreeSet<String>,
         _: &BTreeMap<String, Need>,
+        _: &[Replacement],
     ) -> Result<Attempt, Error> {
         Ok(Attempt::Accepted(
             self.pending
@@ -353,6 +355,7 @@ impl Tracker for Recorded<'_> {
             .map(|issue| Issue {
                 number: issue.number,
                 title: issue.title.clone(),
+                opened: issue.opened.as_second(),
             })
             .collect())
     }
@@ -439,6 +442,7 @@ impl Tracker for EveryIssue<'_> {
             .map(|issue| Issue {
                 number: issue.number,
                 title: issue.title.clone(),
+                opened: issue.opened.as_second(),
             })
             .collect())
     }

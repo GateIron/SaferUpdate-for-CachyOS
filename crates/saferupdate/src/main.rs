@@ -101,11 +101,16 @@ fn plan_text(plan: &Plan) -> String {
         };
         lines.push(line(&package.name, &change, &entry.status));
     }
-    for build in plan.archived() {
-        lines.push(format!(
+    for entry in plan.archived() {
+        let build = &entry.build;
+        let mut line = format!(
             "{} {}: installs from CachyOS's archive in its place",
             build.name, build.version
-        ));
+        );
+        if !entry.fits.is_empty() {
+            line = format!("{line}, fitting {}", entry.fits.join(", "));
+        }
+        lines.push(line);
     }
     for entry in plan.foreign() {
         let update = &entry.update;

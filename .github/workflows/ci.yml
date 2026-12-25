@@ -31,9 +31,10 @@ jobs:
       - name: Install dependencies
         run: >-
           pacman -Syu --noconfirm --needed
-          base-devel cargo-deny cmake dbus extra-cmake-modules git kcoreaddons ki18n
-          kirigami kstatusnotifieritem namcap ninja polkit qt6-base qt6-declarative reuse
-          rust shellcheck
+          base-devel breeze breeze-icons cargo-deny clang cmake dbus extra-cmake-modules git
+          kcoreaddons kdbusaddons ki18n kirigami knotifications kstatusnotifieritem
+          kwindowsystem namcap ninja noto-fonts plasma-integration polkit qqc2-desktop-style
+          qt6-base qt6-declarative reuse rust shellcheck
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -65,6 +66,14 @@ jobs:
 
       - name: Build
         run: cmake --build build
+
+      # KDE's clang-format settings, as kde_clang_format applies them.
+      - name: clang-format
+        run: cmake --build build --target clang-format && git diff --exit-code
+
+      # The window against a mock service, and its renders, offscreen.
+      - name: ctest
+        run: ctest --test-dir build --output-on-failure
 
       # .qmllint.ini makes any warning fail it.
       - name: qmllint

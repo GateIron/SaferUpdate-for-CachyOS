@@ -1,0 +1,31 @@
+# SPDX-FileCopyrightText: 2026 GateIron, LLC
+# SPDX-License-Identifier: GPL-3.0-or-later
+[Global]
+IconName=system-software-update
+Name=SaferUpdate
+Comment=Software updates that hold back what could stop the computer starting
+DesktopEntry=com.gateiron.saferupdate-tray
+
+[Event/countdown]
+Name=Scheduled update starting
+Comment=The scheduled update is about to start, and can be postponed
+Action=Popup
+Urgency=High
+
+[Event/installed]
+Name=Updates installed
+Comment=An update installed, and needs nothing more
+Action=Popup
+Urgency=Low
+
+[Event/restartNeeded]
+Name=Restart needed
+Comment=An update installed what takes effect once the computer restarts
+Action=Popup
+Urgency=Normal
+
+[Event/problem]
+Name=Update problem
+Comment=A check or an update failed, or was refused
+Action=Popup
+Urgency=Normal

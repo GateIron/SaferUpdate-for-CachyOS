@@ -1,0 +1,334 @@
+// SPDX-FileCopyrightText: 2026 GateIron, LLC
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// Renders the window in each of its states, in Plasma's light and dark
+// colours at 100% and 200%, offscreen, against the mock service; tall
+// enough to show the whole page. Fails on a QML warning or a text cut short.
+
+#include "about.h"
+#include "backend.h"
+#include "mockservice.h"
+#include "privatebus.h"
+
+#include <KLocalizedQmlContext>
+#include <KLocalizedString>
+
+#include <QApplication>
+#include <QCommandLineParser>
+#include <QDir>
+#include <QEventLoop>
+#include <QFile>
+#include <QProcess>
+#include <QQmlApplicationEngine>
+#include <QQmlExtensionPlugin>
+#include <QQuickItem>
+#include <QQuickWindow>
+#include <QStandardPaths>
+#include <QTemporaryDir>
+#include <QTimer>
+#include <QtMath>
+
+#include <algorithm>
+#include <cstdio>
+#include <functional>
+
+Q_IMPORT_QML_PLUGIN(com_gateiron_saferupdatePlugin)
+
+using namespace Qt::StringLiterals;
+
+namespace
+{
+struct State {
+    const char *name;
+    std::function<void(MockService &)> setUp;
+    // Once the window is as tall as its page: what the person did then.
+    std::function<void(QQuickWindow *)> then = nullptr;
+};
+
+// Calls method on the window's object called objectName.
+template<typename... Args>
+void invoke(QQuickWindow *window, const char *objectName, const char *method, Args... args)
+{
+    QObject *object = window->findChild<QObject *>(QLatin1StringView(objectName));
+    if (!object || !QMetaObject::invokeMethod(object, method, args...)) {
+        qWarning("cannot call %s on %s", method, objectName);
+    }
+}
+
+const QList<State> states{
+    {"not-checked", [](MockService &) { }},
+    {"up-to-date",
+     [](MockService &mock) {
+         mock.setPlan(u"up-to-date.plan.json"_s);
+         mock.setLastRun(u"nothing.last-run.json"_s);
+     }},
+    {"updates-ready",
+     [](MockService &mock) {
+         mock.setPlan(u"ready.plan.json"_s);
+     }},
+    {"held-with-reasons",
+     [](MockService &mock) {
+         mock.setPlan(u"held.plan.json"_s);
+         mock.setLastRun(u"installed.last-run.json"_s);
+         mock.setScheduleState(true, u"03:00"_s);
+     }},
+    {"waiting",
+     [](MockService &mock) {
+         mock.setPlan(u"waiting.plan.json"_s);
+         mock.setLastRun(u"installed.last-run.json"_s);
+     }},
+    {"running",
+     [](MockService &mock) {
+         mock.setPlan(u"ready.plan.json"_s);
+         mock.setState(u"updating"_s);
+         mock.emitStep(u"installing"_s);
+         mock.emitDownload(209715200, 209715200, 10, 10, 2621440);
+         mock.emitPackage(u"mesa"_s, 2, 3);
+     }},
+    {"countdown",
+     [](MockService &mock) {
+         mock.setPlan(u"ready.plan.json"_s);
+         mock.startCountdown(30);
+     }},
+    {"restart-needed",
+     [](MockService &mock) {
+         mock.setLastRun(u"restart.last-run.json"_s);
+         mock.setRestartNeeded(true);
+     }},
+    {"problem",
+     [](MockService &mock) {
+         mock.setPlan(u"ready.plan.json"_s);
+         mock.setLastRun(u"failed.last-run.json"_s);
+     }},
+    {"refused",
+     [](MockService &mock) {
+         mock.setPlan(u"ready.plan.json"_s);
+         mock.setLastRun(u"refused.last-run.json"_s);
+     }},
+    {"cancelled",
+     [](MockService &mock) {
+         mock.setPlan(u"ready.plan.json"_s);
+         mock.setLastRun(u"cancelled.last-run.json"_s);
+     }},
+    {"call-refused",
+     [](MockService &mock) {
+         mock.setPlan(u"ready.plan.json"_s);
+         mock.refuseNext(u"org.freedesktop.DBus.Error.AccessDenied"_s);
+     },
+     [](QQuickWindow *window) {
+         invoke(window, "checkAction", "trigger");
+     }},
+    {"service-warning",
+     [](MockService &mock) {
+         mock.setPlan(u"ready.plan.json"_s);
+         mock.emitWarning(u"cannot remove the old plan: Permission denied (os error 13)"_s);
+     }},
+    {"list-dialog",
+     [](MockService &mock) {
+         mock.setPlan(u"waiting.plan.json"_s);
+         mock.setLastRun(u"installed.last-run.json"_s);
+     },
+     [](QQuickWindow *window) {
+         invoke(window, "lastRunSentence", "linkActivated", Q_ARG(QString, u"held"_s));
+     }},
+    {"more-info",
+     [](MockService &mock) {
+         mock.setPlan(u"waiting.plan.json"_s);
+         mock.setLastRun(u"installed.last-run.json"_s);
+     },
+     [](QQuickWindow *window) {
+         invoke(window, "skipWarning", "linkActivated", Q_ARG(QString, u"more"_s));
+     }},
+    {"about",
+     [](MockService &) { },
+     [](QQuickWindow *window) {
+         invoke(window, "aboutAction", "trigger");
+     }},
+};
+
+struct Look {
+    const char *name;
+    const char *colors;
+    const char *icons;
+    qreal scale;
+};
+
+const QList<Look> looks{
+    {"light-100", "BreezeLight", "breeze", 1},
+    {"light-200", "BreezeLight", "breeze", 2},
+    {"dark-100", "BreezeDark", "breeze-dark", 1},
+    {"dark-200", "BreezeDark", "breeze-dark", 2},
+};
+
+QStringList *problems = nullptr;
+QtMessageHandler previousHandler = nullptr;
+
+// This project's QML and strings; Kirigami's own pages warn of binding
+// loops in Kirigami's code.
+void collect(QtMsgType type, const QMessageLogContext &context, const QString &message)
+{
+    const bool ours = message.contains(u"saferupdate"_s) || message.contains(u"KLocalizedString"_s);
+    if (problems && type != QtDebugMsg && type != QtInfoMsg && ours) {
+        problems->append(u"%1: %2"_s.arg(QString::fromUtf8(context.category ? context.category : ""), message));
+    }
+    previousHandler(type, context, message);
+}
+
+void settle(int milliseconds)
+{
+    QEventLoop loop;
+    QTimer::singleShot(milliseconds, &loop, &QEventLoop::quit);
+    loop.exec();
+}
+
+void findCutShort(const QQuickItem *item, QStringList &found)
+{
+    if (!item->isVisible()) {
+        return;
+    }
+    if (item->property("truncated").toBool()) {
+        found << u"cut short: \"%1\""_s.arg(item->property("text").toString());
+    }
+    for (const QQuickItem *child : item->childItems()) {
+        findCutShort(child, found);
+    }
+}
+
+// Plasma's style, and its colours, icons and font for the look, so a render does not take
+// this machine's.
+bool writeSettings(const Look &look, const QString &configDir)
+{
+    QFile colors(QStandardPaths::locate(QStandardPaths::GenericDataLocation, u"color-schemes/%1.colors"_s.arg(QLatin1StringView(look.colors))));
+    QFile globals(configDir + u"/kdeglobals"_s);
+    if (!colors.open(QIODevice::ReadOnly) || !globals.open(QIODevice::WriteOnly)) {
+        std::fprintf(stderr, "cannot write kdeglobals with %s\n", look.colors);
+        return false;
+    }
+    globals.write(colors.readAll());
+    globals.write(u"\n[General]\nColorScheme=%1\nfont=Noto Sans,10,-1,5,400,0,0,0,0,0,0,0,0,0,0,1\n[Icons]\nTheme=%2\n[KDE]\nwidgetStyle=Breeze\n"_s
+                      .arg(QLatin1StringView(look.colors), QLatin1StringView(look.icons))
+                      .toUtf8());
+    return true;
+}
+
+int render(const State &state, int number, const QString &busAddress, const QString &outFile)
+{
+    QStringList found;
+    problems = &found;
+    previousHandler = qInstallMessageHandler(collect);
+
+    MockService mock(busAddress, QStringLiteral(TEST_DATA_DIR));
+    Backend backend(QDBusConnection::systemBus(), QDBusConnection::sessionBus());
+    QQmlApplicationEngine engine;
+    KLocalization::setupLocalizedContext(&engine);
+    engine.setInitialProperties({{u"backend"_s, QVariant::fromValue(&backend)}, {u"aboutData"_s, QVariant::fromValue(aboutSaferUpdate())}});
+    engine.loadFromModule(u"com.gateiron.saferupdate"_s, u"Main"_s);
+    auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
+    if (!window) {
+        std::fprintf(stderr, "the window did not load\n");
+        return 2;
+    }
+    window->show();
+    settle(300);
+    state.setUp(mock);
+    settle(1000);
+
+    // As tall as the page, so the render shows all of it; again while the
+    // page's height still changes with the window's.
+    const auto *pageStack = window->property("pageStack").value<QObject *>();
+    const auto *page = pageStack ? pageStack->property("currentItem").value<QQuickItem *>() : nullptr;
+    const auto *flickable = page ? page->property("flickable").value<QQuickItem *>() : nullptr;
+    for (int pass = 0; flickable && pass < 5; ++pass) {
+        const int height = std::max(window->height(), qCeil(window->height() - flickable->height() + flickable->property("contentHeight").toReal()));
+        if (height == window->height()) {
+            break;
+        }
+        window->resize(window->width(), height);
+        settle(500);
+    }
+
+    if (state.then) {
+        state.then(window);
+        settle(1000);
+    }
+
+    findCutShort(window->contentItem(), found);
+    QDir().mkpath(QFileInfo(outFile).path());
+    if (!window->grabWindow().save(outFile)) {
+        found << u"cannot save %1"_s.arg(outFile);
+    }
+
+    qInstallMessageHandler(previousHandler);
+    problems = nullptr;
+    found.removeDuplicates();
+    for (const QString &problem : std::as_const(found)) {
+        std::fprintf(stderr, "%d. %s: %s\n", number, state.name, qPrintable(problem));
+    }
+    return found.isEmpty() ? 0 : 1;
+}
+}
+
+int main(int argc, char *argv[])
+{
+    // Parsed before the application exists: the scale and the look are read
+    // from the environment as it starts.
+    QStringList arguments;
+    for (int i = 0; i < argc; ++i) {
+        arguments << QString::fromLocal8Bit(argv[i]);
+    }
+    QCommandLineParser parser;
+    const QCommandLineOption outOption(u"out"_s, u"Where the renders go."_s, u"folder"_s);
+    const QCommandLineOption stateOption(u"state"_s, u"The state to render, from 1."_s, u"number"_s);
+    const QCommandLineOption lookOption(u"look"_s, u"The look to render it in, from 1."_s, u"number"_s);
+    parser.addOptions({outOption, stateOption, lookOption});
+    parser.parse(arguments);
+    const QString out = parser.value(outOption);
+
+    // Each state in each look, in a process of its own.
+    if (!parser.isSet(stateOption)) {
+        int failed = 0;
+        for (int look = 1; look <= looks.size(); ++look) {
+            for (int state = 1; state <= states.size(); ++state) {
+                QProcess child;
+                child.setProcessChannelMode(QProcess::ForwardedChannels);
+                child.start(QString::fromLocal8Bit(argv[0]), {u"--out"_s, out, u"--state"_s, QString::number(state), u"--look"_s, QString::number(look)});
+                if (!child.waitForFinished(120000) || child.exitStatus() != QProcess::NormalExit || child.exitCode() != 0) {
+                    ++failed;
+                }
+            }
+        }
+        std::printf("%lld renders in %s\n", looks.size() * states.size() - failed, qPrintable(out));
+        return failed == 0 ? 0 : 1;
+    }
+
+    const int stateNumber = parser.value(stateOption).toInt();
+    const int lookNumber = parser.value(lookOption).toInt();
+    if (stateNumber < 1 || stateNumber > states.size() || lookNumber < 1 || lookNumber > looks.size()) {
+        std::fprintf(stderr, "--state takes 1 to %lld, --look 1 to %lld\n", states.size(), looks.size());
+        return 2;
+    }
+    const State &state = states[stateNumber - 1];
+    const Look &look = looks[lookNumber - 1];
+
+    QTemporaryDir config;
+    if (!writeSettings(look, config.path())) {
+        return 2;
+    }
+    qputenv("QT_QPA_PLATFORM", "offscreen");
+    qputenv("QT_SCALE_FACTOR", QByteArray::number(look.scale));
+    qputenv("XDG_CONFIG_HOME", QFile::encodeName(config.path()));
+    // Plasma's platform theme and style, as the window has in a Plasma session.
+    qputenv("QT_QPA_PLATFORMTHEME", "kde");
+    qputenv("QT_QUICK_CONTROLS_STYLE", "org.kde.desktop");
+    for (const char *variable : {"QT_SCREEN_SCALE_FACTORS", "QT_AUTO_SCREEN_SCALE_FACTOR", "WAYLAND_DISPLAY", "DISPLAY"}) {
+        qunsetenv(variable);
+    }
+    const PrivateBus bus;
+
+    QApplication app(argc, argv);
+    KLocalizedString::setApplicationDomain("saferupdate-tray");
+    return render(state,
+                  stateNumber,
+                  bus.address(),
+                  u"%1/%2/%3-%4.png"_s.arg(out, QLatin1StringView(look.name)).arg(stateNumber, 2, 10, QLatin1Char('0')).arg(QLatin1StringView(state.name)));
+}

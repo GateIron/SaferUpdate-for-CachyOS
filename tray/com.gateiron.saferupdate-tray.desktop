@@ -1,0 +1,11 @@
+# SPDX-FileCopyrightText: 2026 GateIron, LLC
+# SPDX-License-Identifier: GPL-3.0-or-later
+[Desktop Entry]
+Type=Application
+Name=SaferUpdate
+GenericName=Software Updates
+Comment=Install the updates CachyOS offers, holding back those likely to stop it starting
+Exec=saferupdate-tray
+Icon=system-software-update
+Categories=Qt;KDE;Settings;PackageManager;
+Keywords=update;upgrade;packages;pacman;

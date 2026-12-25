@@ -1,0 +1,72 @@
+// SPDX-FileCopyrightText: 2026 GateIron, LLC
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#pragma once
+
+#include "packagelist.h"
+
+#include <QDateTime>
+#include <QObject>
+#include <qqmlintegration.h>
+
+// What the last update did, from the service's record
+// (schema/last-run.schema.json).
+class LastRun : public QObject
+{
+    Q_OBJECT
+    QML_ELEMENT
+    QML_UNCREATABLE("Read from the service")
+
+    Q_PROPERTY(bool valid READ valid NOTIFY changed)
+    Q_PROPERTY(Outcome outcome READ outcome NOTIFY changed)
+    Q_PROPERTY(QDateTime started READ started NOTIFY changed)
+    Q_PROPERTY(QDateTime finished READ finished NOTIFY changed)
+    Q_PROPERTY(PackageList *installed READ installed CONSTANT)
+    Q_PROPERTY(PackageList *held READ held CONSTANT)
+    Q_PROPERTY(PackageList *delayed READ delayed CONSTANT)
+    Q_PROPERTY(PackageList *reported READ reported CONSTANT)
+    // Why it stopped, was refused or failed, for a person to read.
+    Q_PROPERTY(QStringList errors READ errors NOTIFY changed)
+
+public:
+    enum class Outcome {
+        Installed,
+        NothingToInstall,
+        Cancelled,
+        Refused,
+        Failed,
+    };
+    Q_ENUM(Outcome)
+
+    explicit LastRun(QObject *parent = nullptr);
+
+    bool valid() const;
+    Outcome outcome() const;
+    QDateTime started() const;
+    QDateTime finished() const;
+    // Whether what it installed takes effect only once the computer restarts.
+    bool restart() const;
+    PackageList *installed() const;
+    PackageList *held() const;
+    PackageList *delayed() const;
+    PackageList *reported() const;
+    QStringList errors() const;
+
+    // Reads the record's JSON; anything else, an empty string included, is no record.
+    void load(const QString &json);
+
+Q_SIGNALS:
+    void changed();
+
+private:
+    bool m_valid = false;
+    Outcome m_outcome = Outcome::NothingToInstall;
+    QDateTime m_started;
+    QDateTime m_finished;
+    bool m_restart = false;
+    PackageList *m_installed;
+    PackageList *m_held;
+    PackageList *m_delayed;
+    PackageList *m_reported;
+    QStringList m_errors;
+};

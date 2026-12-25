@@ -1,20 +1,28 @@
 // SPDX-FileCopyrightText: 2026 GateIron, LLC
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-#include "saferupdate_version.h"
+#include "about.h"
+#include "backend.h"
+#include "notifier.h"
+#include "tray.h"
 
-#include <KAboutData>
+#include <KDBusService>
 #include <KLocalizedQmlContext>
 #include <KLocalizedString>
-#include <KStatusNotifierItem>
+#include <KWindowSystem>
 
 #include <QApplication>
+#include <QCommandLineParser>
+#include <QDBusConnection>
 #include <QQmlApplicationEngine>
+#include <QQmlExtensionPlugin>
 #include <QQuickWindow>
 
 #include <cstdlib>
 
-using namespace Qt::Literals::StringLiterals;
+Q_IMPORT_QML_PLUGIN(com_gateiron_saferupdatePlugin)
+
+using namespace Qt::StringLiterals;
 
 int main(int argc, char *argv[])
 {
@@ -23,26 +31,53 @@ int main(int argc, char *argv[])
     app.setQuitOnLastWindowClosed(false);
 
     KLocalizedString::setApplicationDomain("saferupdate-tray"_ba);
-    KAboutData about(u"saferupdate-tray"_s, i18nc("@title", "SaferUpdate"), QString::fromLatin1(SAFERUPDATE_VERSION_STRING));
-    about.setLicense(KAboutLicense::GPL_V3, KAboutLicense::OrLaterVersions);
+    KAboutData about = aboutSaferUpdate();
     KAboutData::setApplicationData(about);
+
+    QCommandLineParser parser;
+    const QCommandLineOption trayOption(u"tray"_s, i18nc("@info:shell", "Start in the system tray, without opening the window."));
+    parser.addOption(trayOption);
+    about.setupCommandLine(&parser);
+    parser.process(app);
+    about.processCommandLine(&parser);
+
+    // A second start, as from the launcher while the tray runs, opens this
+    // one's window and exits.
+    KDBusService service(KDBusService::Unique);
+
+    Backend backend(QDBusConnection::systemBus(), QDBusConnection::sessionBus());
 
     QQmlApplicationEngine engine;
     KLocalization::setupLocalizedContext(&engine);
+    engine.setInitialProperties({{u"backend"_s, QVariant::fromValue(&backend)}, {u"aboutData"_s, QVariant::fromValue(about)}});
     engine.loadFromModule(u"com.gateiron.saferupdate"_s, u"Main"_s);
-    const QList<QObject *> roots = engine.rootObjects();
-    auto *window = roots.isEmpty() ? nullptr : qobject_cast<QQuickWindow *>(roots.constFirst());
+    auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
     if (!window) {
         return EXIT_FAILURE;
     }
 
-    // Plasma keeps whether the icon is shown under this id, which would
-    // otherwise be the display name, and change with the language.
-    KStatusNotifierItem tray(about.componentName());
-    tray.setCategory(KStatusNotifierItem::SystemServices);
-    tray.setStatus(KStatusNotifierItem::Active);
-    tray.setIconByName(u"update-none"_s);
-    tray.setAssociatedWindow(window);
+    const auto open = [window](const QString &token) {
+        if (!token.isEmpty()) {
+            KWindowSystem::setCurrentXdgActivationToken(token);
+        }
+        window->show();
+        window->raise();
+        KWindowSystem::activateWindow(window);
+    };
 
+    Tray tray(about.componentName(), &backend);
+    QObject::connect(&tray, &Tray::openRequested, window, open);
+    Notifier notifier(&backend, window);
+    QObject::connect(&notifier, &Notifier::openRequested, window, open);
+    QObject::connect(&service, &KDBusService::activateRequested, window, [&parser, &trayOption, open](const QStringList &arguments) {
+        parser.parse(arguments);
+        if (!parser.isSet(trayOption)) {
+            open({});
+        }
+    });
+
+    if (!parser.isSet(trayOption)) {
+        open({});
+    }
     return app.exec();
 }

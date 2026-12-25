@@ -28,7 +28,8 @@ pub enum Error {
     Idle,
     /// A check refused the update before anything changed.
     Refused(String),
-    /// The operation was asked to stop, and stopped.
+    /// The operation was asked to stop, and stopped, or the person closed
+    /// the password prompt.
     Cancelled,
     /// The operation failed.
     Failed(String),

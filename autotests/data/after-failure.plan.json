@@ -1,0 +1,41 @@
+{
+  "format_version": 1,
+  "created": 1798200417,
+  "download_size": 109500000,
+  "packages": [
+    {
+      "name": "firefox",
+      "version": "146.0.1-1",
+      "repository": "cachyos-extra-v3",
+      "build_date": 1798018200,
+      "download_size": 78000000,
+      "replaces": [],
+      "change": "upgrade",
+      "from": "146.0-1",
+      "status": "install"
+    },
+    {
+      "name": "mesa",
+      "version": "1:26.0.2-1",
+      "repository": "cachyos-extra-v3",
+      "build_date": 1798018200,
+      "download_size": 31000000,
+      "replaces": [],
+      "change": "upgrade",
+      "from": "1:26.0.1-1",
+      "status": "install"
+    },
+    {
+      "name": "python-zstandard",
+      "version": "0.25.0-1",
+      "repository": "extra",
+      "build_date": 1798018200,
+      "download_size": 500000,
+      "replaces": [],
+      "change": "dependency",
+      "dependency": "python-zstandard",
+      "needed_by": "python-urllib3",
+      "status": "install"
+    }
+  ]
+}

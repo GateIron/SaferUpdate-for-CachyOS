@@ -1,0 +1,394 @@
+// SPDX-FileCopyrightText: 2026 GateIron, LLC
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import QtQuick
+import QtTest
+import com.gateiron.saferupdate
+
+// The window in each of its states, against the mock service (mock and
+// backend come from windowtest.cpp).
+TestCase {
+    id: test
+
+    property var window
+
+    name: "Window"
+    when: windowShown
+
+    function init() {
+        // This project's QML and strings; Kirigami's own pages warn of
+        // binding loops in Kirigami's code, and of delegates still being
+        // made as a test's window closes.
+        failOnWarning(/saferupdate|KLocalizedString/);
+        mock.reset();
+        tryCompare(backend.plan, "valid", false);
+        tryCompare(backend.lastRun, "valid", false);
+        tryCompare(backend.client, "state", ServiceClient.State.Idle);
+        tryCompare(backend.client, "scheduleEnabled", false);
+        tryCompare(backend.client, "pending", false);
+        tryCompare(backend.client, "restartNeeded", false);
+        window = Qt.createComponent("com.gateiron.saferupdate", "Main").createObject(null, { backend: backend, aboutData: aboutData });
+        window.show();
+        verify(waitForRendering(window.contentItem));
+    }
+
+    function cleanup() {
+        window.destroy();
+        window = null;
+        wait(0);
+    }
+
+    function item(objectName) {
+        const found = findChild(window, objectName);
+        verify(found, objectName);
+        return found;
+    }
+
+    function waitForPlan(file) {
+        mock.setPlan(file);
+        tryCompare(backend.plan, "valid", true);
+    }
+
+    function waitForLastRun(file) {
+        mock.setLastRun(file);
+        tryCompare(backend.lastRun, "valid", true);
+    }
+
+    // Whether a visible item under root shows text, at its start.
+    function shows(root, text) {
+        if (!root || !root.visible) {
+            return false;
+        }
+        if (typeof root.text === "string" && root.text.startsWith(text) && root.width > 0 && root.height > 0) {
+            return true;
+        }
+        const children = root.contentItem && root.contentItem !== root ? [root.contentItem] : [];
+        for (const child of children.concat(Array.from(root.children || []))) {
+            if (shows(child, text)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    function details(packages) {
+        const found = [];
+        for (let row = 0; row < packages.count; ++row) {
+            found.push(packages.data(packages.index(row, 0), PackageList.DetailRole));
+        }
+        return found;
+    }
+
+    function test_notChecked() {
+        compare(backend.status.kind, Status.NotChecked);
+        verify(item("notChecked").visible);
+        verify(!item("remaining").visible);
+        verify(!item("lastRun").visible);
+        item("checkAction").trigger();
+        tryCompare(mock, "calls", ["Check"]);
+        tryCompare(item("progress"), "visible", true);
+        mock.finish();
+        tryCompare(item("progress"), "visible", false);
+    }
+
+    function test_upToDate() {
+        waitForPlan("up-to-date.plan.json");
+        waitForLastRun("nothing.last-run.json");
+        compare(backend.status.kind, Status.UpToDate);
+        verify(item("remainingHeading").text.endsWith("Up to Date"), item("remainingHeading").text);
+        verify(!item("lastRun").visible, "a run that found nothing says no more than the plan");
+        verify(!item("updateButton").visible);
+        verify(!item("skipWait").visible);
+    }
+
+    function test_updatesReady() {
+        waitForPlan("ready.plan.json");
+        compare(backend.status.kind, Status.UpdatesReady);
+        compare(backend.status.summary, "3 updates ready");
+        verify(item("remainingHeading").text.endsWith("3 Updates Ready"), item("remainingHeading").text);
+        compare(backend.plan.ready.count, 3);
+        verify(item("readyRows").visible);
+        verify(!item("skipWait").visible);
+        const update = item("updateButton");
+        verify(update.visible);
+        verify(update.enabled);
+        mouseClick(update);
+        tryCompare(mock, "calls", ["Update(false)"]);
+        tryCompare(item("progress"), "visible", true);
+        verify(!item("remaining").visible);
+    }
+
+    function test_heldWithReasons() {
+        waitForPlan("held.plan.json");
+        compare(backend.status.kind, Status.UpdatesReady);
+        compare(backend.plan.readyCount, 4, "two upgrades, the archived kernel and the AUR's");
+        compare(backend.plan.held.count, 8);
+        compare(backend.plan.delayed.count, 2, "the new kernel and the new Qt series");
+        compare(backend.plan.reported.count, 1);
+        compare(backend.plan.liftedBySkip, 7, "all but the reported kernel");
+        verify(item("delayedRows").visible);
+        verify(item("reportedRows").visible);
+        verify(item("heldSentence").text.indexOf("8 updates") >= 0, item("heldSentence").text);
+
+        const reasons = details(backend.plan.held);
+        compare(reasons.length, 8);
+        const kinds = ["new_boot_build", "same_source", "reported_boot_build", "new_series", "same_group", "depends_on_held"];
+        for (const reason of reasons) {
+            verify(reason !== "", "every package says why it waits");
+            verify(!kinds.some(kind => reason.indexOf(kind) >= 0), "a reason shows a kind's raw name: " + reason);
+        }
+        verify(details(backend.plan.delayed).some(reason => reason.startsWith("Starts the computer. Waits until")));
+        verify(details(backend.plan.reported)[0].indexOf("#1199") >= 0);
+        verify(details(backend.plan.delayed).some(reason => reason.startsWith("Begins the new 6.13 series")));
+
+        item("heldSentence").linkActivated("held");
+        const dialog = item("listDialog");
+        tryCompare(dialog, "opened", true);
+        compare(dialog.sections.length, 1);
+        compare(dialog.sections[0].packages, backend.plan.held);
+        dialog.close();
+        tryCompare(dialog, "visible", false);
+    }
+
+    function test_skipGatesUpdate() {
+        waitForPlan("waiting.plan.json");
+        compare(backend.status.kind, Status.Waiting);
+        verify(item("remainingHeading").text.endsWith("No Updates Ready, 3 Waiting"), item("remainingHeading").text);
+        const skip = item("skipWait");
+        const box = item("skipBox");
+        const update = item("updateButton");
+        verify(skip.visible);
+        verify(update.visible);
+        verify(!update.enabled, "nothing installs unless the wait is skipped");
+        mouseMove(update);
+        tryCompare(item("updateBlocked"), "visible", true);
+        verify(item("updateBlocked").text.indexOf("Tick the box") >= 0);
+        mouseMove(item("skipWarning"));
+        tryCompare(item("updateBlocked"), "visible", false);
+        mouseClick(box);
+        verify(box.checked);
+        verify(update.enabled);
+        mouseClick(update);
+        tryCompare(mock, "calls", ["Update(true)"]);
+        verify(!box.checked, "skipping is chosen for one update at a time");
+    }
+
+    function test_skipIsForgottenWithItsPlan() {
+        waitForPlan("waiting.plan.json");
+        const box = item("skipBox");
+        mouseClick(box);
+        verify(box.checked);
+        mock.setPlan("held.plan.json");
+        tryCompare(box, "checked", false);
+        mouseClick(box);
+        verify(box.checked);
+        mock.setPlan("ready.plan.json");
+        tryCompare(item("skipWait"), "visible", false);
+        verify(!box.checked, "hidden, it is forgotten");
+    }
+
+    function test_skipIsNotOfferedWhenNothingWaitsForTime() {
+        waitForPlan("ready.plan.json");
+        verify(!item("skipWait").visible);
+        mouseClick(item("updateButton"));
+        tryCompare(mock, "calls", ["Update(false)"]);
+    }
+
+    function test_lastRunLinks() {
+        waitForLastRun("installed.last-run.json");
+        const sentence = item("lastRunSentence");
+        verify(/^Installed <a href="installed">27 updates<\/a>\. Held <a href="held">11 updates<\/a> that depend on <a href="core">1 core component<\/a> that was still being validated at that time\.$/.test(sentence.text),
+               sentence.text);
+        verify(item("lastRunHeading").text.endsWith("Update Installed"), item("lastRunHeading").text);
+
+        const dialog = item("listDialog");
+        const expected = [["installed", backend.lastRun.installed, 27], ["held", backend.lastRun.held, 11], ["core", backend.lastRun.delayed, 1]];
+        for (const [link, packages, count] of expected) {
+            sentence.linkActivated(link);
+            tryCompare(dialog, "opened", true);
+            compare(dialog.sections[0].packages, packages, link);
+            compare(packages.count, count, link);
+            tryVerify(() => shows(dialog.contentItem, packages.data(packages.index(0, 0), PackageList.NameRole)), 2000, link + " shows its packages");
+            tryVerify(() => dialog.contentItem.height > 0, 2000, link + "'s list has room");
+            dialog.close();
+            tryCompare(dialog, "visible", false);
+        }
+    }
+
+    function test_running() {
+        waitForPlan("ready.plan.json");
+        mock.setState("updating");
+        tryCompare(backend.status, "kind", Status.Updating);
+        const progress = item("progress");
+        tryCompare(progress, "visible", true);
+        compare(item("step").text, "Starting…");
+
+        mock.emitStep("downloading");
+        mock.emitDownload(52428800, 209715200, 3, 10, 2097152);
+        tryCompare(item("step"), "text", "Downloading");
+        tryVerify(() => item("downloads").text !== "");
+        compare(backend.status.summary, "Updating: Downloading");
+        const cancel = item("cancelButton");
+        verify(cancel.enabled);
+        mouseClick(cancel);
+        tryCompare(mock, "calls", ["Cancel"]);
+
+        mock.emitStep("installing");
+        mock.emitPackage("linux-cachyos", 2, 5);
+        tryCompare(item("installs"), "text", "2 of 5: linux-cachyos");
+        verify(!cancel.enabled, "once packages install, the update finishes");
+
+        mock.setLastRun("installed.last-run.json");
+        mock.finish();
+        tryCompare(progress, "visible", false);
+        tryCompare(item("lastRun"), "visible", true);
+    }
+
+    function test_countdown() {
+        waitForPlan("ready.plan.json");
+        mock.startCountdown(30);
+        tryCompare(backend.status, "kind", Status.CountingDown);
+        tryCompare(item("countdown"), "visible", true);
+        verify(!item("progress").visible);
+        tryVerify(() => Number(item("secondsLeft").text) >= 28 && Number(item("secondsLeft").text) <= 30, 2000, item("secondsLeft").text);
+        compare(item("secondsUnit").text, "seconds");
+        mouseClick(item("postponeButton"));
+        tryCompare(mock, "calls", ["Postpone"]);
+    }
+
+    function test_finishedWithRestart() {
+        waitForLastRun("restart.last-run.json");
+        mock.setRestartNeeded(true);
+        tryCompare(backend.status, "kind", Status.RestartNeeded);
+        compare(backend.status.summary, "Restart to finish the update");
+        verify(item("restartMessage").visible);
+        verify(item("lastRunSentence").text.indexOf("12 updates") >= 0);
+    }
+
+    function test_restartOutlastsLaterRuns() {
+        mock.setRestartNeeded(true);
+        waitForLastRun("restart.last-run.json");
+        tryCompare(backend.status, "kind", Status.RestartNeeded);
+        for (const later of ["cancelled.last-run.json", "nothing.last-run.json"]) {
+            mock.setLastRun(later);
+            tryVerify(() => backend.lastRun.installed.count === 0, 2000, later);
+            compare(backend.status.kind, Status.RestartNeeded, later);
+        }
+        waitForLastRun("refused.last-run.json");
+        verify(backend.status.restartNeeded, "a refused run changes nothing installed");
+        verify(item("restartMessage").visible);
+        mock.setRestartNeeded(false);
+        tryCompare(backend.status, "restartNeeded", false);
+        tryCompare(item("restartMessage"), "visible", false);
+    }
+
+    function test_problem() {
+        waitForLastRun("failed.last-run.json");
+        compare(backend.status.kind, Status.Problem);
+        compare(backend.status.summary, "The last update failed");
+        verify(item("lastRunHeading").text.endsWith("Update Failed"));
+        const errors = item("runErrors");
+        verify(errors.visible);
+        verify(errors.text.indexOf("mesa could not be installed") >= 0, errors.text);
+    }
+
+    function test_problemClearsOnceALaterCheckPlans() {
+        waitForLastRun("failed.last-run.json");
+        waitForPlan("ready.plan.json");
+        compare(backend.status.kind, Status.Problem, "the plan is older than the failure");
+        mock.setPlan("after-failure.plan.json");
+        tryCompare(backend.status, "kind", Status.UpdatesReady);
+        verify(item("runErrors").visible, "the window still shows what failed");
+    }
+
+    function test_refusedAndCancelled() {
+        waitForLastRun("refused.last-run.json");
+        compare(backend.status.kind, Status.Problem);
+        compare(backend.status.summary, "The last update was refused");
+        verify(item("lastRunHeading").text.endsWith("Update Refused"));
+        verify(item("runErrors").text.indexOf("battery") >= 0);
+        mock.setLastRun("cancelled.last-run.json");
+        tryVerify(() => item("lastRunHeading").text.endsWith("Update Cancelled"));
+        compare(backend.status.kind, Status.UpToDate);
+    }
+
+    function test_serviceWarnings() {
+        const warnings = item("serviceWarnings");
+        verify(!warnings.visible);
+        mock.emitWarning("cannot remove the old plan: permission denied");
+        tryCompare(warnings, "visible", true);
+        compare(warnings.text, "cannot remove the old plan: permission denied");
+        item("checkAction").trigger();
+        tryCompare(warnings, "visible", false);
+    }
+
+    function test_about() {
+        item("aboutAction").trigger();
+        tryVerify(() => window.pageStack.layers.depth === 2);
+        const about = window.pageStack.layers.currentItem;
+        compare(about.objectName, "aboutPage");
+        verify(waitForRendering(about));
+    }
+
+    function test_callRefused() {
+        mock.refuseNext("org.freedesktop.DBus.Error.AccessDenied");
+        item("checkAction").trigger();
+        tryCompare(mock, "calls", ["Check"]);
+        tryCompare(item("callError"), "visible", true);
+        compare(backend.client.error, "Not allowed: this needs an administrator's password.");
+    }
+
+    function test_failedUpdateIsTheRecordsToTell() {
+        waitForPlan("ready.plan.json");
+        mouseClick(item("updateButton"));
+        tryCompare(mock, "calls", ["Update(false)"]);
+        mock.setLastRun("failed.last-run.json");
+        mock.finish("Failed");
+        tryCompare(item("runErrors"), "visible", true);
+        verify(!item("callError").visible, "the error is shown once, from the record");
+    }
+
+    function test_schedule() {
+        const toggle = item("scheduleSwitch");
+        const time = item("scheduleTime");
+        verify(toggle.visible);
+        verify(!toggle.checked);
+        compare(time.value, 3 * 60);
+        compare(time.displayText, new Date(2000, 0, 1, 3, 0).toLocaleTimeString(Qt.locale(), Locale.ShortFormat));
+
+        mouseClick(toggle);
+        tryCompare(mock, "calls", ["SetSchedule(true, 03:00)"]);
+        tryCompare(toggle, "checked", true);
+
+        time.increase();
+        time.valueModified();
+        tryCompare(mock, "calls", ["SetSchedule(true, 03:00)", "SetSchedule(true, 03:30)"], 3000);
+        tryCompare(backend.client, "scheduleTime", 3 * 60 + 30);
+
+        mouseClick(toggle);
+        tryCompare(mock, "calls", ["SetSchedule(true, 03:00)", "SetSchedule(true, 03:30)", "SetSchedule(false)"]);
+        tryCompare(toggle, "checked", false);
+        compare(time.value, 3 * 60 + 30, "off keeps the time");
+    }
+
+    function test_scheduleTimeRefusedReturns() {
+        mock.setScheduleState(true, "03:00");
+        tryCompare(backend.client, "scheduleEnabled", true);
+        mock.refuseNext("org.freedesktop.DBus.Error.AccessDenied");
+        const time = item("scheduleTime");
+        time.increase();
+        time.valueModified();
+        compare(time.value, 3 * 60 + 30);
+        tryCompare(mock, "calls", ["SetSchedule(true, 03:30)"], 3000);
+        tryCompare(time, "value", 3 * 60, 2000, "the box shows what the service has");
+    }
+
+    function test_scheduleChangeRefused() {
+        mock.refuseNext("org.freedesktop.DBus.Error.AccessDenied");
+        const toggle = item("scheduleSwitch");
+        mouseClick(toggle);
+        tryCompare(mock, "calls", ["SetSchedule(true, 03:00)"]);
+        tryCompare(item("callError"), "visible", true);
+        verify(!toggle.checked, "the switch shows what the service has");
+    }
+}

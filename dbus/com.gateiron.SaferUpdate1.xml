@@ -22,8 +22,9 @@ Errors, as com.gateiron.SaferUpdate1.Error.<name>:
   Busy       another operation is running
   Idle       nothing is running that the call could stop or postpone
   Refused    a check refused the update before anything changed
-  Cancelled  the operation was asked to stop, and stopped, or the
-             service is stopping and starts none
+  Cancelled  the operation was asked to stop, and stopped, the person
+             closed the password prompt, or the service is stopping and
+             starts none
   Failed     the operation failed; the message says what failed, and
              the service's journal why
 
@@ -86,6 +87,10 @@ Cancel. Both changes come with PropertiesChanged.
     <property name="ScheduleTime" type="s" access="read"/>
     <!-- When the countdown ends, in seconds since the Unix epoch, or 0. -->
     <property name="CountdownEnds" type="t" access="read"/>
+    <!-- Whether the machine must restart to run what is installed: the
+         running kernel's package, or one the rules name as starting the
+         machine, was installed since it started. -->
+    <property name="RestartNeeded" type="b" access="read"/>
 
     <!-- An operation moved on: "planning", "downloading",
          "testing_mirrors", "ranking_mirrors", "checking" or

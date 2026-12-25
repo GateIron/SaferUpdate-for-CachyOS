@@ -48,7 +48,8 @@ mod client {
         #[zbus(allow_interactive_auth)]
         fn set_schedule(&self, enabled: bool, time: &str) -> zbus::Result<()>;
 
-        /// Skips tonight's scheduled update, during its countdown.
+        /// Skips the scheduled update, during its countdown; the next runs at
+        /// its usual time.
         #[zbus(allow_interactive_auth)]
         fn postpone(&self) -> zbus::Result<()>;
 
@@ -86,6 +87,10 @@ mod client {
         /// When the countdown ends, in seconds since the Unix epoch, or 0.
         #[zbus(property)]
         fn countdown_ends(&self) -> zbus::Result<u64>;
+
+        /// Whether the machine must restart to run what is installed.
+        #[zbus(property)]
+        fn restart_needed(&self) -> zbus::Result<bool>;
 
         /// An operation moved on to `step`.
         #[zbus(signal)]

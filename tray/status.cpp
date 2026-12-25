@@ -1,0 +1,95 @@
+// SPDX-FileCopyrightText: 2026 GateIron, LLC
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#include "status.h"
+
+#include "lastrun.h"
+#include "plan.h"
+#include "runprogress.h"
+#include "serviceclient.h"
+
+#include <KLocalizedString>
+
+Status::Status(ServiceClient *client, Plan *plan, LastRun *lastRun, RunProgress *progress, QObject *parent)
+    : QObject(parent)
+    , m_client(client)
+    , m_plan(plan)
+    , m_lastRun(lastRun)
+    , m_progress(progress)
+{
+    connect(client, &ServiceClient::stateChanged, this, &Status::changed);
+    connect(client, &ServiceClient::restartNeededChanged, this, &Status::changed);
+    connect(plan, &Plan::changed, this, &Status::changed);
+    connect(lastRun, &LastRun::changed, this, &Status::changed);
+    connect(progress, &RunProgress::changed, this, &Status::changed);
+}
+
+Status::Kind Status::kind() const
+{
+    switch (m_client->state()) {
+    case ServiceClient::State::Checking:
+        return Kind::Checking;
+    case ServiceClient::State::Countdown:
+        return Kind::CountingDown;
+    case ServiceClient::State::Updating:
+        return Kind::Updating;
+    case ServiceClient::State::Idle:
+    case ServiceClient::State::RankingMirrors:
+    case ServiceClient::State::TestingMirrors:
+        break;
+    }
+    // A failure stands until a later check, which plans afresh, shows
+    // where things are now; the window keeps the failed run's record.
+    const bool failed = m_lastRun->valid() && (m_lastRun->outcome() == LastRun::Outcome::Failed || m_lastRun->outcome() == LastRun::Outcome::Refused);
+    if (failed && !(m_plan->valid() && m_plan->created() > m_lastRun->finished())) {
+        return Kind::Problem;
+    }
+    if (restartNeeded()) {
+        return Kind::RestartNeeded;
+    }
+    if (!m_plan->valid()) {
+        return m_lastRun->valid() ? Kind::UpToDate : Kind::NotChecked;
+    }
+    if (m_plan->readyCount() > 0) {
+        return Kind::UpdatesReady;
+    }
+    return m_plan->held()->rowCount() > 0 ? Kind::Waiting : Kind::UpToDate;
+}
+
+QString Status::summary() const
+{
+    const int ready = m_plan->readyCount();
+    const int held = m_plan->held()->rowCount();
+    switch (kind()) {
+    case Kind::NotChecked:
+        return i18nc("@info:status", "Not checked for updates yet");
+    case Kind::UpToDate:
+        return i18nc("@info:status", "Up to date");
+    case Kind::Waiting:
+        return i18ncp("@info:status", "%1 update waits for safety validation", "%1 updates wait for safety validation", held);
+    case Kind::UpdatesReady: {
+        const QString readyText = i18ncp("@info:status", "%1 update ready", "%1 updates ready", ready);
+        return held == 0 ? readyText : i18ncp("@info:status %2 says how many updates are ready", "%2, %1 waiting", "%2, %1 waiting", held, readyText);
+    }
+    case Kind::Checking:
+        return i18nc("@info:status", "Checking for updates");
+    case Kind::CountingDown:
+        return i18nc("@info:status", "The scheduled update starts soon");
+    case Kind::Updating:
+        return m_progress->step().isEmpty() ? i18nc("@info:status", "Updating")
+                                            : i18nc("@info:status %1 is a step, such as Downloading", "Updating: %1", m_progress->step());
+    case Kind::RestartNeeded:
+        return i18nc("@info:status", "Restart to finish the update");
+    case Kind::Problem:
+        return m_lastRun->outcome() == LastRun::Outcome::Refused ? i18nc("@info:status", "The last update was refused")
+                                                                 : i18nc("@info:status", "The last update failed");
+    }
+    return {};
+}
+
+bool Status::restartNeeded() const
+{
+    return m_client->restartNeeded();
+}
+
+#include "moc_status.cpp"

@@ -60,6 +60,48 @@ fn a_plan_without_the_later_lists_still_follows_the_schema() {
     assert_eq!(read.warnings(), &[] as &[String]);
 }
 
+/// The tray's tests give it plans and records as the service would: each
+/// follows its schema and reads as the service's own types.
+#[test]
+fn the_tray_test_data_follows_the_schemas() {
+    let data = concat!(env!("CARGO_MANIFEST_DIR"), "/../../autotests/data");
+    let validator = |file: &str| {
+        let path = format!("{}/../../schema/{file}", env!("CARGO_MANIFEST_DIR"));
+        let schema: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(path).expect("the schema is committed"))
+                .expect("the schema is JSON");
+        jsonschema::validator_for(&schema).expect("the schema is a valid schema")
+    };
+    let (plans, records) = (
+        validator("plan.schema.json"),
+        validator("last-run.schema.json"),
+    );
+    let mut checked = 0;
+    for entry in fs::read_dir(data).expect("the test data is there") {
+        let path = entry.expect("the folder reads").path();
+        let name = path.display().to_string();
+        let text = fs::read_to_string(&path).expect("the file reads");
+        let value: serde_json::Value = serde_json::from_str(&text).expect("the file is JSON");
+        if name.ends_with(".plan.json") {
+            assert!(
+                plans.is_valid(&value),
+                "{name} does not follow the plan's schema"
+            );
+            serde_json::from_value::<Plan>(value).expect("the plan reads");
+        } else if name.ends_with(".last-run.json") {
+            assert!(
+                records.is_valid(&value),
+                "{name} does not follow the record's schema"
+            );
+            serde_json::from_value::<LastRun>(value).expect("the record reads");
+        } else {
+            panic!("{name} is neither a plan nor a record");
+        }
+        checked += 1;
+    }
+    assert!(checked > 0);
+}
+
 /// Joins a description's lines, which are only where its doc comment wraps.
 fn unwrap_description(schema: &mut Schema) {
     if let Some(serde_json::Value::String(description)) = schema.get_mut("description") {

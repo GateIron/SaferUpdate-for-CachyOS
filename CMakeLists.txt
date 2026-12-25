@@ -15,6 +15,7 @@ set(CMAKE_MODULE_PATH ${ECM_MODULE_PATH})
 include(KDEInstallDirs)
 include(KDECMakeSettings)
 include(KDECompilerSettings NO_POLICY_SCOPE)
+include(KDEClangFormat)
 include(ECMDeprecationSettings)
 include(ECMFindQmlModule)
 include(ECMQmlModule)
@@ -28,7 +29,15 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS Cargo.toml)
 ecm_setup_version(${version} VARIABLE_PREFIX SAFERUPDATE VERSION_HEADER saferupdate_version.h)
 
 find_package(Qt6 ${QT_MIN_VERSION} CONFIG REQUIRED COMPONENTS DBus Quick Widgets)
-find_package(KF6 ${KF6_MIN_VERSION} REQUIRED COMPONENTS CoreAddons I18n StatusNotifierItem)
+find_package(KF6 ${KF6_MIN_VERSION} REQUIRED COMPONENTS
+    CoreAddons
+    DBusAddons
+    I18n
+    Notifications
+    StatusNotifierItem
+    WindowSystem
+)
+ecm_find_qmlmodule(org.kde.coreaddons REQUIRED)
 ecm_find_qmlmodule(org.kde.kirigami REQUIRED)
 
 ecm_set_disabled_deprecation_versions(
@@ -40,3 +49,11 @@ set(SAFERUPDATE_INTERFACE "${PROJECT_SOURCE_DIR}/dbus/com.gateiron.SaferUpdate1.
 install(FILES ${SAFERUPDATE_INTERFACE} DESTINATION ${KDE_INSTALL_DBUSINTERFACEDIR})
 
 add_subdirectory(tray)
+
+if(BUILD_TESTING)
+    find_package(Qt6 ${QT_MIN_VERSION} CONFIG REQUIRED COMPONENTS QuickTest Test)
+    add_subdirectory(autotests)
+endif()
+
+file(GLOB_RECURSE ALL_CLANG_FORMAT_SOURCE_FILES tray/*.cpp tray/*.h autotests/*.cpp autotests/*.h)
+kde_clang_format(${ALL_CLANG_FORMAT_SOURCE_FILES})

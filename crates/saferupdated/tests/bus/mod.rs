@@ -216,6 +216,8 @@ pub enum Policy {
     Deny,
     /// It would ask for a password.
     Challenge,
+    /// It asked for a password, and the person closed the prompt.
+    Dismissed,
 }
 
 /// A question polkit was asked.
@@ -373,7 +375,11 @@ impl Authority {
         AuthorizationResult {
             is_authorized: self.policy == Policy::Allow,
             is_challenge: self.policy == Policy::Challenge && flags & 1 == 0,
-            details: HashMap::new(),
+            details: if self.policy == Policy::Dismissed {
+                HashMap::from([("polkit.dismissed".to_owned(), "true".to_owned())])
+            } else {
+                HashMap::new()
+            },
         }
     }
 }

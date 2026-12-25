@@ -1,0 +1,248 @@
+{
+  "format_version": 1,
+  "started": 1798196405,
+  "finished": 1798196817,
+  "outcome": "installed",
+  "installed": [
+    {
+      "name": "alsa-lib",
+      "from": "1.0-1",
+      "version": "1.0-2"
+    },
+    {
+      "name": "bash",
+      "from": "1.0-1",
+      "version": "1.0-2"
+    },
+    {
+      "name": "binutils",
+      "from": "1.0-1",
+      "version": "1.0-2"
+    },
+    {
+      "name": "brave-bin",
+      "from": null,
+      "version": "1.0-2"
+    },
+    {
+      "name": "cachyos-settings",
+      "from": "1.0-1",
+      "version": "1.0-2"
+    },
+    {
+      "name": "curl",
+      "from": "1.0-1",
+      "version": "1.0-2"
+    },
+    {
+      "name": "dbus",
+      "from": "1.0-1",
+      "version": "1.0-2"
+    },
+    {
+      "name": "ffmpeg",
+      "from": "1.0-1",
+      "version": "1.0-2"
+    },
+    {
+      "name": "firefox",
+      "from": "1.0-1",
+      "version": "1.0-2"
+    },
+    {
+      "name": "gcc",
+      "from": "1.0-1",
+      "version": "1.0-2"
+    },
+    {
+      "name": "gcc-libs",
+      "from": "1.0-1",
+      "version": "1.0-2"
+    },
+    {
+      "name": "git",
+      "from": "1.0-1",
+      "version": "1.0-2"
+    },
+    {
+      "name": "glib2",
+      "from": "1.0-1",
+      "version": "1.0-2"
+    },
+    {
+      "name": "gtk3",
+      "from": "1.0-1",
+      "version": "1.0-2"
+    },
+    {
+      "name": "harfbuzz",
+      "from": "1.0-1",
+      "version": "1.0-2"
+    },
+    {
+      "name": "icu",
+      "from": "1.0-1",
+      "version": "1.0-2"
+    },
+    {
+      "name": "krb5",
+      "from": "1.0-1",
+      "version": "1.0-2"
+    },
+    {
+      "name": "libinput",
+      "from": "1.0-1",
+      "version": "1.0-2"
+    },
+    {
+      "name": "libxml2",
+      "from": "1.0-1",
+      "version": "1.0-2"
+    },
+    {
+      "name": "mesa",
+      "from": "1.0-1",
+      "version": "1.0-2"
+    },
+    {
+      "name": "nss",
+      "from": "1.0-1",
+      "version": "1.0-2"
+    },
+    {
+      "name": "openssl",
+      "from": "1.0-1",
+      "version": "1.0-2"
+    },
+    {
+      "name": "pipewire",
+      "from": "1.0-1",
+      "version": "1.0-2"
+    },
+    {
+      "name": "python",
+      "from": "1.0-1",
+      "version": "1.0-2"
+    },
+    {
+      "name": "sqlite",
+      "from": "1.0-1",
+      "version": "1.0-2"
+    },
+    {
+      "name": "vulkan-radeon",
+      "from": "1.0-1",
+      "version": "1.0-2"
+    },
+    {
+      "name": "wireplumber",
+      "from": "1.0-1",
+      "version": "1.0-2"
+    }
+  ],
+  "removed": [],
+  "archived": [],
+  "held": [
+    {
+      "name": "qt6-base",
+      "version": "6.13.0-1",
+      "reason": {
+        "kind": "new_series",
+        "series": "6.13",
+        "qualifies": 1798623000
+      }
+    },
+    {
+      "name": "qt6-declarative",
+      "version": "6.13.0-1",
+      "reason": {
+        "kind": "same_group",
+        "group": "qt6",
+        "waits_for": "qt6-base"
+      }
+    },
+    {
+      "name": "qt6-multimedia",
+      "version": "6.13.0-1",
+      "reason": {
+        "kind": "same_group",
+        "group": "qt6",
+        "waits_for": "qt6-base"
+      }
+    },
+    {
+      "name": "qt6-svg",
+      "version": "6.13.0-1",
+      "reason": {
+        "kind": "same_group",
+        "group": "qt6",
+        "waits_for": "qt6-base"
+      }
+    },
+    {
+      "name": "qt6-tools",
+      "version": "6.13.0-1",
+      "reason": {
+        "kind": "same_group",
+        "group": "qt6",
+        "waits_for": "qt6-base"
+      }
+    },
+    {
+      "name": "qt6-wayland",
+      "version": "6.13.0-1",
+      "reason": {
+        "kind": "same_group",
+        "group": "qt6",
+        "waits_for": "qt6-base"
+      }
+    },
+    {
+      "name": "qt6-webchannel",
+      "version": "6.13.0-1",
+      "reason": {
+        "kind": "same_group",
+        "group": "qt6",
+        "waits_for": "qt6-base"
+      }
+    },
+    {
+      "name": "kwin",
+      "version": "6.8.5-1",
+      "reason": {
+        "kind": "depends_on_held",
+        "dependency": "qt6-base>=6.13",
+        "waits_for": "qt6-base"
+      }
+    },
+    {
+      "name": "plasma-workspace",
+      "version": "6.8.5-1",
+      "reason": {
+        "kind": "depends_on_held",
+        "dependency": "qt6-base>=6.13",
+        "waits_for": "qt6-base"
+      }
+    },
+    {
+      "name": "systemsettings",
+      "version": "6.8.5-1",
+      "reason": {
+        "kind": "depends_on_held",
+        "dependency": "qt6-base>=6.13",
+        "waits_for": "qt6-base"
+      }
+    },
+    {
+      "name": "xdg-desktop-portal-kde",
+      "version": "6.8.5-1",
+      "reason": {
+        "kind": "depends_on_held",
+        "dependency": "qt6-base>=6.13",
+        "waits_for": "qt6-base"
+      }
+    }
+  ],
+  "errors": [],
+  "restart": false
+}

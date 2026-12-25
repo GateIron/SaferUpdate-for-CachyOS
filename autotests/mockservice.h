@@ -1,0 +1,107 @@
+// SPDX-FileCopyrightText: 2026 GateIron, LLC
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#pragma once
+
+#include <QDBusConnection>
+#include <QDBusContext>
+#include <QDBusMessage>
+#include <QObject>
+
+// SaferUpdate's service as the tests want it, behind an adaptor generated
+// from the service's interface, so it offers exactly what the real one does.
+// The tests set what it holds and says, and read the calls it was sent.
+class MockService : public QObject, protected QDBusContext
+{
+    Q_OBJECT
+
+    // The interface's properties, which the adaptor reads by these names.
+    Q_PROPERTY(QString State READ state)
+    Q_PROPERTY(QString Plan READ plan)
+    Q_PROPERTY(QString LastRun READ lastRun)
+    Q_PROPERTY(bool ScheduleEnabled READ scheduleEnabled)
+    Q_PROPERTY(QString ScheduleTime READ scheduleTime)
+    Q_PROPERTY(qulonglong CountdownEnds READ countdownEnds)
+    Q_PROPERTY(bool RestartNeeded READ restartNeeded)
+
+    // Each call it was sent, such as "Update(true)", oldest first.
+    Q_PROPERTY(QStringList calls READ calls NOTIFY callsChanged)
+
+public:
+    // Registers the service on the bus at address, and reads the files
+    // setPlan() and setLastRun() name from dataDir.
+    MockService(const QString &address, const QString &dataDir, QObject *parent = nullptr);
+    ~MockService() override;
+
+    QString state() const;
+    QString plan() const;
+    QString lastRun() const;
+    bool scheduleEnabled() const;
+    QString scheduleTime() const;
+    qulonglong countdownEnds() const;
+    bool restartNeeded() const;
+    QStringList calls() const;
+
+    // Idle, with no plan, no record, no restart needed, the schedule off at
+    // 03:00 and no calls.
+    Q_INVOKABLE void reset();
+    Q_INVOKABLE void setState(const QString &state);
+    // A file in the data folder, or empty for none.
+    Q_INVOKABLE void setPlan(const QString &file);
+    Q_INVOKABLE void setLastRun(const QString &file);
+    // The record in file, as of a run that has just finished.
+    Q_INVOKABLE void setLastRunJustFinished(const QString &file);
+    Q_INVOKABLE void setRestartNeeded(bool needed);
+    Q_INVOKABLE void setScheduleState(bool enabled, const QString &time);
+    Q_INVOKABLE void startCountdown(int seconds);
+    Q_INVOKABLE void emitStep(const QString &step);
+    Q_INVOKABLE void emitDownload(qulonglong bytes, qulonglong totalBytes, uint files, uint totalFiles, qulonglong bytesPerSecond);
+    Q_INVOKABLE void emitPackage(const QString &name, uint done, uint total);
+    Q_INVOKABLE void emitWarning(const QString &message);
+    // Replies to the Check or Update running, with the error named, as
+    // com.gateiron.SaferUpdate1.Error.<error>, or none; and goes idle.
+    Q_INVOKABLE void finish(const QString &error = {});
+    // The next call fails with this D-Bus error.
+    Q_INVOKABLE void refuseNext(const QString &errorName);
+
+public Q_SLOTS:
+    // The interface's methods, which the adaptor calls.
+    void Check();
+    void Update(bool skip_wait);
+    void Cancel();
+    void SetSchedule(bool enabled, const QString &time);
+    void Postpone();
+    QString RunSchedule();
+    void RankMirrors();
+    void TestMirrors();
+
+Q_SIGNALS:
+    void callsChanged();
+
+    // The interface's signals, which the adaptor relays.
+    void StepStarted(const QString &step);
+    void DownloadProgress(qulonglong bytes, qulonglong total_bytes, uint files, uint total_files, qulonglong bytes_per_second);
+    void PackageProgress(const QString &name, uint done, uint total);
+    void Warning(const QString &message);
+
+private:
+    // Records the call, and fails it if the test said to; true if it went on.
+    bool admit(const QString &call);
+    // Holds the call's reply until finish(), as the service does for an operation.
+    void begin(const QString &state);
+    void propertiesChanged(const QVariantMap &changed, const QStringList &invalidated = {});
+    QString read(const QString &file) const;
+
+    QDBusConnection m_bus;
+    const QString m_dataDir;
+    QString m_state;
+    QString m_plan;
+    QString m_lastRun;
+    bool m_scheduleEnabled = false;
+    QString m_scheduleTime;
+    qulonglong m_countdownEnds = 0;
+    bool m_restartNeeded = false;
+    QStringList m_calls;
+    QString m_refusal;
+    QDBusMessage m_running;
+};

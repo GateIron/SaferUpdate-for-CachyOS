@@ -1,0 +1,264 @@
+// SPDX-FileCopyrightText: 2026 GateIron, LLC
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#include "mockservice.h"
+
+#include "saferupdateadaptor.h"
+
+#include <QDateTime>
+#include <QFile>
+#include <QJsonDocument>
+#include <QJsonObject>
+
+using namespace Qt::StringLiterals;
+
+namespace
+{
+const QString serviceName = u"com.gateiron.SaferUpdate1"_s;
+const QString objectPath = u"/com/gateiron/SaferUpdate1"_s;
+}
+
+MockService::MockService(const QString &address, const QString &dataDir, QObject *parent)
+    : QObject(parent)
+    , m_bus(QDBusConnection::connectToBus(address, u"mock-service"_s))
+    , m_dataDir(dataDir)
+{
+    reset();
+    new SaferUpdateAdaptor(this);
+    if (!m_bus.registerObject(objectPath, this) || !m_bus.registerService(serviceName)) {
+        qFatal("cannot register the mock service: %s", qPrintable(m_bus.lastError().message()));
+    }
+}
+
+MockService::~MockService()
+{
+    m_bus.unregisterService(serviceName);
+    QDBusConnection::disconnectFromBus(m_bus.name());
+}
+
+QString MockService::state() const
+{
+    return m_state;
+}
+
+QString MockService::plan() const
+{
+    return m_plan;
+}
+
+QString MockService::lastRun() const
+{
+    return m_lastRun;
+}
+
+bool MockService::scheduleEnabled() const
+{
+    return m_scheduleEnabled;
+}
+
+QString MockService::scheduleTime() const
+{
+    return m_scheduleTime;
+}
+
+qulonglong MockService::countdownEnds() const
+{
+    return m_countdownEnds;
+}
+
+bool MockService::restartNeeded() const
+{
+    return m_restartNeeded;
+}
+
+QStringList MockService::calls() const
+{
+    return m_calls;
+}
+
+void MockService::reset()
+{
+    // A call left running by the last test would keep the client waiting.
+    if (m_running.type() == QDBusMessage::MethodCallMessage) {
+        m_bus.send(m_running.createErrorReply(u"com.gateiron.SaferUpdate1.Error.Cancelled"_s, u"the test ended"_s));
+    }
+    m_running = {};
+    m_refusal.clear();
+    m_calls.clear();
+    Q_EMIT callsChanged();
+    setState(u"idle"_s);
+    setPlan({});
+    setLastRun({});
+    setScheduleState(false, u"03:00"_s);
+    m_countdownEnds = 0;
+    m_restartNeeded = false;
+    propertiesChanged({{u"CountdownEnds"_s, m_countdownEnds}, {u"RestartNeeded"_s, m_restartNeeded}});
+}
+
+void MockService::setState(const QString &state)
+{
+    m_state = state;
+    propertiesChanged({{u"State"_s, m_state}});
+}
+
+void MockService::setPlan(const QString &file)
+{
+    m_plan = read(file);
+    propertiesChanged({}, {u"Plan"_s});
+}
+
+void MockService::setLastRun(const QString &file)
+{
+    m_lastRun = read(file);
+    propertiesChanged({}, {u"LastRun"_s});
+}
+
+void MockService::setLastRunJustFinished(const QString &file)
+{
+    QJsonObject record = QJsonDocument::fromJson(read(file).toUtf8()).object();
+    const qint64 now = QDateTime::currentSecsSinceEpoch();
+    record[u"started"_s] = now - 60;
+    record[u"finished"_s] = now;
+    m_lastRun = QString::fromUtf8(QJsonDocument(record).toJson(QJsonDocument::Compact));
+    propertiesChanged({}, {u"LastRun"_s});
+}
+
+void MockService::setRestartNeeded(bool needed)
+{
+    m_restartNeeded = needed;
+    propertiesChanged({{u"RestartNeeded"_s, m_restartNeeded}});
+}
+
+void MockService::setScheduleState(bool enabled, const QString &time)
+{
+    m_scheduleEnabled = enabled;
+    m_scheduleTime = time;
+    propertiesChanged({{u"ScheduleEnabled"_s, m_scheduleEnabled}, {u"ScheduleTime"_s, m_scheduleTime}});
+}
+
+void MockService::startCountdown(int seconds)
+{
+    m_countdownEnds = qulonglong(QDateTime::currentSecsSinceEpoch() + seconds);
+    m_state = u"countdown"_s;
+    propertiesChanged({{u"State"_s, m_state}, {u"CountdownEnds"_s, m_countdownEnds}});
+}
+
+void MockService::emitStep(const QString &step)
+{
+    Q_EMIT StepStarted(step);
+}
+
+void MockService::emitDownload(qulonglong bytes, qulonglong totalBytes, uint files, uint totalFiles, qulonglong bytesPerSecond)
+{
+    Q_EMIT DownloadProgress(bytes, totalBytes, files, totalFiles, bytesPerSecond);
+}
+
+void MockService::emitPackage(const QString &name, uint done, uint total)
+{
+    Q_EMIT PackageProgress(name, done, total);
+}
+
+void MockService::emitWarning(const QString &message)
+{
+    Q_EMIT Warning(message);
+}
+
+void MockService::finish(const QString &error)
+{
+    if (m_running.type() == QDBusMessage::MethodCallMessage) {
+        m_bus.send(error.isEmpty() ? m_running.createReply()
+                                   : m_running.createErrorReply(u"com.gateiron.SaferUpdate1.Error."_s + error, u"the test made it fail"_s));
+    }
+    m_running = {};
+    setState(u"idle"_s);
+}
+
+void MockService::refuseNext(const QString &errorName)
+{
+    m_refusal = errorName;
+}
+
+void MockService::Check()
+{
+    if (admit(u"Check"_s)) {
+        begin(u"checking"_s);
+    }
+}
+
+void MockService::Update(bool skip_wait)
+{
+    if (admit(u"Update(%1)"_s.arg(skip_wait ? u"true" : u"false"))) {
+        begin(u"updating"_s);
+    }
+}
+
+void MockService::Cancel()
+{
+    admit(u"Cancel"_s);
+}
+
+void MockService::SetSchedule(bool enabled, const QString &time)
+{
+    if (admit(enabled ? u"SetSchedule(true, %1)"_s.arg(time) : u"SetSchedule(false)"_s)) {
+        setScheduleState(enabled, enabled ? time : m_scheduleTime);
+    }
+}
+
+void MockService::Postpone()
+{
+    admit(u"Postpone"_s);
+}
+
+QString MockService::RunSchedule()
+{
+    admit(u"RunSchedule"_s);
+    return u"nothing_to_install"_s;
+}
+
+void MockService::RankMirrors()
+{
+    admit(u"RankMirrors"_s);
+}
+
+void MockService::TestMirrors()
+{
+    admit(u"TestMirrors"_s);
+}
+
+bool MockService::admit(const QString &call)
+{
+    m_calls << call;
+    Q_EMIT callsChanged();
+    if (m_refusal.isEmpty()) {
+        return true;
+    }
+    sendErrorReply(m_refusal, u"the test refused it"_s);
+    m_refusal.clear();
+    return false;
+}
+
+void MockService::begin(const QString &state)
+{
+    setDelayedReply(true);
+    m_running = message();
+    setState(state);
+}
+
+void MockService::propertiesChanged(const QVariantMap &changed, const QStringList &invalidated)
+{
+    QDBusMessage signal = QDBusMessage::createSignal(objectPath, u"org.freedesktop.DBus.Properties"_s, u"PropertiesChanged"_s);
+    signal << u"com.gateiron.SaferUpdate1"_s << changed << invalidated;
+    m_bus.send(signal);
+}
+
+QString MockService::read(const QString &file) const
+{
+    if (file.isEmpty()) {
+        return {};
+    }
+    QFile data(m_dataDir + u'/' + file);
+    if (!data.open(QIODevice::ReadOnly)) {
+        qFatal("cannot read %s", qPrintable(data.fileName()));
+    }
+    return QString::fromUtf8(data.readAll());
+}

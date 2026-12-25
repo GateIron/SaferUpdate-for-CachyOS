@@ -1,22 +1,74 @@
 # SPDX-FileCopyrightText: 2026 GateIron, LLC
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-add_executable(saferupdate-tray)
+set(APP_ID com.gateiron.saferupdate-tray)
 
-ecm_add_qml_module(saferupdate-tray URI com.gateiron.saferupdate)
-ecm_target_qml_sources(saferupdate-tray SOURCES Main.qml)
+# What the window shows and the tests drive: the service's client, the
+# models built from it, and the QML.
+add_library(SaferUpdateTray STATIC)
+ecm_add_qml_module(SaferUpdateTray URI com.gateiron.saferupdate GENERATE_PLUGIN_SOURCE)
+# Qt gives the module's other targets these targets' AUTOMOC include folders,
+# and may compile them before AUTOMOC has made the folders; KDE's
+# -Wmissing-include-dirs then fails the build.
+foreach(target SaferUpdateTray SaferUpdateTrayplugin)
+    file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/${target}_autogen/include)
+endforeach()
+ecm_target_qml_sources(SaferUpdateTray SOURCES
+    Main.qml
+    UpdatePage.qml
+    CountdownSection.qml
+    ProgressSection.qml
+    LastRunSection.qml
+    RemainingSection.qml
+    PackageRows.qml
+    SkipWait.qml
+    ScheduleRow.qml
+    PackageListDialog.qml
+)
 
 qt_add_dbus_interface(interface_sources ${SAFERUPDATE_INTERFACE} saferupdateinterface)
-target_sources(saferupdate-tray PRIVATE main.cpp ${interface_sources})
-target_include_directories(saferupdate-tray PRIVATE ${PROJECT_BINARY_DIR})
-target_link_libraries(saferupdate-tray PRIVATE
+target_sources(SaferUpdateTray PRIVATE
+    about.cpp
+    backend.cpp
+    holds.cpp
+    lastrun.cpp
+    packagelist.cpp
+    plan.cpp
+    runprogress.cpp
+    serviceclient.cpp
+    session.cpp
+    status.cpp
+    ${interface_sources}
+)
+target_include_directories(SaferUpdateTray PUBLIC ${CMAKE_CURRENT_SOURCE_DIR} PRIVATE ${PROJECT_BINARY_DIR})
+target_compile_definitions(SaferUpdateTray PUBLIC TRANSLATION_DOMAIN="saferupdate-tray" PRIVATE APP_ID="${APP_ID}")
+target_link_libraries(SaferUpdateTray PUBLIC
     Qt::DBus
     Qt::Quick
-    Qt::Widgets
     KF6::CoreAddons
     KF6::I18n
     KF6::I18nQml
+)
+
+# The tray's icon and the notifications.
+add_library(SaferUpdateTrayDesktop STATIC notifier.cpp tray.cpp)
+target_link_libraries(SaferUpdateTrayDesktop PUBLIC
+    SaferUpdateTray
+    Qt::Widgets
+    KF6::Notifications
     KF6::StatusNotifierItem
 )
 
+add_executable(saferupdate-tray main.cpp)
+target_link_libraries(saferupdate-tray PRIVATE
+    SaferUpdateTrayDesktop
+    SaferUpdateTrayplugin
+    KF6::DBusAddons
+    KF6::WindowSystem
+)
+
 install(TARGETS saferupdate-tray ${KDE_INSTALL_TARGETS_DEFAULT_ARGS})
+install(FILES ${APP_ID}.desktop DESTINATION ${KDE_INSTALL_APPDIR})
+install(FILES ${APP_ID}.metainfo.xml DESTINATION ${KDE_INSTALL_METAINFODIR})
+install(FILES autostart/${APP_ID}.desktop DESTINATION ${KDE_INSTALL_AUTOSTARTDIR})
+install(FILES saferupdate-tray.notifyrc DESTINATION ${KDE_INSTALL_KNOTIFYRCDIR})

@@ -247,6 +247,29 @@ fn the_service_is_activated_and_its_interface_is_the_contract() {
 }
 
 #[test]
+fn a_restart_is_needed_only_for_what_installed_since_boot() {
+    // The sandbox's packages carry no install date, as if all were there
+    // before the machine started.
+    let sandbox = editor_sandbox();
+    let running = Running::updating(&sandbox, 60, &[]);
+
+    let all = PropertiesProxy::builder(&running.client)
+        .destination(NAME)
+        .unwrap()
+        .path(PATH)
+        .unwrap()
+        .build()
+        .unwrap()
+        .get_all(INTERFACE.try_into().unwrap())
+        .unwrap();
+
+    assert_eq!(
+        all["RestartNeeded"],
+        zbus::zvariant::OwnedValue::from(false)
+    );
+}
+
+#[test]
 fn the_service_exits_once_idle() {
     let dir = tempfile::tempdir().unwrap();
     let paths = Paths::idle(dir.path());
@@ -315,6 +338,16 @@ fn a_call_that_cannot_ask_for_a_password_is_told_it_needs_one() {
     assert_eq!(
         error_name(running.service().check()),
         "org.freedesktop.DBus.Error.AccessDenied"
+    );
+}
+
+#[test]
+fn a_password_prompt_closed_cancels_the_call_rather_than_refuse_it() {
+    let running = Running::idle(Policy::Dismissed);
+
+    assert_eq!(
+        error_name(running.service().check()),
+        "com.gateiron.SaferUpdate1.Error.Cancelled"
     );
 }
 
@@ -711,6 +744,7 @@ fn check_then_update_installs_and_keeps_the_record() {
     let sandbox = editor_sandbox();
     let running = Running::updating(&sandbox, 60, &[]);
     let service = running.service();
+    assert!(!service.restart_needed().unwrap());
 
     service.check().unwrap();
     assert_ne!(service.plan().unwrap(), "");
@@ -723,6 +757,10 @@ fn check_then_update_installs_and_keeps_the_record() {
     assert_eq!(record.installed[0].version, "2-1");
     assert_eq!(packages.next().unwrap().args().unwrap().name, "editor");
     assert_eq!(service.plan().unwrap(), "", "the old plan no longer holds");
+    assert!(
+        !service.restart_needed().unwrap(),
+        "an editor starts nothing the machine runs"
+    );
 
     service.update(true).unwrap();
     let record: LastRun = serde_json::from_str(&service.last_run().unwrap()).unwrap();

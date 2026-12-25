@@ -1,0 +1,182 @@
+// SPDX-FileCopyrightText: 2026 GateIron, LLC
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#include "holds.h"
+
+#include <KFormat>
+#include <KLocalizedString>
+
+#include <QDateTime>
+#include <QHash>
+#include <QJsonArray>
+#include <QLocale>
+
+using namespace Qt::StringLiterals;
+
+namespace
+{
+QString kind(const QJsonObject &reason)
+{
+    return reason.value(u"kind").toString();
+}
+
+QString text(const QJsonObject &reason, QStringView field)
+{
+    return reason.value(field).toString();
+}
+
+QString when(const QJsonValue &seconds)
+{
+    return KFormat().formatRelativeDateTime(QDateTime::fromSecsSinceEpoch(seconds.toInteger()), QLocale::ShortFormat);
+}
+
+QString list(const QJsonValue &values)
+{
+    QStringList items;
+    for (const QJsonValue &value : values.toArray()) {
+        items << (value.isDouble() ? u"#%1"_s.arg(value.toInteger()) : value.toString());
+    }
+    return QLocale().createSeparatedList(items);
+}
+
+// The time waits, which skipping the waiting period lifts.
+bool isTimeWait(const QString &kind)
+{
+    return kind == u"new_boot_build" || kind == u"new_series" || kind == u"new_build";
+}
+
+// The package that, followed through what each waits for, holds this one:
+// itself when it waits for a reason of its own.
+const Holds::Held &root(const Holds::Held &held, const QHash<QString, const Holds::Held *> &byName)
+{
+    const Holds::Held *current = &held;
+    // As many steps as there are packages, should the record ever hold a loop.
+    for (qsizetype steps = byName.size(); steps > 0; --steps) {
+        const auto next = byName.constFind(text(current->reason, u"waits_for"));
+        if (next == byName.cend() || *next == current) {
+            break;
+        }
+        current = *next;
+    }
+    return *current;
+}
+}
+
+Holds::Breakdown Holds::breakDown(const QList<Held> &held)
+{
+    QHash<QString, const Held *> byName;
+    for (const Held &package : held) {
+        byName.insert(package.name, &package);
+    }
+
+    Breakdown breakdown;
+    for (const Held &package : held) {
+        const PackageList::Package row{package.name, package.version, describe(package.reason)};
+        breakdown.all << row;
+        const QString own = kind(package.reason);
+        if (isTimeWait(own) || own == u"unchecked_boot_build") {
+            breakdown.delayed << row;
+        } else if (own == u"reported_boot_build") {
+            breakdown.reported << row;
+        }
+        if (isTimeWait(kind(root(package, byName).reason))) {
+            ++breakdown.liftedBySkip;
+        }
+    }
+    return breakdown;
+}
+
+QString Holds::describe(const QJsonObject &reason)
+{
+    const QString kind = ::kind(reason);
+    if (kind == u"ignored") {
+        return i18nc("@info why a package waits", "pacman's settings ignore it (IgnorePkg or IgnoreGroup).");
+    }
+    if (kind == u"missing_dependency") {
+        return i18nc("@info why a package waits; %1 is a package, %2 what it needs",
+                     "%1 needs %2, which no repository offers.",
+                     text(reason, u"needed_by"),
+                     text(reason, u"dependency"));
+    }
+    if (kind == u"ambiguous_dependency") {
+        return i18nc("@info why a package waits; %1 is a package, %2 what it needs, %3 a list of packages",
+                     "%1 needs %2, which more than one package provides: %3.",
+                     text(reason, u"needed_by"),
+                     text(reason, u"dependency"),
+                     list(reason.value(u"providers")));
+    }
+    if (kind == u"held_dependency") {
+        return i18nc("@info why a package waits; %1 is a package, %2 what it needs, %3 a list of packages",
+                     "%1 needs %2, which only packages that wait provide: %3.",
+                     text(reason, u"needed_by"),
+                     text(reason, u"dependency"),
+                     list(reason.value(u"held")));
+    }
+    if (kind == u"conflict") {
+        return i18nc("@info why a package waits; %1 and %2 are packages",
+                     "%1 conflicts with %2, which would not be removed.",
+                     text(reason, u"package"),
+                     text(reason, u"with"));
+    }
+    if (kind == u"new_boot_build") {
+        return i18nc("@info why a package waits; %1 is a date",
+                     "Starts the computer. Waits until %1 for any reports that this build fails to boot.",
+                     when(reason.value(u"qualifies")));
+    }
+    if (kind == u"reported_boot_build") {
+        return i18nc("@info why a package waits; %1 is a list of issue numbers",
+                     "Starts the computer, and this build is reported to fail to boot: %1.",
+                     list(reason.value(u"reports")));
+    }
+    if (kind == u"unchecked_boot_build") {
+        const QJsonValue readable = reason.value(u"readable_from");
+        if (readable.isDouble()) {
+            return i18nc("@info why a package waits; %1 is a date",
+                         "Starts the computer, and CachyOS's kernel tracker could not be read to check this build for reports that it fails to "
+                         "boot. It can be read again %1.",
+                         when(readable));
+        }
+        return i18nc("@info why a package waits",
+                     "Starts the computer, and CachyOS's kernel tracker could not be read to check this build for reports that it fails to boot.");
+    }
+    if (kind == u"new_series") {
+        return i18nc("@info why a package waits; %1 is a version series such as 6.33, %2 a date",
+                     "Begins the new %1 series. Waits until %2 for it to settle.",
+                     text(reason, u"series"),
+                     when(reason.value(u"qualifies")));
+    }
+    if (kind == u"new_build") {
+        return i18nc("@info why a package waits; %1 is a date", "A new build. Waits until %1 for it to settle.", when(reason.value(u"qualifies")));
+    }
+    if (kind == u"same_source") {
+        return i18nc("@info why a package waits; %1 is a package", "Built from the same source as %1, which waits.", text(reason, u"waits_for"));
+    }
+    if (kind == u"same_group") {
+        return i18nc("@info why a package waits; %1 is a package, %2 a group of packages",
+                     "Released together with %1 in %2, and waits with it.",
+                     text(reason, u"waits_for"),
+                     text(reason, u"group"));
+    }
+    if (kind == u"depends_on_held") {
+        return i18nc("@info why a package waits; %1 is a package, %2 the dependency as it is stated",
+                     "Built against the new %1 (%2), which waits.",
+                     text(reason, u"waits_for"),
+                     text(reason, u"dependency"));
+    }
+    if (kind == u"needed_by_held") {
+        return i18nc("@info why a package waits; %1 is a package, %2 the dependency as it is stated",
+                     "%1 waits, and still needs this package as it is (%2).",
+                     text(reason, u"waits_for"),
+                     text(reason, u"dependency"));
+    }
+    if (kind == u"everything_waits") {
+        return i18nc("@info why a package waits; %1 is a package", "Every update waits while %1 waits.", text(reason, u"waits_for"));
+    }
+    if (kind == u"build_needs_held") {
+        return i18nc("@info why a package waits; %1 is a package, %2 the build dependency as it is stated",
+                     "Building it needs the new %1 (%2), which waits.",
+                     text(reason, u"waits_for"),
+                     text(reason, u"dependency"));
+    }
+    return i18nc("@info why a package waits, for a reason added after this version", "Waits for a reason this version of SaferUpdate does not know.");
+}

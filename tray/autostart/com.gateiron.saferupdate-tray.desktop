@@ -1,0 +1,11 @@
+# SPDX-FileCopyrightText: 2026 GateIron, LLC
+# SPDX-License-Identifier: GPL-3.0-or-later
+[Desktop Entry]
+Type=Application
+Name=SaferUpdate
+Comment=Shows in the system tray whether updates are ready
+Exec=saferupdate-tray --tray
+Icon=system-software-update
+NoDisplay=true
+# The tray starts without a window, so nothing to show as starting.
+StartupNotify=false

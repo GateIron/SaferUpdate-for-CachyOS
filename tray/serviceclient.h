@@ -1,0 +1,138 @@
+// SPDX-FileCopyrightText: 2026 GateIron, LLC
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#pragma once
+
+#include <QDBusConnection>
+#include <QDateTime>
+#include <QObject>
+#include <QStringList>
+#include <QVariantMap>
+#include <qqmlintegration.h>
+
+#include <functional>
+
+class ComGateironSaferUpdate1Interface;
+class QDBusPendingCall;
+class QDBusPendingCallWatcher;
+
+// SaferUpdate's service, com.gateiron.SaferUpdate1: what it is doing, the
+// plan and the last run as it keeps them, the schedule, and the operations
+// it runs. Every call is asynchronous; an operation's call replies when the
+// operation ends, and its progress comes meanwhile as signals.
+class ServiceClient : public QObject
+{
+    Q_OBJECT
+    QML_ELEMENT
+    QML_UNCREATABLE("The application connects to the service")
+    // State and Step share names; QML reaches each through its enum's name.
+    Q_CLASSINFO("RegisterEnumClassesUnscoped", "false")
+
+    Q_PROPERTY(State state READ state NOTIFY stateChanged)
+    Q_PROPERTY(bool scheduleEnabled READ scheduleEnabled NOTIFY scheduleChanged)
+    // Minutes after midnight, local time.
+    Q_PROPERTY(int scheduleTime READ scheduleTime NOTIFY scheduleChanged)
+    Q_PROPERTY(QDateTime countdownEnds READ countdownEnds NOTIFY countdownEndsChanged)
+    // The computer runs older builds than are installed until it restarts.
+    Q_PROPERTY(bool restartNeeded READ restartNeeded NOTIFY restartNeededChanged)
+    // What the service warned of during the last operation started here.
+    Q_PROPERTY(QStringList warnings READ warnings NOTIFY warningsChanged)
+    // A call made here has not had its reply yet, as while the password is asked for.
+    Q_PROPERTY(bool pending READ pending NOTIFY pendingChanged)
+    // Why the last call made here failed, for a person to read, or empty.
+    Q_PROPERTY(QString error READ error NOTIFY errorChanged)
+
+public:
+    enum class State {
+        Idle,
+        Checking,
+        Countdown,
+        Updating,
+        RankingMirrors,
+        TestingMirrors,
+    };
+    Q_ENUM(State)
+
+    enum class Step {
+        Planning,
+        Downloading,
+        TestingMirrors,
+        RankingMirrors,
+        Checking,
+        Installing,
+    };
+    Q_ENUM(Step)
+
+    enum class Operation {
+        Check,
+        Update,
+        Cancel,
+        Postpone,
+        SetSchedule,
+    };
+    Q_ENUM(Operation)
+
+    explicit ServiceClient(const QDBusConnection &bus, QObject *parent = nullptr);
+    ~ServiceClient() override;
+
+    State state() const;
+    // The plan and the last run's record, as JSON.
+    QString plan() const;
+    QString lastRun() const;
+    bool scheduleEnabled() const;
+    int scheduleTime() const;
+    QDateTime countdownEnds() const;
+    bool restartNeeded() const;
+    QStringList warnings() const;
+    bool pending() const;
+    QString error() const;
+
+    Q_INVOKABLE void check();
+    Q_INVOKABLE void update(bool skipWait);
+    Q_INVOKABLE void cancel();
+    Q_INVOKABLE void postpone();
+    Q_INVOKABLE void setSchedule(bool enabled, int time);
+
+Q_SIGNALS:
+    void stateChanged();
+    void planChanged();
+    void lastRunChanged();
+    void scheduleChanged();
+    void countdownEndsChanged();
+    void restartNeededChanged();
+    void warningsChanged();
+    void pendingChanged();
+    void errorChanged();
+
+    void stepStarted(ServiceClient::Step step);
+    void downloadProgress(quint64 bytes, quint64 totalBytes, uint files, uint totalFiles, quint64 bytesPerSecond);
+    void packageProgress(const QString &name, uint done, uint total);
+    // A call made here failed; message says why, for a person to read.
+    void failed(ServiceClient::Operation operation, const QString &message);
+
+private Q_SLOTS:
+    void onPropertiesChanged(const QString &interface, const QVariantMap &changed, const QStringList &invalidated);
+
+private:
+    void refresh();
+    void read(const QString &property);
+    void apply(const QVariantMap &properties);
+    void call(Operation operation, const QDBusPendingCall &pending);
+    void onReply(const QDBusPendingCall &pending, const std::function<void(QDBusPendingCallWatcher *)> &done);
+    void setState(State state);
+    void setError(const QString &error);
+
+    QDBusConnection m_bus;
+    ComGateironSaferUpdate1Interface *m_service;
+    State m_state = State::Idle;
+    QString m_plan;
+    QString m_lastRun;
+    bool m_scheduleEnabled = false;
+    int m_scheduleTime = 0;
+    QDateTime m_countdownEnds;
+    bool m_restartNeeded = false;
+    QStringList m_warnings;
+    int m_pending = 0;
+    QString m_error;
+    bool m_refreshing = false;
+};

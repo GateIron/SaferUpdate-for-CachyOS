@@ -21,6 +21,7 @@ mod mirrors;
 mod preflight;
 mod progress;
 mod qt;
+mod restart;
 mod sync;
 mod verify;
 
@@ -539,7 +540,7 @@ impl<'u> Run<'u> {
         let log = PathBuf::from(&config.log_file);
         let start = file_length(&log);
         self.log = Some((log, start));
-        self.running_kernel = running_kernel(Path::new(&config.root_dir));
+        self.running_kernel = restart::running_kernel(Path::new(&config.root_dir));
         self.preflight(&config).map_err(Error::Refused)?;
         let plan = self.plan(&config, sources)?;
         let expected = Expected::of(&plan);
@@ -1044,14 +1045,6 @@ impl RunLock {
         }
         Ok(Self { _held: file })
     }
-}
-
-/// The package the running kernel was installed from, as the kernel's own
-/// modules directory names it.
-fn running_kernel(root: &Path) -> Option<String> {
-    let release = rustix::system::uname().release().to_str().ok()?.to_owned();
-    let pkgbase = root.join("usr/lib/modules").join(release).join("pkgbase");
-    Some(fs::read_to_string(pkgbase).ok()?.trim().to_owned())
 }
 
 fn file_length(path: &Path) -> u64 {

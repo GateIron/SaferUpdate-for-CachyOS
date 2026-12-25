@@ -70,6 +70,13 @@ pub async fn authorize(
         .await?;
     if result.is_authorized {
         Ok(())
+    } else if result
+        .details
+        .get("polkit.dismissed")
+        .is_some_and(|value| value == "true")
+    {
+        // Closing the prompt is the person's choice, not a refusal.
+        Err(Error::Cancelled)
     } else if result.is_challenge && !interactive {
         Err(Error::InteractiveAuthorizationRequired(format!(
             "{} needs authorization",
@@ -108,7 +115,7 @@ impl<'a> Subject<'a> {
 struct AuthorizationResult {
     is_authorized: bool,
     is_challenge: bool,
-    _details: HashMap<String, String>,
+    details: HashMap<String, String>,
 }
 
 #[proxy(

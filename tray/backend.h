@@ -1,0 +1,51 @@
+// SPDX-FileCopyrightText: 2026 GateIron, LLC
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#pragma once
+
+#include <QDBusConnection>
+#include <QDateTime>
+#include <QObject>
+#include <qqmlintegration.h>
+
+class LastRun;
+class Plan;
+class RunProgress;
+class ServiceClient;
+class Session;
+class Status;
+
+// Everything the window and the tray show, from one connection to the
+// service, kept up to date.
+class Backend : public QObject
+{
+    Q_OBJECT
+    QML_ELEMENT
+    QML_UNCREATABLE("The application makes one")
+
+    Q_PROPERTY(ServiceClient *client READ client CONSTANT)
+    Q_PROPERTY(Plan *plan READ plan CONSTANT)
+    Q_PROPERTY(LastRun *lastRun READ lastRun CONSTANT)
+    Q_PROPERTY(RunProgress *progress READ progress CONSTANT)
+    Q_PROPERTY(Status *status READ status CONSTANT)
+    Q_PROPERTY(Session *session READ session CONSTANT)
+
+public:
+    // system is the bus the service is on, session the desktop's.
+    Backend(const QDBusConnection &system, const QDBusConnection &session, QObject *parent = nullptr);
+
+    ServiceClient *client() const;
+    Plan *plan() const;
+    LastRun *lastRun() const;
+    RunProgress *progress() const;
+    Status *status() const;
+    Session *session() const;
+
+private:
+    ServiceClient *m_client;
+    Plan *m_plan;
+    LastRun *m_lastRun;
+    RunProgress *m_progress;
+    Status *m_status;
+    Session *m_session;
+};

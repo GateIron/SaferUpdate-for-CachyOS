@@ -1,0 +1,55 @@
+{
+  "format_version": 1,
+  "created": 1798191000,
+  "download_size": 0,
+  "packages": [
+    {
+      "name": "qt6-base",
+      "version": "6.13.0-1",
+      "repository": "extra",
+      "build_date": 1798018200,
+      "download_size": 1000000,
+      "replaces": [],
+      "change": "upgrade",
+      "from": "6.12.1-2",
+      "status": "hold",
+      "reason": {
+        "kind": "new_series",
+        "series": "6.13",
+        "qualifies": 1798623000
+      }
+    },
+    {
+      "name": "qt6-declarative",
+      "version": "6.13.0-1",
+      "repository": "extra",
+      "build_date": 1798018200,
+      "download_size": 1000000,
+      "replaces": [],
+      "change": "upgrade",
+      "from": "6.12.1-1",
+      "status": "hold",
+      "reason": {
+        "kind": "same_group",
+        "group": "qt6",
+        "waits_for": "qt6-base"
+      }
+    },
+    {
+      "name": "qt6-wayland",
+      "version": "6.13.0-1",
+      "repository": "extra",
+      "build_date": 1798018200,
+      "download_size": 1000000,
+      "replaces": [],
+      "change": "upgrade",
+      "from": "6.12.1-1",
+      "status": "hold",
+      "reason": {
+        "kind": "same_group",
+        "group": "qt6",
+        "waits_for": "qt6-base"
+      }
+    }
+  ]
+}

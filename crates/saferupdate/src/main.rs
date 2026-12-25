@@ -68,9 +68,9 @@ enum ScheduleAction {
     },
     /// Stop updating every night.
     Off,
-    /// Skip tonight's update, while it counts down.
+    /// Skip the scheduled update, while it counts down.
     Postpone,
-    /// Run tonight's update now, as its timer does.
+    /// Run the scheduled update now, as its timer does.
     Run,
 }
 

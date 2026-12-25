@@ -215,6 +215,24 @@ impl Service {
         self.activity.countdown_ends()
     }
 
+    /// Read from the packages when asked, so it holds from one run to the
+    /// next and clears only once the machine restarts. Unreadable, it says
+    /// no rather than fail every other property read with it.
+    #[zbus(property)]
+    async fn restart_needed(&self) -> bool {
+        let settings = Arc::clone(&self.settings);
+        blocking::unblock(move || {
+            settings
+                .target
+                .restart_needed(&settings.rules)
+                .unwrap_or_else(|error| {
+                    eprintln!("cannot tell whether a restart is needed: {}", chain(&error));
+                    false
+                })
+        })
+        .await
+    }
+
     #[zbus(signal)]
     async fn step_started(emitter: &SignalEmitter<'_>, step: &str) -> zbus::Result<()>;
 
@@ -348,6 +366,9 @@ impl Service {
             self.plan_invalidate(emitter).await?;
         }
         self.last_run_invalidate(emitter).await?;
+        if record.outcome == Outcome::Installed {
+            self.restart_needed_changed(emitter).await?;
+        }
         match record.outcome {
             Outcome::Installed | Outcome::NothingToInstall => Ok(record.outcome),
             Outcome::Cancelled => Err(Error::Cancelled),

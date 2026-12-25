@@ -17,13 +17,17 @@ license=(GPL-3.0-or-later)
 depends=(curl
          glibc
          kcoreaddons
+         kdbusaddons
          ki18n
          kirigami
+         knotifications
          kstatusnotifieritem
+         kwindowsystem
          libgcc
          libstdc++
          pacman
          polkit
+         qqc2-desktop-style
          qt6-base
          qt6-declarative
          zstd)
@@ -54,10 +58,12 @@ build() {
   export CARGO_PROFILE_RELEASE_STRIP=false
   cargo build --frozen --release --all-features
 
+  # The window's tests need a desktop's style, icons and fonts; CI runs them.
   cmake -B build -S . \
     -W no-author \
     -D CMAKE_BUILD_TYPE=None \
-    -D CMAKE_INSTALL_PREFIX=/usr
+    -D CMAKE_INSTALL_PREFIX=/usr \
+    -D BUILD_TESTING=OFF
   cmake --build build
 }
 

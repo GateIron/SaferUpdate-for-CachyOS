@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+SPDX-FileCopyrightText: 2026 GateIron, LLC
+SPDX-License-Identifier: CC0-1.0
+-->
+<component type="desktop-application">
+  <id>com.gateiron.saferupdate-tray</id>
+  <launchable type="desktop-id">com.gateiron.saferupdate-tray.desktop</launchable>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <name>SaferUpdate</name>
+  <summary>Install CachyOS updates, holding back those likely to stop it starting</summary>
+  <description>
+    <p>
+      SaferUpdate installs the updates CachyOS offers, and holds back new
+      kernels, graphics drivers and core desktop components until they have
+      had time to prove they start the computer. Its icon in the system tray
+      says whether updates are ready, waiting or installing, and whether the
+      computer must restart to finish.
+    </p>
+  </description>
+  <developer id="com.gateiron">
+    <name>GateIron, LLC</name>
+  </developer>
+  <url type="homepage">https://gateiron.com</url>
+  <url type="bugtracker">https://github.com/GateIron/SaferUpdate-for-CachyOS/issues</url>
+  <categories>
+    <category>System</category>
+    <category>PackageManager</category>
+  </categories>
+  <content_rating type="oars-1.1"/>
+</component>

@@ -27,3 +27,9 @@ SPDX-License-Identifier = "GPL-3.0-or-later"
 path = ["crates/saferupdate-core/tests/replay/corpus.json", "crates/saferupdate-core/tests/replay/decisions.txt"]
 SPDX-FileCopyrightText = "2026 GateIron, LLC"
 SPDX-License-Identifier = "GPL-3.0-or-later"
+
+[[annotations]]
+# Plans and records as the service writes them, for the tray's tests.
+path = "autotests/data/**"
+SPDX-FileCopyrightText = "2026 GateIron, LLC"
+SPDX-License-Identifier = "GPL-3.0-or-later"

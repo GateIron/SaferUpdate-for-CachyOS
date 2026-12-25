@@ -148,6 +148,7 @@ fn the_plan_installs_and_its_record_says_so() {
     assert_eq!(record.held[0].reason, HoldReason::Ignored);
     assert!(record.errors.is_empty(), "{:?}", record.errors);
     assert!(!record.restart);
+    assert!(!sandbox.target.restart_needed(&Rules::default()).unwrap());
 
     assert_eq!(sandbox.installed("editor").as_deref(), Some("2-1"));
     assert_eq!(sandbox.installed("spellcheck").as_deref(), Some("1-1"));

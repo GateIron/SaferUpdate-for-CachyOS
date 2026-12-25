@@ -1,0 +1,181 @@
+{
+  "format_version": 1,
+  "created": 1798191000,
+  "download_size": 109000000,
+  "packages": [
+    {
+      "name": "firefox",
+      "version": "146.0.1-1",
+      "repository": "cachyos-extra-v3",
+      "build_date": 1798018200,
+      "download_size": 78000000,
+      "replaces": [],
+      "change": "upgrade",
+      "from": "146.0-1",
+      "status": "install"
+    },
+    {
+      "name": "kwin",
+      "version": "6.8.5-1",
+      "repository": "extra",
+      "build_date": 1798018200,
+      "download_size": 1000000,
+      "replaces": [],
+      "change": "upgrade",
+      "from": "6.8.4-1",
+      "status": "hold",
+      "reason": {
+        "kind": "depends_on_held",
+        "dependency": "qt6-base>=6.13",
+        "waits_for": "qt6-base"
+      }
+    },
+    {
+      "name": "linux-cachyos",
+      "version": "7.3.9-1",
+      "repository": "cachyos-core-v3",
+      "build_date": 1798018200,
+      "download_size": 150000000,
+      "replaces": [],
+      "change": "upgrade",
+      "from": "7.3.6-1",
+      "status": "hold",
+      "reason": {
+        "kind": "new_boot_build",
+        "qualifies": 1798968600
+      }
+    },
+    {
+      "name": "linux-cachyos-headers",
+      "version": "7.3.9-1",
+      "repository": "cachyos-core-v3",
+      "build_date": 1798018200,
+      "download_size": 1000000,
+      "replaces": [],
+      "change": "upgrade",
+      "from": "7.3.6-1",
+      "status": "hold",
+      "reason": {
+        "kind": "same_source",
+        "waits_for": "linux-cachyos"
+      }
+    },
+    {
+      "name": "linux-cachyos-lts",
+      "version": "6.18.70-1",
+      "repository": "cachyos-core-v3",
+      "build_date": 1798018200,
+      "download_size": 1000000,
+      "replaces": [],
+      "change": "upgrade",
+      "from": "6.18.66-2",
+      "status": "hold",
+      "reason": {
+        "kind": "reported_boot_build",
+        "reports": [
+          1199,
+          1203
+        ]
+      }
+    },
+    {
+      "name": "mesa",
+      "version": "1:26.0.2-1",
+      "repository": "cachyos-extra-v3",
+      "build_date": 1798018200,
+      "download_size": 31000000,
+      "replaces": [],
+      "change": "upgrade",
+      "from": "1:26.0.1-1",
+      "status": "install"
+    },
+    {
+      "name": "qt6-base",
+      "version": "6.13.0-1",
+      "repository": "extra",
+      "build_date": 1798018200,
+      "download_size": 1000000,
+      "replaces": [],
+      "change": "upgrade",
+      "from": "6.12.1-2",
+      "status": "hold",
+      "reason": {
+        "kind": "new_series",
+        "series": "6.13",
+        "qualifies": 1798623000
+      }
+    },
+    {
+      "name": "qt6-declarative",
+      "version": "6.13.0-1",
+      "repository": "extra",
+      "build_date": 1798018200,
+      "download_size": 1000000,
+      "replaces": [],
+      "change": "upgrade",
+      "from": "6.12.1-1",
+      "status": "hold",
+      "reason": {
+        "kind": "same_group",
+        "group": "qt6",
+        "waits_for": "qt6-base"
+      }
+    },
+    {
+      "name": "qt6-wayland",
+      "version": "6.13.0-1",
+      "repository": "extra",
+      "build_date": 1798018200,
+      "download_size": 1000000,
+      "replaces": [],
+      "change": "upgrade",
+      "from": "6.12.1-1",
+      "status": "hold",
+      "reason": {
+        "kind": "same_group",
+        "group": "qt6",
+        "waits_for": "qt6-base"
+      }
+    }
+  ],
+  "archived": [
+    {
+      "name": "linux-cachyos",
+      "version": "7.3.8-1",
+      "repository": "cachyos-core-v3",
+      "published": 1796895000,
+      "url": "https://archive.cachyos.org/archive/cachyos-core-v3/linux-cachyos-7.3.8-1-x86_64_v3.pkg.tar.zst",
+      "fits": [],
+      "offered_waits": {
+        "kind": "new_boot_build",
+        "qualifies": 1798968600
+      }
+    }
+  ],
+  "foreign": [
+    {
+      "name": "example-app-bin",
+      "version": "2.1.0-1",
+      "from": "2.0.4-1",
+      "origin": "aur",
+      "built": "prebuilt",
+      "status": "hold",
+      "reason": {
+        "kind": "depends_on_held",
+        "dependency": "qt6-base>=6.13",
+        "waits_for": "qt6-base"
+      }
+    },
+    {
+      "name": "example-tool",
+      "version": "1.4-1",
+      "from": "1.3-2",
+      "origin": "aur",
+      "built": "here",
+      "status": "install"
+    }
+  ],
+  "warnings": [
+    "CacheServer is set for the core repository; SaferUpdate does not use it."
+  ]
+}

@@ -1,0 +1,393 @@
+// SPDX-FileCopyrightText: 2026 GateIron, LLC
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The rules that hold an update back, as data: SaferUpdate's own in
+//! `/usr/share/saferupdate/rules.toml`, and the administrator's changes to
+//! them in `/etc/saferupdate.conf`.
+//!
+//! The rules decide in steps. The boot rule, then the release rule, name
+//! the packages that wait on their own account, the first reason given for
+//! a package standing. If one of them holds everything, everything waits
+//! and the rules are done. Otherwise what waits with them is added until
+//! nothing more does, and a boot package that waits gives way to an older
+//! build from CachyOS's archive, where one qualifies. Foreign packages are
+//! judged last, on what waits once the package manager has settled the
+//! upgrade. The rules decide only from what they are given, with the clock
+//! passed in.
+
+mod boot;
+mod foreign;
+mod graph;
+mod release;
+mod values;
+mod walkback;
+
+pub(crate) use foreign::foreign;
+pub(crate) use graph::Graph;
+
+use crate::Error;
+use crate::plan::{ArchivedBuild, HoldReason};
+use crate::sources::Sources;
+use boot::BootRules;
+use release::ReleaseRules;
+use serde::Deserialize;
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::{fs, io};
+
+/// The rules as shipped, which the package installs as [`Rules::DEFAULTS`].
+const BUILT_IN: &str = include_str!("../../../../data/rules.toml");
+
+/// The rules that hold an update back.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Rules {
+    boot: BootRules,
+    releases: ReleaseRules,
+}
+
+/// What the rules decide for an upgrade.
+pub(crate) struct Decisions {
+    /// The packages that wait, and why.
+    pub holds: BTreeMap<String, HoldReason>,
+    /// The archived builds that install in place of boot packages that wait.
+    pub archived: Vec<ArchivedBuild>,
+}
+
+impl Rules {
+    /// Where the package installs SaferUpdate's own rules.
+    pub const DEFAULTS: &str = "/usr/share/saferupdate/rules.toml";
+
+    /// Where the administrator changes them.
+    pub const OVERRIDES: &str = "/etc/saferupdate.conf";
+
+    /// The rules this machine is configured with: [`Self::DEFAULTS`], with
+    /// [`Self::OVERRIDES`] over them. Run from a checkout, where nothing is
+    /// installed, the rules built into the program, which are the same
+    /// file, stand in for the defaults.
+    ///
+    /// # Errors
+    ///
+    /// When either file cannot be read, or does not describe the rules.
+    pub fn load() -> Result<Self, Error> {
+        Self::from_files(Path::new(Self::DEFAULTS), Path::new(Self::OVERRIDES))
+    }
+
+    /// The rules in `defaults`, or the built-in ones when it does not exist,
+    /// with `overrides` over them when it exists. A key in `overrides`
+    /// replaces the same key in the defaults, a list replacing the whole
+    /// list, as a drop-in does.
+    ///
+    /// # Errors
+    ///
+    /// When either file cannot be read, or does not describe the rules: for
+    /// one, a key the rules do not have, or a value of the wrong kind.
+    pub fn from_files(defaults: &Path, overrides: &Path) -> Result<Self, Error> {
+        let text = read(defaults)?.unwrap_or_else(|| BUILT_IN.to_owned());
+        let mut table = parse(defaults, &text)?;
+        let rules = Self::from_table(defaults, table.clone())?;
+        let Some(text) = read(overrides)? else {
+            return Ok(rules);
+        };
+        merge(&mut table, parse(overrides, &text)?);
+        Self::from_table(overrides, table)
+    }
+
+    fn from_table(path: &Path, table: toml::Table) -> Result<Self, Error> {
+        Self::deserialize(table).map_err(|source| Error::RulesInvalid {
+            path: path.to_owned(),
+            source,
+        })
+    }
+
+    /// Where CachyOS's kernel tracker is on GitHub, as `owner/name`.
+    pub(crate) fn tracker_repository(&self) -> &str {
+        &self.boot.tracker.repository
+    }
+
+    /// The address of CachyOS's archive.
+    pub(crate) fn archive_url(&self) -> &str {
+        &self.boot.archive.url
+    }
+
+    /// The address of Arch's archive of packages.
+    pub(crate) fn history_url(&self) -> &str {
+        &self.releases.history
+    }
+
+    /// Decides which of the packages in `graph` wait as of `now`, in seconds
+    /// since the Unix epoch.
+    pub(crate) fn decide(
+        &self,
+        graph: &Graph<'_>,
+        sources: &mut Sources<'_>,
+        now: i64,
+    ) -> Decisions {
+        let issues = self.boot.read_tracker(graph, sources.tracker);
+        let mut holds = BTreeMap::new();
+        self.boot.nominate(graph, issues.as_ref(), now, &mut holds);
+        self.releases
+            .nominate(graph, sources.history, now, &mut holds);
+        let foundation = holds
+            .keys()
+            .find(|name| self.releases.holds_everything(name))
+            .cloned();
+        if let Some(foundation) = foundation {
+            graph.hold_all(&mut holds, |_| HoldReason::EverythingWaits {
+                waits_for: foundation.clone(),
+            });
+            return Decisions {
+                holds,
+                archived: Vec::new(),
+            };
+        }
+        graph.expand(&mut holds, |group| self.releases.is_release_group(group));
+        let archived = match &issues {
+            Some(Ok(issues)) => self
+                .boot
+                .walk_back(graph, &holds, issues, sources.archive, now),
+            // Without the tracker, no build can be shown to have no report.
+            _ => Vec::new(),
+        };
+        Decisions { holds, archived }
+    }
+}
+
+impl Default for Rules {
+    /// The rules as shipped.
+    fn default() -> Self {
+        toml::from_str(BUILT_IN).expect("the built-in rules are valid")
+    }
+}
+
+/// A file's text, or none when it does not exist.
+fn read(path: &Path) -> Result<Option<String>, Error> {
+    match fs::read_to_string(path) {
+        Ok(text) => Ok(Some(text)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(source) => Err(Error::RulesUnreadable {
+            path: path.to_owned(),
+            source,
+        }),
+    }
+}
+
+fn parse(path: &Path, text: &str) -> Result<toml::Table, Error> {
+    text.parse().map_err(|source| Error::RulesInvalid {
+        path: path.to_owned(),
+        source,
+    })
+}
+
+/// Puts each key of `overrides` in `table`, merging a table into a table
+/// key by key and replacing anything else whole.
+fn merge(table: &mut toml::Table, overrides: toml::Table) {
+    for (key, value) in overrides {
+        match (table.get_mut(&key), value) {
+            (Some(toml::Value::Table(existing)), toml::Value::Table(value)) => {
+                merge(existing, value);
+            }
+            (_, value) => {
+                table.insert(key, value);
+            }
+        }
+    }
+}
+
+/// A number of days, in seconds.
+fn days(count: u32) -> i64 {
+    i64::from(count) * 86_400
+}
+
+/// A version's pkgver and pkgrel, its epoch left out: `26.3.3` and `1` of
+/// `3:26.3.3-1`.
+fn pkgver(version: &str) -> (&str, Option<&str>) {
+    let version = version
+        .split_once(':')
+        .map_or(version, |(_, version)| version);
+    match version.rsplit_once('-') {
+        Some((pkgver, pkgrel)) => (pkgver, Some(pkgrel)),
+        None => (version, None),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{BUILT_IN, Rules};
+    use crate::Error;
+    use std::fs;
+    use std::path::Path;
+
+    /// The rules from these files, written to a temporary directory; a file
+    /// given as `None` does not exist.
+    fn rules_from(defaults: Option<&str>, overrides: Option<&str>) -> Result<Rules, Error> {
+        let dir = tempfile::tempdir().unwrap();
+        let path = |name: &str, text: Option<&str>| {
+            let path = dir.path().join(name);
+            if let Some(text) = text {
+                fs::write(&path, text).unwrap();
+            }
+            path
+        };
+        Rules::from_files(
+            &path("rules.toml", defaults),
+            &path("saferupdate.conf", overrides),
+        )
+    }
+
+    fn rejected_path(result: Result<Rules, Error>) -> String {
+        match result {
+            Err(Error::RulesInvalid { path, .. }) => {
+                path.file_name().unwrap().to_string_lossy().into_owned()
+            }
+            other => panic!("the rules should be rejected, but loading gave {other:?}"),
+        }
+    }
+
+    #[test]
+    fn without_files_the_built_in_rules_stand() {
+        assert_eq!(rules_from(None, None).unwrap(), Rules::default());
+    }
+
+    #[test]
+    fn the_installed_defaults_are_read_when_present() {
+        let defaults = BUILT_IN.replace("wait_days = 14", "wait_days = 21");
+
+        let rules = rules_from(Some(&defaults), None).unwrap();
+
+        assert_eq!(rules.boot.wait_days, 21);
+    }
+
+    #[test]
+    fn an_override_replaces_only_the_keys_it_sets() {
+        let rules = rules_from(
+            None,
+            Some("[boot]\nwait_days = 21\n[releases.packages]\nfirefox = { series = 1 }\n"),
+        )
+        .unwrap();
+
+        assert_eq!(rules.boot.wait_days, 21);
+        assert_eq!(rules.boot.packages, ["nvidia-utils"]);
+        let watched = &rules.releases.packages;
+        assert!(watched.contains_key("firefox"));
+        assert!(watched.contains_key("qt6-base"));
+        assert!(rules.releases.holds_everything("glibc"));
+    }
+
+    #[test]
+    fn an_override_replaces_a_list_whole() {
+        let rules = rules_from(None, Some("[releases]\ngroups = [\"gnome\"]\n")).unwrap();
+
+        assert!(rules.releases.is_release_group("gnome"));
+        assert!(!rules.releases.is_release_group("kf6"));
+    }
+
+    #[test]
+    fn an_unknown_key_in_the_overrides_is_rejected_there() {
+        let result = rules_from(None, Some("[boot]\nwait_dayz = 21\n"));
+
+        assert_eq!(rejected_path(result), "saferupdate.conf");
+    }
+
+    #[test]
+    fn an_unknown_section_in_the_overrides_is_rejected() {
+        let result = rules_from(None, Some("[kernels]\nwait_days = 21\n"));
+
+        assert_eq!(rejected_path(result), "saferupdate.conf");
+    }
+
+    #[test]
+    fn a_value_of_the_wrong_kind_is_rejected() {
+        assert_eq!(
+            rejected_path(rules_from(
+                None,
+                Some("[boot]\nwait_days = \"two weeks\"\n")
+            )),
+            "saferupdate.conf"
+        );
+        assert_eq!(
+            rejected_path(rules_from(None, Some("[boot]\nwait_days = -1\n"))),
+            "saferupdate.conf"
+        );
+        assert_eq!(
+            rejected_path(rules_from(
+                None,
+                Some("[releases.packages]\nmesa = { series = 0 }\n")
+            )),
+            "saferupdate.conf"
+        );
+        assert_eq!(
+            rejected_path(rules_from(
+                None,
+                Some("[releases.packages]\nmesa = { series = 2, holds = \"some\" }\n")
+            )),
+            "saferupdate.conf"
+        );
+    }
+
+    #[test]
+    fn a_value_its_type_allows_but_the_rules_cannot_use_is_rejected() {
+        for overrides in [
+            "[boot.tracker]\nphrases = [\"boot\", \"\"]\n",
+            "[boot.tracker]\nexcluded_phrases = [\" \"]\n",
+            "[boot.tracker]\nrepository = \"linux-cachyos\"\n",
+            "[boot.tracker]\nrepository = \"CachyOS/linux cachyos\"\n",
+            "[boot.archive]\nurl = \"http://archive.cachyos.org/archive/\"\n",
+            "[releases]\nhistory = \"https:///packages/\"\n",
+            "[releases]\ngroups = [\"*\"]\n",
+            "[releases]\ngroups = [\"kde*apps\"]\n",
+        ] {
+            assert_eq!(
+                rejected_path(rules_from(None, Some(overrides))),
+                "saferupdate.conf",
+                "{overrides}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_directory_address_gets_its_trailing_slash() {
+        let rules = rules_from(
+            None,
+            Some("[releases]\nhistory = \"https://archive.example/packages\"\n"),
+        )
+        .unwrap();
+
+        assert_eq!(rules.history_url(), "https://archive.example/packages/");
+    }
+
+    #[test]
+    fn phrases_are_matched_in_any_case() {
+        let rules =
+            rules_from(None, Some("[boot.tracker]\nphrases = [\"Black Screen\"]\n")).unwrap();
+
+        assert_eq!(&*rules.boot.tracker.phrases[0], "black screen");
+    }
+
+    #[test]
+    fn broken_toml_is_rejected() {
+        assert_eq!(
+            rejected_path(rules_from(None, Some("[boot\n"))),
+            "saferupdate.conf"
+        );
+    }
+
+    #[test]
+    fn defaults_missing_a_rule_are_rejected_there() {
+        let defaults = BUILT_IN.replace("build_wait_days = 1\n", "");
+
+        assert_eq!(
+            rejected_path(rules_from(Some(&defaults), None)),
+            "rules.toml"
+        );
+    }
+
+    #[test]
+    fn an_unreadable_file_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+
+        let result = Rules::from_files(dir.path(), Path::new("/nonexistent"));
+
+        assert!(matches!(result, Err(Error::RulesUnreadable { .. })));
+    }
+}

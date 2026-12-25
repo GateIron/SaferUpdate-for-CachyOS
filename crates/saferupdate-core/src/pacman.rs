@@ -5,8 +5,10 @@
 
 use crate::Error;
 use crate::plan::{Change, Need, PendingUpgrade};
-use crate::planner::{Attempt, PackageManager, Problem, Satisfiers};
-use alpm::{Alpm, Db, Dep, Depend, Package, PrepareData, Question, TransFlag, Usage};
+use crate::planner::{
+    Attempt, InstalledBuild, Kept, Offer, PackageManager, Pending, Problem, Relations, Satisfiers,
+};
+use alpm::{Alpm, AlpmList, Db, Dep, Depend, Package, PrepareData, Question, TransFlag, Usage};
 use pacmanconf::Config;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::{Deref, DerefMut};
@@ -121,15 +123,38 @@ impl Ignored {
 }
 
 impl PackageManager for Pacman {
-    fn pending(&mut self) -> Result<Vec<PendingUpgrade>, Error> {
+    fn pending(&mut self) -> Result<Pending, Error> {
         let transaction = Transaction::begin(&mut self.alpm, &Ignored::default())?;
         transaction.sysupgrade()?;
         let no_additions = BTreeMap::new();
-        transaction
+        let localdb = transaction.localdb();
+        let offers = transaction
             .trans_add()
             .iter()
-            .map(|package| describe(&transaction, package, &no_additions))
-            .collect()
+            .map(|package| {
+                let installed = localdb.pkg(package.name()).ok();
+                Ok(Offer {
+                    package: describe(&transaction, package, &no_additions)?,
+                    relations: relations(package),
+                    installed: installed.map(installed_build),
+                    kernel: installed.is_some_and(installs_kernel),
+                })
+            })
+            .collect::<Result<Vec<_>, Error>>()?;
+        let offered: BTreeSet<&str> = offers
+            .iter()
+            .map(|offer| offer.package.name.as_str())
+            .collect();
+        let kept = localdb
+            .pkgs()
+            .iter()
+            .filter(|package| !offered.contains(package.name()))
+            .map(|package| Kept {
+                name: package.name().to_owned(),
+                build: installed_build(package),
+            })
+            .collect();
+        Ok(Pending { offers, kept })
     }
 
     fn ignores(&self, package: &str) -> bool {
@@ -434,6 +459,46 @@ fn describe(
     })
 }
 
+/// How a package relates to others.
+fn relations(package: &Package) -> Relations {
+    Relations {
+        base: package.base().unwrap_or(package.name()).to_owned(),
+        groups: package.groups().iter().map(str::to_owned).collect(),
+        depends: strings(package.depends()),
+        provides: strings(package.provides()),
+    }
+}
+
+/// What the rules need to know of an installed package.
+fn installed_build(package: &Package) -> InstalledBuild {
+    InstalledBuild {
+        version: package.version().to_string(),
+        depends: strings(package.depends()),
+        provides: strings(package.provides()),
+    }
+}
+
+/// Whether an installed package installs a kernel.
+fn installs_kernel(package: &Package) -> bool {
+    package
+        .files()
+        .files()
+        .iter()
+        .any(|file| names_kernel_package(file.name()))
+}
+
+fn strings(list: AlpmList<&Dep>) -> Vec<String> {
+    list.iter().map(ToString::to_string).collect()
+}
+
+/// Whether a path is the file in which a kernel names the package it came
+/// from, `usr/lib/modules/<release>/pkgbase`, which no other package has.
+fn names_kernel_package(path: &[u8]) -> bool {
+    path.strip_prefix(b"usr/lib/modules/")
+        .and_then(|rest| rest.strip_suffix(b"/pkgbase"))
+        .is_some_and(|release| !release.is_empty() && !release.contains(&b'/'))
+}
+
 /// Fails unless every package the transaction removes is one that a package
 /// it installs replaces, so that the plan names everything that goes.
 fn account_for_removals(alpm: &Alpm, installs: &[PendingUpgrade]) -> Result<(), Error> {
@@ -493,7 +558,7 @@ fn need_on<'a>(alpm: &Alpm, dependent: &'a Package, package: &str) -> Option<&'a
 
 #[cfg(test)]
 mod tests {
-    use super::link_local_db;
+    use super::{link_local_db, names_kernel_package};
     use std::fs;
     use std::os::unix::fs::symlink;
 
@@ -517,5 +582,20 @@ mod tests {
             fs::read_link(copy.join("local")).unwrap(),
             system.join("local")
         );
+    }
+
+    #[test]
+    fn a_kernel_is_known_by_the_file_naming_its_package() {
+        assert!(names_kernel_package(
+            b"usr/lib/modules/7.3.8-1-cachyos/pkgbase"
+        ));
+        assert!(!names_kernel_package(
+            b"usr/lib/modules/7.3.8-1-cachyos/vmlinuz"
+        ));
+        assert!(!names_kernel_package(
+            b"usr/lib/modules/7.3.8-1-cachyos/extra/pkgbase"
+        ));
+        assert!(!names_kernel_package(b"usr/lib/modules//pkgbase"));
+        assert!(!names_kernel_package(b"usr/share/doc/pkgbase"));
     }
 }

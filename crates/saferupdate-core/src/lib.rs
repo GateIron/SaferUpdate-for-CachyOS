@@ -9,5 +9,8 @@ mod error;
 pub mod pacman;
 pub mod plan;
 pub mod planner;
+pub mod rules;
+pub mod sources;
+pub mod web;
 
 pub use error::Error;

@@ -8,6 +8,8 @@ use clap::{Parser, Subcommand};
 use saferupdate_core::pacman::Pacman;
 use saferupdate_core::plan::{Change, Plan, Status};
 use saferupdate_core::planner;
+use saferupdate_core::rules::Rules;
+use saferupdate_core::web::Web;
 use std::env;
 use std::io::{self, Write};
 use std::path::PathBuf;
@@ -50,10 +52,23 @@ fn main() -> Result<()> {
     }
 }
 
-/// Plans on this user's own copy of the sync databases, refreshed first.
+/// Plans by the machine's rules on this user's own copy of the sync
+/// databases, refreshed first, saying what could not be checked.
 fn make_plan() -> Result<Plan> {
+    let rules = Rules::load()?;
     let mut pacman = Pacman::from_system(&sync_copy_dir()?)?;
-    Ok(planner::plan(&mut pacman, SystemTime::now())?)
+    let mut web = Web::new(&rules);
+    let plan = planner::plan(
+        &mut pacman,
+        &rules,
+        web.sources(),
+        Vec::new(),
+        SystemTime::now(),
+    )?;
+    for unavailable in web.unavailable() {
+        eprintln!("warning: {:#}", anyhow::Error::new(unavailable.clone()));
+    }
+    Ok(plan)
 }
 
 /// Where this user's copy of the sync databases is kept: under
@@ -69,7 +84,7 @@ fn sync_copy_dir() -> Result<PathBuf> {
 
 /// The plan for a person to read: a line for each package.
 fn plan_text(plan: &Plan) -> String {
-    let mut text = String::new();
+    let mut lines = Vec::new();
     for entry in plan.packages() {
         let package = &entry.package;
         let change = match &package.change {
@@ -84,11 +99,25 @@ fn plan_text(plan: &Plan) -> String {
         } else {
             format!("{change}, replacing {}", package.replaces.join(", "))
         };
-        let line = match &entry.status {
-            Status::Install => format!("{} {change}\n", package.name),
-            Status::Hold { reason } => format!("{} {change}: waits; {reason}\n", package.name),
-        };
-        text.push_str(&line);
+        lines.push(line(&package.name, &change, &entry.status));
     }
-    text
+    for build in plan.archived() {
+        lines.push(format!(
+            "{} {}: installs from CachyOS's archive in its place",
+            build.name, build.version
+        ));
+    }
+    for entry in plan.foreign() {
+        let update = &entry.update;
+        let change = format!("{} -> {}", update.from, update.version);
+        lines.push(line(&update.name, &change, &entry.status));
+    }
+    lines.into_iter().map(|line| line + "\n").collect()
+}
+
+fn line(name: &str, change: &str, status: &Status) -> String {
+    match status {
+        Status::Install => format!("{name} {change}"),
+        Status::Hold { reason } => format!("{name} {change}: waits; {reason}"),
+    }
 }

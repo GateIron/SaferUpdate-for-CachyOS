@@ -33,6 +33,24 @@ fn committed_schema_is_the_generated_one() {
     );
 }
 
+/// What the plan adds keeps the format's version: a plan written before
+/// boot packages could install from the archive, or foreign packages were
+/// listed, still follows the schema.
+#[test]
+fn a_plan_without_the_later_lists_still_follows_the_schema() {
+    let committed = fs::read_to_string(COMMITTED).expect("the schema is committed");
+    let schema: serde_json::Value = serde_json::from_str(&committed).expect("the schema is JSON");
+    let validator = jsonschema::validator_for(&schema).expect("the schema is a valid schema");
+    let earlier = serde_json::json!({
+        "format_version": 1,
+        "created": 1_766_100_000,
+        "download_size": 0,
+        "packages": [],
+    });
+
+    assert!(validator.is_valid(&earlier));
+}
+
 /// Joins a description's lines, which are only where its doc comment wraps.
 fn unwrap_description(schema: &mut Schema) {
     if let Some(serde_json::Value::String(description)) = schema.get_mut("description") {

@@ -1,0 +1,356 @@
+// SPDX-FileCopyrightText: 2026 GateIron, LLC
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The packages an upgrade offers and the installed ones it keeps, with
+//! their relations read as libalpm reads them, and what waits with a
+//! package that waits.
+
+use crate::plan::HoldReason;
+use crate::planner::{InstalledBuild, Kept, Offer, Relations};
+use alpm::{Dep, DepModVer, Depend, Version};
+use alpm_utils::depends::satisfies;
+use std::collections::{BTreeMap, HashMap, VecDeque};
+
+/// What an upgrade offers, in order of name, and the installed packages it
+/// keeps as they are.
+pub(crate) struct Graph<'a> {
+    nodes: Vec<Node<'a>>,
+    kept: Vec<(&'a str, Build)>,
+    /// Who answers to each name, by its own or by one it provides.
+    providers: HashMap<String, Vec<Provider>>,
+}
+
+/// A package in [`Graph::providers`].
+#[derive(Clone, Copy)]
+enum Provider {
+    /// The new build of an offered package.
+    Offered(usize),
+    Kept(usize),
+}
+
+/// A package the upgrade offers.
+pub(super) struct Node<'a> {
+    offer: &'a Offer,
+    offered: Build,
+    installed: Option<Build>,
+}
+
+/// One build of a package, with its relations as libalpm reads them.
+pub(super) struct Build {
+    version: Version,
+    depends: Vec<Depend>,
+    provides: Vec<Depend>,
+}
+
+impl<'a> Graph<'a> {
+    pub(crate) fn new(offers: &'a [Offer], kept: &'a [Kept]) -> Self {
+        let mut nodes: Vec<Node<'a>> = offers.iter().map(Node::new).collect();
+        nodes.sort_by(|a, b| a.name().cmp(b.name()));
+        let kept: Vec<(&'a str, Build)> = kept
+            .iter()
+            .map(|kept| (kept.name.as_str(), Build::installed(&kept.build)))
+            .collect();
+        let mut providers: HashMap<String, Vec<Provider>> = HashMap::new();
+        let offered = nodes
+            .iter()
+            .enumerate()
+            .map(|(index, node)| (node.name(), &node.offered, Provider::Offered(index)));
+        let installed = kept
+            .iter()
+            .enumerate()
+            .map(|(index, (name, build))| (*name, build, Provider::Kept(index)));
+        for (name, build, provider) in offered.chain(installed) {
+            for answers_to in build.names(name) {
+                providers
+                    .entry(answers_to.to_owned())
+                    .or_default()
+                    .push(provider);
+            }
+        }
+        Self {
+            nodes,
+            kept,
+            providers,
+        }
+    }
+
+    pub(super) fn nodes(&self) -> impl Iterator<Item = &Node<'a>> {
+        self.nodes.iter()
+    }
+
+    /// The installed packages the upgrade keeps, with their builds.
+    pub(super) fn kept(&self) -> impl Iterator<Item = (&'a str, &Build)> {
+        self.kept.iter().map(|(name, build)| (*name, build))
+    }
+
+    /// Holds every package that does not wait yet, for `reason`.
+    pub(super) fn hold_all(
+        &self,
+        holds: &mut BTreeMap<String, HoldReason>,
+        reason: impl Fn(&Node<'a>) -> HoldReason,
+    ) {
+        for node in &self.nodes {
+            holds
+                .entry(node.name().to_owned())
+                .or_insert_with(|| reason(node));
+        }
+    }
+
+    /// Adds to `holds` what waits with each package in it, until nothing
+    /// more does: the rest of its release (built from the same source, or in
+    /// the same release group), every package whose new build is built on
+    /// it, and every package whose upgrade the build it keeps would no
+    /// longer fit. Each names the package it waits for.
+    pub(super) fn expand(
+        &self,
+        holds: &mut BTreeMap<String, HoldReason>,
+        is_release_group: impl Fn(&str) -> bool,
+    ) {
+        let mut by_base: HashMap<&str, Vec<&Node<'a>>> = HashMap::new();
+        let mut by_group: HashMap<&str, Vec<&Node<'a>>> = HashMap::new();
+        let mut by_name: HashMap<&str, &Node<'a>> = HashMap::new();
+        let mut dependents: HashMap<&str, Vec<(&Node<'a>, &Depend)>> = HashMap::new();
+        for node in &self.nodes {
+            by_base.entry(node.base()).or_default().push(node);
+            for group in &node.offer.relations.groups {
+                by_group.entry(group).or_default().push(node);
+            }
+            by_name.insert(node.name(), node);
+            for dependency in &node.offered.depends {
+                dependents
+                    .entry(dependency.name())
+                    .or_default()
+                    .push((node, dependency));
+            }
+        }
+        let mut queue: VecDeque<&Node<'a>> = self
+            .nodes
+            .iter()
+            .filter(|node| holds.contains_key(node.name()))
+            .collect();
+        while let Some(held) = queue.pop_front() {
+            let waits_for = || held.name().to_owned();
+            let same_source = by_base[held.base()].iter().map(|&node| {
+                let reason = HoldReason::SameSource {
+                    waits_for: waits_for(),
+                };
+                (node, reason)
+            });
+            let same_group = held
+                .offer
+                .relations
+                .groups
+                .iter()
+                .filter(|group| is_release_group(group))
+                .flat_map(|group| {
+                    by_group[group.as_str()].iter().map(|&node| {
+                        let reason = HoldReason::SameGroup {
+                            waits_for: waits_for(),
+                            group: group.clone(),
+                        };
+                        (node, reason)
+                    })
+                });
+            let built_on_it = held
+                .offered
+                .names(held.name())
+                .filter_map(|name| dependents.get(name))
+                .flatten()
+                .filter(|(_, dependency)| self.ties(held, dependency, holds))
+                .map(|&(node, dependency)| {
+                    let reason = HoldReason::DependsOnHeld {
+                        waits_for: waits_for(),
+                        dependency: dependency.to_string(),
+                    };
+                    (node, reason)
+                });
+            let kept_needs = held.installed_depends().filter_map(|dependency| {
+                let node = *by_name.get(dependency.name())?;
+                let breaks =
+                    node.installed_satisfies(dependency) && !node.offered_satisfies(dependency);
+                breaks.then(|| {
+                    let reason = HoldReason::NeededByHeld {
+                        waits_for: waits_for(),
+                        dependency: dependency.to_string(),
+                    };
+                    (node, reason)
+                })
+            });
+            let links: Vec<_> = same_source
+                .chain(same_group)
+                .chain(built_on_it)
+                .chain(kept_needs)
+                .collect();
+            for (node, reason) in links {
+                if !holds.contains_key(node.name()) {
+                    holds.insert(node.name().to_owned(), reason);
+                    queue.push_back(node);
+                }
+            }
+        }
+    }
+
+    /// Whether a package with `dependency` is built on `held`'s new build,
+    /// and so waits with it.
+    ///
+    /// It reaches the package by name, or through something it provides at
+    /// a version, a soname among them: a provide named with no version is a
+    /// virtual package that others answer to as well, such as a graphics
+    /// driver. A pin to an exact version of the package by name that the
+    /// installed build also satisfies is no tie: with no release in it, it
+    /// says the dependent fits either build, as every NVIDIA module requires
+    /// its driver's version, which a rebuild of that version keeps. A soname
+    /// is no such pin, keeping its number while a release adds symbols that
+    /// a dependent built against it may use. And there is no tie when what
+    /// stays on the machine satisfies the dependency anyway.
+    pub(super) fn ties(
+        &self,
+        held: &Node<'a>,
+        dependency: &Dep,
+        holds: &BTreeMap<String, HoldReason>,
+    ) -> bool {
+        let by_name = dependency.name() == held.name();
+        let modifier = dependency.depmodver();
+        let pinned = by_name && matches!(modifier, DepModVer::Eq(_));
+        (by_name || !matches!(modifier, DepModVer::Any))
+            && held.offered_satisfies(dependency)
+            && !(pinned && held.installed_satisfies(dependency))
+            && !self.satisfied_without(held, dependency, holds)
+    }
+
+    /// Whether `dependency` needs `held`'s new build: neither the build
+    /// installed nor anything else that stays satisfies it.
+    pub(super) fn needs_new_build(
+        &self,
+        held: &Node<'a>,
+        dependency: &Dep,
+        holds: &BTreeMap<String, HoldReason>,
+    ) -> bool {
+        held.offered_satisfies(dependency)
+            && !held.installed_satisfies(dependency)
+            && !self.satisfied_without(held, dependency, holds)
+    }
+
+    /// Whether a package other than `held` satisfies `dependency` with what
+    /// stays: an installed package the upgrade keeps, or the new build of
+    /// an upgrade that does not wait.
+    fn satisfied_without(
+        &self,
+        held: &Node<'a>,
+        dependency: &Dep,
+        holds: &BTreeMap<String, HoldReason>,
+    ) -> bool {
+        let Some(providers) = self.providers.get(dependency.name()) else {
+            return false;
+        };
+        providers.iter().any(|&provider| match provider {
+            Provider::Kept(index) => {
+                let (name, build) = &self.kept[index];
+                build.satisfies(name, dependency)
+            }
+            Provider::Offered(index) => {
+                let node = &self.nodes[index];
+                node.name() != held.name()
+                    && !holds.contains_key(node.name())
+                    && node.offered_satisfies(dependency)
+            }
+        })
+    }
+}
+
+impl<'a> Node<'a> {
+    fn new(offer: &'a Offer) -> Self {
+        let relations = &offer.relations;
+        Self {
+            offer,
+            offered: Build::new(
+                &offer.package.version,
+                &relations.depends,
+                &relations.provides,
+            ),
+            installed: offer.installed.as_ref().map(Build::installed),
+        }
+    }
+
+    pub(super) fn offer(&self) -> &'a Offer {
+        self.offer
+    }
+
+    pub(super) fn name(&self) -> &'a str {
+        &self.offer.package.name
+    }
+
+    /// The source package it is built from.
+    pub(super) fn base(&self) -> &'a str {
+        &self.offer.relations.base
+    }
+
+    /// The version installed now, unless the package is new to the machine.
+    pub(super) fn installed_version(&self) -> Option<&'a str> {
+        self.offer
+            .installed
+            .as_ref()
+            .map(|installed| installed.version.as_str())
+    }
+
+    /// The build on the machine once the upgrade is done: the one installed
+    /// if it waits, else the new one.
+    pub(super) fn after(&self, waits: bool) -> Option<&Build> {
+        if waits {
+            self.installed.as_ref()
+        } else {
+            Some(&self.offered)
+        }
+    }
+
+    fn installed_depends(&self) -> impl Iterator<Item = &Depend> {
+        self.installed
+            .iter()
+            .flat_map(|installed| &installed.depends)
+    }
+
+    fn offered_satisfies(&self, dependency: &Dep) -> bool {
+        self.offered.satisfies(self.name(), dependency)
+    }
+
+    fn installed_satisfies(&self, dependency: &Dep) -> bool {
+        self.installed
+            .as_ref()
+            .is_some_and(|installed| installed.satisfies(self.name(), dependency))
+    }
+}
+
+impl Build {
+    fn new(version: &str, depends: &[String], provides: &[String]) -> Self {
+        let parse = |list: &[String]| list.iter().map(|item| Depend::new(item.as_str())).collect();
+        Self {
+            version: Version::new(version),
+            depends: parse(depends),
+            provides: parse(provides),
+        }
+    }
+
+    fn installed(build: &InstalledBuild) -> Self {
+        Self::new(&build.version, &build.depends, &build.provides)
+    }
+
+    /// A build kept in an archive, at `version`.
+    pub(super) fn archived(version: &str, relations: &Relations) -> Self {
+        Self::new(version, &relations.depends, &relations.provides)
+    }
+
+    pub(super) fn depends(&self) -> &[Depend] {
+        &self.depends
+    }
+
+    /// The names a dependency can reach this build of `name` by: its own,
+    /// and each it provides.
+    pub(super) fn names<'s>(&'s self, name: &'s str) -> impl Iterator<Item = &'s str> {
+        std::iter::once(name).chain(self.provides.iter().map(|provided| provided.name()))
+    }
+
+    /// Whether this build of `name` satisfies `dependency`.
+    pub(super) fn satisfies(&self, name: &str, dependency: &Dep) -> bool {
+        satisfies(dependency, name, &self.version, self.provides.iter())
+    }
+}

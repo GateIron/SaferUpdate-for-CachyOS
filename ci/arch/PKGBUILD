@@ -14,7 +14,8 @@ pkgdesc='Installs the updates CachyOS offers, holding back those known or likely
 arch=(x86_64)
 url='https://github.com/GateIron/SaferUpdate-for-CachyOS'
 license=(GPL-3.0-or-later)
-depends=(glibc
+depends=(curl
+         glibc
          kcoreaddons
          ki18n
          kirigami
@@ -23,7 +24,8 @@ depends=(glibc
          libstdc++
          pacman
          qt6-base
-         qt6-declarative)
+         qt6-declarative
+         zstd)
 makedepends=(cargo cmake extra-cmake-modules)
 source=(saferupdate.tar)
 sha256sums=(SKIP)
@@ -66,5 +68,6 @@ package() {
   cd saferupdate
   install -Dm0755 -t "$pkgdir/usr/bin/" target/release/saferupdate
   install -Dm0755 -t "$pkgdir/usr/lib/saferupdate/" target/release/saferupdated
+  install -Dm0644 -t "$pkgdir/usr/share/saferupdate/" data/rules.toml
   DESTDIR="$pkgdir" cmake --install build
 }

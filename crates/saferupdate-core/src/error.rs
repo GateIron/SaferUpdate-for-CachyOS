@@ -38,6 +38,24 @@ pub enum Error {
     /// why.
     #[error("libalpm does not account for {0} in the upgrade")]
     Unaccounted(String),
+    /// A file of rules could not be read.
+    #[error("cannot read the rules in {}", path.display())]
+    RulesUnreadable {
+        /// The file.
+        path: PathBuf,
+        /// What failed.
+        #[source]
+        source: io::Error,
+    },
+    /// A file of rules does not describe the rules.
+    #[error("the rules in {} are not valid", path.display())]
+    RulesInvalid {
+        /// The file.
+        path: PathBuf,
+        /// What is wrong with it.
+        #[source]
+        source: toml::de::Error,
+    },
 }
 
 fn list(problems: &[Problem]) -> String {

@@ -5,6 +5,7 @@
 //! and why. It is written as JSON, which `schema/plan.schema.json`
 //! describes, and every view reads it rather than working it out again.
 
+use jiff::Timestamp;
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::Serialize;
 use std::fmt;
@@ -18,7 +19,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 pub const FORMAT_VERSION: u32 = 1;
 
 /// What a full upgrade would do now: every package it would change, and
-/// whether that package installs or is held back.
+/// whether that package installs or is held back, with what installs in
+/// place of what is held back.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
 #[schemars(title = "SaferUpdate plan")]
 pub struct Plan {
@@ -32,6 +34,15 @@ pub struct Plan {
     download_size: u64,
     /// Every package the upgrade would change, by name.
     packages: Vec<PlanEntry>,
+    /// Older builds of boot packages that wait, from CachyOS's archive, that
+    /// install in their place. A plan from before these were listed has
+    /// none.
+    #[serde(default)]
+    archived: Vec<ArchivedBuild>,
+    /// Updates to packages that no repository offers, by name. A plan from
+    /// before these were listed has none.
+    #[serde(default)]
+    foreign: Vec<ForeignEntry>,
 }
 
 fn format_version_schema(_: &mut SchemaGenerator) -> Schema {
@@ -41,8 +52,14 @@ fn format_version_schema(_: &mut SchemaGenerator) -> Schema {
 impl Plan {
     /// A plan made at `created` from these entries, which it keeps in order
     /// of name.
-    pub(crate) fn new(mut packages: Vec<PlanEntry>, created: SystemTime) -> Self {
+    pub(crate) fn new(
+        mut packages: Vec<PlanEntry>,
+        archived: Vec<ArchivedBuild>,
+        mut foreign: Vec<ForeignEntry>,
+        created: SystemTime,
+    ) -> Self {
         packages.sort_by(|a, b| a.package.name.cmp(&b.package.name));
+        foreign.sort_by(|a, b| a.update.name.cmp(&b.update.name));
         let download_size = packages
             .iter()
             .filter(|entry| entry.status == Status::Install)
@@ -55,6 +72,8 @@ impl Plan {
                 .map_or(0, |since| since.as_secs()),
             download_size,
             packages,
+            archived,
+            foreign,
         }
     }
 
@@ -71,6 +90,18 @@ impl Plan {
             .binary_search_by(|entry| entry.package.name.as_str().cmp(name))
             .ok()
             .map(|index| &self.packages[index])
+    }
+
+    /// The archived builds that install in place of boot packages that wait.
+    #[must_use]
+    pub fn archived(&self) -> &[ArchivedBuild] {
+        &self.archived
+    }
+
+    /// Every update to a package that no repository offers, by name.
+    #[must_use]
+    pub fn foreign(&self) -> &[ForeignEntry] {
+        &self.foreign
     }
 }
 
@@ -186,6 +217,74 @@ pub enum HoldReason {
         /// The package it conflicts with.
         with: String,
     },
+    /// It starts the machine, and this build has not been out long enough
+    /// for reports of it failing to boot to come in.
+    NewBootBuild {
+        /// When it may install, in seconds since the Unix epoch.
+        qualifies: i64,
+    },
+    /// It starts the machine, and CachyOS's kernel tracker has open reports
+    /// that this build does not boot.
+    ReportedBootBuild {
+        /// The tracker's numbers for those reports.
+        reports: Vec<u64>,
+    },
+    /// It starts the machine, and CachyOS's kernel tracker could not be read
+    /// to check this build for reports of failing to boot.
+    UncheckedBootBuild,
+    /// It begins a new series of a release, which has not been out long
+    /// enough.
+    NewSeries {
+        /// The series, such as `6.33`.
+        series: String,
+        /// When it may install, in seconds since the Unix epoch.
+        qualifies: i64,
+    },
+    /// This build of a release has not been out long enough.
+    NewBuild {
+        /// When it may install, in seconds since the Unix epoch.
+        qualifies: i64,
+    },
+    /// It is built from the same source as a package that waits.
+    SameSource {
+        /// The package it waits for.
+        waits_for: String,
+    },
+    /// It is released together with a package that waits.
+    SameGroup {
+        /// The package it waits for.
+        waits_for: String,
+        /// The group they are released in.
+        group: String,
+    },
+    /// Its new build depends on a package that waits, and was built against
+    /// that package's new build.
+    DependsOnHeld {
+        /// The package it waits for.
+        waits_for: String,
+        /// The dependency, as its new build states it.
+        dependency: String,
+    },
+    /// A package that waits keeps its installed build, which needs a version
+    /// of this one that the upgrade would replace.
+    NeededByHeld {
+        /// The package it waits for.
+        waits_for: String,
+        /// The dependency, as that installed build states it.
+        dependency: String,
+    },
+    /// Every other package is built on one that waits.
+    EverythingWaits {
+        /// The package it waits for.
+        waits_for: String,
+    },
+    /// Building it here needs the new version of a package that waits.
+    BuildNeedsHeld {
+        /// The package it waits for.
+        waits_for: String,
+        /// The build dependency.
+        dependency: String,
+    },
 }
 
 impl fmt::Display for HoldReason {
@@ -204,6 +303,136 @@ impl fmt::Display for HoldReason {
                 write!(f, "{need}, which waits too ({})", held.join(", "))
             }
             Self::Conflict { package, with } => write!(f, "{package} conflicts with {with}"),
+            Self::NewBootBuild { qualifies } => write!(
+                f,
+                "it starts the machine, and this build is new; it may install from {}",
+                Moment(*qualifies)
+            ),
+            Self::ReportedBootBuild { reports } => {
+                let reports: Vec<String> =
+                    reports.iter().map(|number| format!("#{number}")).collect();
+                write!(
+                    f,
+                    "CachyOS's kernel tracker has open reports that this build does not boot ({})",
+                    reports.join(", ")
+                )
+            }
+            Self::UncheckedBootBuild => write!(
+                f,
+                "it starts the machine, and CachyOS's kernel tracker could not be checked for reports that it does not boot"
+            ),
+            Self::NewSeries { series, qualifies } => write!(
+                f,
+                "{series} is a new series; it may install from {}",
+                Moment(*qualifies)
+            ),
+            Self::NewBuild { qualifies } => {
+                write!(
+                    f,
+                    "this build is new; it may install from {}",
+                    Moment(*qualifies)
+                )
+            }
+            Self::SameSource { waits_for } => {
+                write!(
+                    f,
+                    "it is built from the same source as {waits_for}, which waits"
+                )
+            }
+            Self::SameGroup { waits_for, group } => {
+                write!(f, "it is released in {group} with {waits_for}, which waits")
+            }
+            Self::DependsOnHeld {
+                waits_for,
+                dependency,
+            } => write!(f, "it needs {dependency}, and {waits_for} waits"),
+            Self::NeededByHeld {
+                waits_for,
+                dependency,
+            } => write!(
+                f,
+                "{waits_for} waits, and its installed build needs {dependency}"
+            ),
+            Self::EverythingWaits { waits_for } => {
+                write!(f, "everything is built on {waits_for}, which waits")
+            }
+            Self::BuildNeedsHeld {
+                waits_for,
+                dependency,
+            } => write!(f, "building it needs {dependency}, and {waits_for} waits"),
         }
     }
+}
+
+/// A moment in seconds since the Unix epoch, shown in UTC to the minute.
+struct Moment(i64);
+
+impl fmt::Display for Moment {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match Timestamp::from_second(self.0) {
+            Ok(moment) => write!(f, "{}", moment.strftime("%Y-%m-%d %H:%M UTC")),
+            Err(_) => write!(f, "{} seconds since the Unix epoch", self.0),
+        }
+    }
+}
+
+/// An older build of a package, kept in CachyOS's archive.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct ArchivedBuild {
+    /// The package's name.
+    pub name: String,
+    /// The build's version.
+    pub version: String,
+    /// The repository it was built for.
+    pub repository: String,
+    /// Where the archive keeps it.
+    pub url: String,
+    /// When the archive received it, in seconds since the Unix epoch.
+    pub published: i64,
+}
+
+/// An update to a package that no repository in pacman's configuration
+/// offers.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct ForeignUpdate {
+    /// The package's name.
+    pub name: String,
+    /// The version that would be installed.
+    pub version: String,
+    /// The version installed now.
+    pub from: String,
+    /// Where the update comes from, such as `aur`.
+    pub origin: String,
+    /// How it is built.
+    #[serde(flatten)]
+    pub build: ForeignBuild,
+}
+
+/// How a foreign package is built.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(tag = "built", rename_all = "snake_case")]
+pub enum ForeignBuild {
+    /// Built here from source.
+    Here {
+        /// What building it needs: its dependencies and build dependencies.
+        #[serde(skip)]
+        needs: Vec<String>,
+    },
+    /// Built elsewhere, such as a `-bin` package or a release download.
+    Prebuilt {
+        /// What it depends on.
+        #[serde(skip)]
+        depends: Vec<String>,
+    },
+}
+
+/// An update to a foreign package, and what is decided for it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct ForeignEntry {
+    /// The update.
+    #[serde(flatten)]
+    pub update: ForeignUpdate,
+    /// Whether it installs.
+    #[serde(flatten)]
+    pub status: Status,
 }

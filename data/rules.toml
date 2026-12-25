@@ -1,0 +1,90 @@
+# SPDX-FileCopyrightText: 2026 GateIron, LLC
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# The rules SaferUpdate holds updates back by. This file is replaced on every
+# upgrade of the package: change a rule in /etc/saferupdate.conf instead,
+# which needs only the keys it changes, under the same headings. A key set
+# there replaces the one here, and a list replaces the whole list.
+#
+# A package that waits holds back with it the rest of its release (the
+# packages built from the same source, and the members of a release group
+# below), every package being upgraded whose new build is built on it, and
+# every upgrade that the build it keeps would no longer fit. Something that
+# depends on it only through a package that is not being upgraded goes ahead.
+#
+# A package is built on another that it depends on by name, or through a
+# soname or anything else provided at a version. A virtual package, provided
+# with no version (opengl-driver, which every graphics driver provides), ties
+# nothing, and nor does a dependency that what stays on the machine satisfies
+# anyway. A pin to an exact version by name that the installed build also
+# satisfies ties nothing either: it names no release, so the dependent fits
+# both builds, as every NVIDIA module requires its driver's version.
+
+# Kernels and the packages named here are what start the machine, and one
+# update can replace all of them. Each kernel installed is found from its
+# files; each waits on its own, with its headers and modules.
+[boot]
+# Days from a build's date before it may install. Of the reports that a
+# build did not boot from Dec 2025 to Dec 2026, about 80% came within 14 days.
+wait_days = 14
+# Besides the kernels. Every NVIDIA module requires its exact driver version,
+# so a new driver version waits with the kernels, and they with it; a
+# rebuild of the same version does not.
+packages = ["nvidia-utils"]
+
+# A build waits while an open issue here says it does not boot: its title
+# names the build and one of the phrases. Titles only, since every build is
+# named in many bodies.
+[boot.tracker]
+repository = "CachyOS/linux-cachyos"
+phrases = [
+    "boot",
+    "boots",
+    "booting",
+    "unbootable",
+    "black screen",
+    "kernel panic",
+    "won't start",
+    "won’t start",
+    "wont start",
+]
+excluded_phrases = ["secure boot", "boot-time"]
+
+# A boot build that is too new or reported gives way to the newest build here
+# that has been out wait_days, with no report, newer than the one installed,
+# and that fits what will be installed with it. The archive keeps the last
+# three builds of each package, so often none qualifies, and the installed
+# one stays. Every address the rules give must be HTTPS.
+[boot.archive]
+url = "https://archive.cachyos.org/archive/"
+repositories = ["cachyos", "cachyos-v3", "cachyos-v4"]
+
+# Releases that are tested only as a whole, and the foundation everything is
+# built on. A new series of one of these packages waits series_wait_days from
+# when the series first came out, as Arch's archive dates it (CachyOS rebuilds
+# Arch's packages); for a package Arch does not carry, from the build's date.
+# Any new build waits build_wait_days from its build date.
+[releases]
+series_wait_days = 7
+build_wait_days = 1
+history = "https://archive.archlinux.org/packages/"
+# Packages in one of these groups are released together. A trailing * matches
+# any ending of the name before it.
+groups = ["qt6", "kf6", "plasma", "kde-*"]
+
+# The packages watched, each with how many leading parts of its version make
+# a series (6.33 of 6.33.0). One whose holds is "everything" holds back the
+# whole update: a build made against a newer glibc can need symbols the old
+# one lacks, and no package says so.
+[releases.packages]
+qt6-base = { series = 2 }
+qt6-declarative = { series = 2 }
+kcoreaddons = { series = 2 }
+plasma-workspace = { series = 2 }
+kwin = { series = 2 }
+plasma-login-manager = { series = 2 }
+sddm = { series = 2 }
+mesa = { series = 2 }
+glibc = { series = 2, holds = "everything" }
+systemd = { series = 1, holds = "everything" }
+mkinitcpio = { series = 1, holds = "everything" }

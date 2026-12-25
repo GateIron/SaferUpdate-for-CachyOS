@@ -1,29 +1,32 @@
 // SPDX-FileCopyrightText: 2026 GateIron, LLC
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Working out the plan. The package manager tries the full upgrade; when it
-//! refuses, its reasons come back as data. A dependency left unmet is added
-//! when exactly one package satisfies it, and otherwise the upgrade that
-//! brought the problem in waits, with the reason. That repeats until the
-//! package manager accepts what is left.
+//! Working out the plan. The rules decide first what waits. The package
+//! manager then tries the full upgrade without it; when it refuses, its
+//! reasons come back as data. A dependency left unmet is added when exactly
+//! one package satisfies it, and otherwise the upgrade that brought the
+//! problem in waits, with the reason. That repeats until the package manager
+//! accepts what is left.
 
 use crate::Error;
-use crate::plan::{HoldReason, Need, PendingUpgrade, Plan, PlanEntry, Status};
+use crate::plan::{ForeignUpdate, HoldReason, Need, PendingUpgrade, Plan, PlanEntry, Status};
+use crate::rules::{self, Graph, Rules};
+use crate::sources::Sources;
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::time::SystemTime;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// What the planner asks of the package manager, so that planning can run on
 /// the machine's databases or on recorded ones.
 pub trait PackageManager {
     /// Every package a full upgrade would install as its own target, with
-    /// nothing held back.
+    /// nothing held back, and every installed package it leaves as it is.
     ///
     /// # Errors
     ///
     /// When the package manager cannot start a transaction.
-    fn pending(&mut self) -> Result<Vec<PendingUpgrade>, Error>;
+    fn pending(&mut self) -> Result<Pending, Error>;
 
     /// Whether the package manager's own configuration holds this package
     /// back.
@@ -44,6 +47,64 @@ pub trait PackageManager {
 
     /// The repository packages that satisfy a dependency.
     fn satisfiers(&self, dependency: &str) -> Satisfiers;
+}
+
+/// What a full upgrade would change, and what it would leave as it is.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Pending {
+    /// The packages it would install as its own targets.
+    pub offers: Vec<Offer>,
+    /// The installed packages the upgrade does not offer.
+    pub kept: Vec<Kept>,
+}
+
+/// A package a full upgrade would install as its own target, with what the
+/// rules need to know of it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Offer {
+    /// What the plan shows of it.
+    pub package: PendingUpgrade,
+    /// How its new build relates to other packages.
+    pub relations: Relations,
+    /// The build installed now, unless it is new to the machine.
+    pub installed: Option<InstalledBuild>,
+    /// Whether the build installed now installs a kernel.
+    pub kernel: bool,
+}
+
+/// An installed package that an upgrade leaves as it is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Kept {
+    /// Its name.
+    pub name: String,
+    /// Its build installed now.
+    pub build: InstalledBuild,
+}
+
+/// How a package's new build relates to other packages, as its database
+/// entry states it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Relations {
+    /// The source package it is built from, which is its own name when it
+    /// is the only one.
+    pub base: String,
+    /// The groups it is in.
+    pub groups: Vec<String>,
+    /// What it depends on.
+    pub depends: Vec<String>,
+    /// What it provides.
+    pub provides: Vec<String>,
+}
+
+/// The build of a package installed now.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct InstalledBuild {
+    /// Its version.
+    pub version: String,
+    /// What it depends on.
+    pub depends: Vec<String>,
+    /// What it provides.
+    pub provides: Vec<String>,
 }
 
 /// What came of trying an upgrade.
@@ -113,20 +174,36 @@ pub struct Satisfiers {
 const MAX_ATTEMPTS: usize = 100;
 
 /// Works out what a full upgrade would install, and what waits, as of
-/// `created`.
+/// `created`: by `rules`, which read `sources`, and by what the package
+/// manager accepts. `foreign` are the updates to packages no repository
+/// offers, which the rules judge with the rest.
 ///
 /// # Errors
 ///
 /// When the package manager fails, or keeps refusing the upgrade for a
 /// reason that nothing here can resolve.
-pub fn plan(manager: &mut impl PackageManager, created: SystemTime) -> Result<Plan, Error> {
-    let pending = manager.pending()?;
-    let mut resolution = Resolution::new(&pending, manager);
+pub fn plan(
+    manager: &mut impl PackageManager,
+    rules: &Rules,
+    mut sources: Sources<'_>,
+    foreign: Vec<ForeignUpdate>,
+    created: SystemTime,
+) -> Result<Plan, Error> {
+    let Pending { offers, kept } = manager.pending()?;
+    let now = created
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs().try_into().unwrap_or(i64::MAX));
+    let graph = Graph::new(&offers, &kept);
+    let decisions = rules.decide(&graph, &mut sources, now);
+    let mut resolution = Resolution::new(&offers, manager, decisions.holds);
     let mut problems = Vec::new();
     for _ in 0..MAX_ATTEMPTS {
         match manager.attempt(&resolution.held(), &resolution.added())? {
             Attempt::Accepted(installs) => {
-                return resolution.into_plan(pending, installs, created);
+                let foreign = rules::foreign(&graph, &resolution.holds, foreign);
+                let pending = offers.iter().map(|offer| offer.package.clone()).collect();
+                let packages = resolution.into_entries(pending, installs)?;
+                return Ok(Plan::new(packages, decisions.archived, foreign, created));
             }
             Attempt::Refused(refusal) => {
                 problems = refusal;
@@ -156,18 +233,32 @@ enum Remedy {
 
 /// What has been decided so far: what waits, and what is added.
 struct Resolution {
+    /// Every package the upgrade offers.
+    pending: BTreeSet<String>,
     holds: BTreeMap<String, HoldReason>,
     additions: BTreeMap<String, Addition>,
 }
 
 impl Resolution {
-    fn new(pending: &[PendingUpgrade], manager: &impl PackageManager) -> Self {
-        let holds = pending
+    /// Starts from what the rules hold, and what pacman's configuration
+    /// ignores, which stands over any rule.
+    fn new(
+        offers: &[Offer],
+        manager: &impl PackageManager,
+        mut holds: BTreeMap<String, HoldReason>,
+    ) -> Self {
+        let pending = offers
             .iter()
-            .filter(|upgrade| manager.ignores(&upgrade.name))
-            .map(|upgrade| (upgrade.name.clone(), HoldReason::Ignored))
+            .map(|offer| offer.package.name.clone())
             .collect();
+        for offer in offers
+            .iter()
+            .filter(|offer| manager.ignores(&offer.package.name))
+        {
+            holds.insert(offer.package.name.clone(), HoldReason::Ignored);
+        }
         Self {
+            pending,
             holds,
             additions: BTreeMap::new(),
         }
@@ -245,6 +336,17 @@ impl Resolution {
     /// has to wait.
     fn satisfy(&self, need: &Need, manager: &impl PackageManager) -> Remedy {
         let Satisfiers { exact, providers } = manager.satisfiers(&need.dependency);
+        // An upgrade already in the attempt cannot be added. That one of its
+        // copies satisfies the dependency means a repository later in
+        // pacman's order lags with an older build, which is not installed.
+        let (exact, providers): (Option<String>, Vec<String>) = {
+            let addable =
+                |name: &String| !self.pending.contains(name) || self.holds.contains_key(name);
+            (
+                exact.filter(addable),
+                providers.into_iter().filter(addable).collect(),
+            )
+        };
         let waits = |name: &String| self.holds.contains_key(name) || manager.ignores(name);
         let add = |package: String| Remedy::Add {
             package,
@@ -272,14 +374,13 @@ impl Resolution {
         Remedy::Hold(reason)
     }
 
-    /// The plan: each pending upgrade with what was decided for it, and the
-    /// packages that come in with them.
-    fn into_plan(
+    /// Each pending upgrade with what was decided for it, and the packages
+    /// that come in with them.
+    fn into_entries(
         mut self,
         pending: Vec<PendingUpgrade>,
         installs: Vec<PendingUpgrade>,
-        created: SystemTime,
-    ) -> Result<Plan, Error> {
+    ) -> Result<Vec<PlanEntry>, Error> {
         let mut installs: BTreeMap<String, PendingUpgrade> = installs
             .into_iter()
             .map(|install| (install.name.clone(), install))
@@ -306,20 +407,62 @@ impl Resolution {
             package,
             status: Status::Install,
         }));
-        Ok(Plan::new(entries, created))
+        Ok(entries)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Attempt, MAX_ATTEMPTS, PackageManager, Problem, Satisfiers, plan};
+    use super::{Attempt, MAX_ATTEMPTS, Offer, PackageManager, Pending, Problem, Satisfiers};
     use crate::Error;
-    use crate::plan::{Change, Need, PendingUpgrade};
+    use crate::plan::{ArchivedBuild, Change, Need, PendingUpgrade, Plan};
+    use crate::rules::Rules;
+    use crate::sources::{Archive, History, Issue, Published, Sources, Tracker, Unavailable};
     use std::collections::{BTreeMap, BTreeSet};
     use std::time::SystemTime;
 
-    fn upgrade(name: &str) -> PendingUpgrade {
-        PendingUpgrade {
+    /// Sources with nothing to say.
+    struct Silent;
+
+    impl Tracker for Silent {
+        fn open_issues(&mut self) -> Result<Vec<Issue>, Unavailable> {
+            Ok(Vec::new())
+        }
+    }
+
+    impl Archive for Silent {
+        fn builds(&mut self, _: &str, _: &str) -> Result<Vec<ArchivedBuild>, Unavailable> {
+            Ok(Vec::new())
+        }
+
+        fn relations(&mut self, _: &ArchivedBuild) -> Result<super::Relations, Unavailable> {
+            Ok(super::Relations::default())
+        }
+    }
+
+    impl History for Silent {
+        fn published(&mut self, _: &str) -> Result<Vec<Published>, Unavailable> {
+            Ok(Vec::new())
+        }
+    }
+
+    fn plan(manager: &mut impl PackageManager) -> Result<Plan, Error> {
+        let sources = Sources {
+            tracker: &mut Silent,
+            archive: &mut Silent,
+            history: &mut Silent,
+        };
+        super::plan(
+            manager,
+            &Rules::default(),
+            sources,
+            Vec::new(),
+            SystemTime::UNIX_EPOCH,
+        )
+    }
+
+    fn upgrade(name: &str) -> Offer {
+        let package = PendingUpgrade {
             name: name.to_owned(),
             version: "2-1".to_owned(),
             repository: "extra".to_owned(),
@@ -329,6 +472,12 @@ mod tests {
                 from: "1-1".to_owned(),
             },
             replaces: Vec::new(),
+        };
+        Offer {
+            package,
+            relations: super::Relations::default(),
+            installed: None,
+            kernel: false,
         }
     }
 
@@ -342,8 +491,11 @@ mod tests {
     }
 
     impl PackageManager for Contrary {
-        fn pending(&mut self) -> Result<Vec<PendingUpgrade>, Error> {
-            Ok(vec![upgrade("app")])
+        fn pending(&mut self) -> Result<Pending, Error> {
+            Ok(Pending {
+                offers: vec![upgrade("app")],
+                kept: Vec::new(),
+            })
         }
 
         fn ignores(&self, _: &str) -> bool {
@@ -386,7 +538,7 @@ mod tests {
         };
 
         assert!(
-            matches!(plan(&mut manager, SystemTime::UNIX_EPOCH), Err(Error::Unresolved(problems)) if problems.len() == 1)
+            matches!(plan(&mut manager), Err(Error::Unresolved(problems)) if problems.len() == 1)
         );
         assert_eq!(manager.attempts, 2);
     }
@@ -398,10 +550,7 @@ mod tests {
             attempts: 0,
         };
 
-        assert!(matches!(
-            plan(&mut manager, SystemTime::UNIX_EPOCH),
-            Err(Error::Unresolved(_))
-        ));
+        assert!(matches!(plan(&mut manager), Err(Error::Unresolved(_))));
         assert_eq!(manager.attempts, MAX_ATTEMPTS);
     }
 }

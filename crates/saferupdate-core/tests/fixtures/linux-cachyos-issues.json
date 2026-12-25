@@ -1,0 +1,20 @@
+[
+  {
+    "number": 1271,
+    "title": "[BUG] Black screen / hang after login on 7.4.0-3-cachyos",
+    "body": "Booting 7.3.9-1 works."
+  },
+  {
+    "number": 1261,
+    "title": "Update the 7.4.0-3 config to stop it failing to boot",
+    "body": "",
+    "pull_request": {
+      "url": "https://api.github.com/repos/CachyOS/linux-cachyos/pulls/1261"
+    }
+  },
+  {
+    "number": 1266,
+    "title": "[BUG] [Regression] Linux 7.4.0-2: 10GbE fails to establish link",
+    "body": "With 7.4.0-2 the machine does not boot past the network wait."
+  }
+]

@@ -1,0 +1,1105 @@
+// SPDX-FileCopyrightText: 2026 GateIron, LLC
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The hold rules on small made-up machines, through the real libalpm, with
+//! recorded answers from the tracker and the archives: each test is one way
+//! an update has broken machines, or one way the rules must not overreach.
+
+mod support;
+
+use saferupdate_core::plan::{
+    ArchivedBuild, ForeignBuild, ForeignUpdate, HoldReason, Plan, Status,
+};
+use saferupdate_core::rules::Rules;
+use support::{Machine, Pkg, Recorded, days_ago, holds, installs, pkg};
+
+const DAY: i64 = 86_400;
+
+/// The rules as shipped, with `overrides` as /etc/saferupdate.conf.
+fn rules_with(overrides: &str) -> Rules {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("saferupdate.conf");
+    std::fs::write(&path, overrides).unwrap();
+    Rules::from_files(&dir.path().join("absent.toml"), &path).unwrap()
+}
+
+fn waits_for(plan: &Plan, name: &str) -> String {
+    match holds(plan, name) {
+        HoldReason::SameSource { waits_for }
+        | HoldReason::SameGroup { waits_for, .. }
+        | HoldReason::DependsOnHeld { waits_for, .. }
+        | HoldReason::NeededByHeld { waits_for, .. }
+        | HoldReason::EverythingWaits { waits_for } => waits_for.clone(),
+        other => panic!("{name} should wait for another package, but waits because {other}"),
+    }
+}
+
+fn held_names(plan: &Plan) -> Vec<&str> {
+    plan.packages()
+        .iter()
+        .filter(|entry| matches!(entry.status, Status::Hold { .. }))
+        .map(|entry| entry.package.name.as_str())
+        .collect()
+}
+
+// --- Releases: what waits with a release that waits (update-hold-set.py).
+
+/// The repository of the old hold-set tests: KDE Frameworks and apps, a
+/// browser and its libraries, gcc's and systemd's split packages, each at
+/// version 2, over an installed version 1.
+fn desktop(upgraded: &[&str]) -> Machine {
+    let packages = [
+        pkg("kcoreaddons", "6.33.0-1")
+            .group("kf6")
+            .depends("glibc")
+            .depends("qt6-base")
+            .provides("libKF6CoreAddons.so=6-64"),
+        pkg("ki18n", "6.33.0-1").group("kf6").depends("qt6-base"),
+        pkg("kio", "6.33.0-1").group("kf6").depends("kcoreaddons"),
+        pkg("dolphin", "26.12.0-1")
+            .group("kde-applications")
+            .group("kde-system")
+            .depends("kio"),
+        pkg("okular", "26.12.0-1")
+            .group("kde-applications")
+            .depends("libKF6CoreAddons.so=6-64"),
+        pkg("kate", "26.12.0-1")
+            .group("kde-applications")
+            .depends("kxmlgui"),
+        pkg("krita", "6.0-1").depends("kcoreaddons>=6.33"),
+        pkg("firefox", "148-1").depends("gtk3").depends("ffmpeg"),
+        pkg("gtk3", "1-2").depends("glibc"),
+        pkg("ffmpeg", "8-2").depends("glibc"),
+        pkg("libgcc", "16.1-1").base("gcc").depends("glibc"),
+        pkg("libstdc++", "16.1-1").base("gcc").depends("libgcc"),
+        pkg("systemd", "263-1")
+            .base("systemd")
+            .depends("systemd-libs"),
+        pkg("systemd-libs", "263-1")
+            .base("systemd")
+            .depends("glibc"),
+    ];
+    let mut installed: Vec<Pkg> = [
+        pkg("kcoreaddons", "6.32.0-1").provides("libKF6CoreAddons.so=6-64"),
+        pkg("ki18n", "6.32.0-1"),
+        pkg("kio", "6.32.0-1"),
+        pkg("dolphin", "26.08.3-1"),
+        pkg("okular", "26.08.3-1"),
+        pkg("kate", "26.08.3-1"),
+        pkg("krita", "5.9-1"),
+        pkg("firefox", "147-1"),
+        pkg("gtk3", "1-1"),
+        pkg("ffmpeg", "8-1"),
+        pkg("libgcc", "16.0-1").base("gcc"),
+        pkg("libstdc++", "16.0-1").base("gcc"),
+        pkg("systemd", "262.3-1").base("systemd"),
+        pkg("systemd-libs", "262.3-1").base("systemd"),
+    ]
+    .into_iter()
+    .collect();
+    let foundations = [
+        pkg("glibc", "2.44-1"),
+        pkg("qt6-base", "6.12.1-1"),
+        pkg("kxmlgui", "6.32.0-1"),
+    ];
+    installed.extend(foundations.clone());
+    let offered = packages
+        .into_iter()
+        .map(|package| {
+            if upgraded.contains(&package.name()) {
+                package
+            } else {
+                installed
+                    .iter()
+                    .find(|old| old.name() == package.name())
+                    .unwrap()
+                    .clone()
+            }
+        })
+        .chain(foundations)
+        .collect::<Vec<_>>();
+    Machine::new().installed(installed).repo("extra", offered)
+}
+
+/// Every package of the desktop upgraded.
+const EVERYTHING: [&str; 14] = [
+    "kcoreaddons",
+    "ki18n",
+    "kio",
+    "dolphin",
+    "okular",
+    "kate",
+    "krita",
+    "firefox",
+    "gtk3",
+    "ffmpeg",
+    "libgcc",
+    "libstdc++",
+    "systemd",
+    "systemd-libs",
+];
+
+/// kcoreaddons 6.33 came out three days ago.
+fn frameworks_three_days_old() -> Recorded {
+    Recorded::new().published("kcoreaddons", "6.33.0-1", days_ago(3))
+}
+
+/// The rules as shipped, with systemd holding only its own release, so that
+/// the desktop's other releases can be told apart.
+fn release_rules() -> Rules {
+    rules_with("[releases.packages]\nsystemd = { series = 1, holds = \"release\" }\n")
+}
+
+#[test]
+fn a_frameworks_release_holds_its_release_and_what_is_built_on_it() {
+    let plan = desktop(&EVERYTHING).plan_with(
+        &release_rules(),
+        &mut frameworks_three_days_old(),
+        Vec::new(),
+    );
+
+    assert_eq!(
+        held_names(&plan),
+        [
+            "dolphin",
+            "kate",
+            "kcoreaddons",
+            "ki18n",
+            "kio",
+            "krita",
+            "okular",
+            "systemd",
+            "systemd-libs"
+        ]
+    );
+    assert_eq!(
+        holds(&plan, "kcoreaddons"),
+        &HoldReason::NewSeries {
+            series: "6.33".to_owned(),
+            qualifies: days_ago(3) + 7 * DAY,
+        }
+    );
+    // Its release, by group.
+    assert_eq!(
+        holds(&plan, "ki18n"),
+        &HoldReason::SameGroup {
+            waits_for: "kcoreaddons".to_owned(),
+            group: "kf6".to_owned(),
+        }
+    );
+    // Built on it, by soname and by version.
+    assert_eq!(
+        holds(&plan, "okular"),
+        &HoldReason::DependsOnHeld {
+            waits_for: "kcoreaddons".to_owned(),
+            dependency: "libKF6CoreAddons.so=6-64".to_owned(),
+        }
+    );
+    assert_eq!(
+        holds(&plan, "krita"),
+        &HoldReason::DependsOnHeld {
+            waits_for: "kcoreaddons".to_owned(),
+            dependency: "kcoreaddons>=6.33".to_owned(),
+        }
+    );
+    // Built on what waits with it, by name, and that one's release.
+    assert_eq!(
+        holds(&plan, "dolphin"),
+        &HoldReason::DependsOnHeld {
+            waits_for: "kio".to_owned(),
+            dependency: "kio".to_owned(),
+        }
+    );
+    assert_eq!(waits_for(&plan, "kate"), "okular");
+    for name in ["firefox", "gtk3", "ffmpeg", "libgcc", "libstdc++"] {
+        installs(&plan, name);
+    }
+}
+
+#[test]
+fn an_app_that_reaches_it_only_through_a_package_not_upgraded_goes_ahead() {
+    let plan = desktop(&["kcoreaddons", "kate", "firefox"]).plan_with(
+        &release_rules(),
+        &mut frameworks_three_days_old(),
+        Vec::new(),
+    );
+
+    assert_eq!(held_names(&plan), ["kcoreaddons"]);
+    installs(&plan, "kate");
+    installs(&plan, "firefox");
+}
+
+#[test]
+fn what_is_built_from_the_same_source_waits_with_it() {
+    let plan = desktop(&["systemd", "systemd-libs", "firefox"]).plan_with(
+        &release_rules(),
+        &mut Recorded::new().published("systemd", "263-1", days_ago(2)),
+        Vec::new(),
+    );
+
+    assert!(matches!(
+        holds(&plan, "systemd"),
+        HoldReason::NewSeries { .. }
+    ));
+    assert_eq!(
+        holds(&plan, "systemd-libs"),
+        &HoldReason::SameSource {
+            waits_for: "systemd".to_owned(),
+        }
+    );
+    installs(&plan, "firefox");
+}
+
+#[test]
+fn a_library_that_waits_holds_what_depends_on_it_not_what_it_depends_on() {
+    let rules = rules_with("[releases.packages]\nlibgcc = { series = 2 }\n");
+
+    let plan = desktop(&["libgcc", "libstdc++", "gtk3"]).plan_with(
+        &rules,
+        &mut Recorded::new().published("libgcc", "16.1-1", days_ago(1)),
+        Vec::new(),
+    );
+
+    assert_eq!(held_names(&plan), ["libgcc", "libstdc++"]);
+    installs(&plan, "gtk3");
+}
+
+// --- Releases: how long they wait (guard_settled).
+
+/// A framework, something built on it, and a browser with its library.
+fn frameworks_and_browser(kcoreaddons: Pkg) -> Machine {
+    Machine::new()
+        .installed([
+            pkg("kcoreaddons", "6.32.0-1"),
+            pkg("kio", "6.32.0-1").depends("kcoreaddons"),
+            pkg("firefox", "147-1").depends("gtk3"),
+            pkg("gtk3", "1-1"),
+        ])
+        .repo(
+            "extra",
+            [
+                kcoreaddons,
+                pkg("kio", "6.33.0-1").depends("kcoreaddons"),
+                pkg("firefox", "148-1").depends("gtk3"),
+                pkg("gtk3", "1-2"),
+            ],
+        )
+}
+
+#[test]
+fn a_new_series_three_days_old_holds_its_set_and_the_rest_goes_ahead() {
+    let plan = frameworks_and_browser(pkg("kcoreaddons", "6.33.0-1")).plan_with(
+        &Rules::default(),
+        &mut frameworks_three_days_old(),
+        Vec::new(),
+    );
+
+    assert_eq!(held_names(&plan), ["kcoreaddons", "kio"]);
+    installs(&plan, "firefox");
+    installs(&plan, "gtk3");
+}
+
+#[test]
+fn a_series_nine_days_old_waits_no_more() {
+    let plan = frameworks_and_browser(pkg("kcoreaddons", "6.33.0-1")).plan_with(
+        &Rules::default(),
+        &mut Recorded::new().published("kcoreaddons", "6.33.0-1", days_ago(9)),
+        Vec::new(),
+    );
+
+    assert_eq!(held_names(&plan), Vec::<&str>::new());
+}
+
+/// The series is dated from its first build in Arch's archive, not from the
+/// build offered, and not from a release candidate.
+#[test]
+fn a_series_is_dated_from_its_first_release() {
+    let recorded = Recorded::new()
+        .published("kcoreaddons", "6.33.0rc1-1", days_ago(30))
+        .published("kcoreaddons", "6.33.0-2", days_ago(2))
+        .published("kcoreaddons", "6.33.0-1", days_ago(5));
+
+    let plan = frameworks_and_browser(pkg("kcoreaddons", "6.33.0-2.1")).plan_with(
+        &Rules::default(),
+        &mut { recorded },
+        Vec::new(),
+    );
+
+    assert_eq!(
+        holds(&plan, "kcoreaddons"),
+        &HoldReason::NewSeries {
+            series: "6.33".to_owned(),
+            qualifies: days_ago(5) + 7 * DAY,
+        }
+    );
+}
+
+#[test]
+fn a_series_arch_never_carried_is_dated_from_its_build() {
+    let plan = frameworks_and_browser(pkg("kcoreaddons", "6.33.0-1").built(days_ago(3))).plan();
+
+    assert_eq!(
+        holds(&plan, "kcoreaddons"),
+        &HoldReason::NewSeries {
+            series: "6.33".to_owned(),
+            qualifies: days_ago(3) + 7 * DAY,
+        }
+    );
+}
+
+#[test]
+fn a_new_build_waits_a_day() {
+    let machine = |built| {
+        Machine::new()
+            .installed([pkg("kcoreaddons", "6.33.0-1")])
+            .repo("extra", [pkg("kcoreaddons", "6.33.0-2").built(built)])
+    };
+    let built = days_ago(0) - 3600;
+
+    assert_eq!(
+        holds(&machine(built).plan(), "kcoreaddons"),
+        &HoldReason::NewBuild {
+            qualifies: built + DAY,
+        }
+    );
+    installs(&machine(days_ago(2)).plan(), "kcoreaddons");
+}
+
+/// CachyOS's build of mesa carries another epoch than Arch's, which is no
+/// new series.
+#[test]
+fn an_epoch_is_not_part_of_a_series() {
+    let plan = Machine::new()
+        .installed([pkg("mesa", "1:26.3.2-1")])
+        .repo("extra", [pkg("mesa", "3:26.3.3-1").built(days_ago(2))])
+        .plan();
+
+    installs(&plan, "mesa");
+}
+
+#[test]
+fn glibc_waiting_holds_the_whole_update() {
+    let plan = Machine::new()
+        .installed([
+            pkg("glibc", "2.44-1"),
+            pkg("firefox", "147-1"),
+            pkg("gtk3", "1-1"),
+        ])
+        .repo(
+            "core",
+            [
+                pkg("glibc", "2.45-1"),
+                pkg("firefox", "148-1"),
+                pkg("gtk3", "1-2"),
+            ],
+        )
+        .plan_with(
+            &Rules::default(),
+            &mut Recorded::new().published("glibc", "2.45-1", days_ago(2)),
+            Vec::new(),
+        );
+
+    assert!(matches!(
+        holds(&plan, "glibc"),
+        HoldReason::NewSeries { .. }
+    ));
+    for name in ["firefox", "gtk3"] {
+        assert_eq!(
+            holds(&plan, name),
+            &HoldReason::EverythingWaits {
+                waits_for: "glibc".to_owned(),
+            }
+        );
+    }
+}
+
+// --- Boot: kernels and the NVIDIA driver (guard_boot_fresh).
+
+const KERNEL_REPO: &str = "cachyos-v3";
+
+/// A kernel, its headers and, with `driver`, its NVIDIA module requiring
+/// that driver version, all at `version`.
+fn kernel(name: &str, version: &str, driver: Option<&str>) -> Vec<Pkg> {
+    let mut packages = vec![
+        pkg(name, version).kernel(),
+        pkg(&format!("{name}-headers"), version)
+            .base(name)
+            .depends(name),
+    ];
+    if let Some(driver) = driver {
+        packages.push(
+            pkg(&format!("{name}-nvidia"), version)
+                .base(name)
+                .depends(&format!("{name}={version}"))
+                .depends(&format!("nvidia-utils={driver}")),
+        );
+    }
+    packages
+}
+
+/// The same packages as offered by a repository, built at `built`: sync
+/// databases carry no files.
+fn offered(packages: Vec<Pkg>, built: i64) -> Vec<Pkg> {
+    packages
+        .into_iter()
+        .map(|package| package.without_files().built(built))
+        .collect()
+}
+
+/// The NVIDIA driver, with its `OpenCL` part built from the same source.
+fn driver(version: &str) -> Vec<Pkg> {
+    vec![
+        pkg("nvidia-utils", version),
+        pkg("opencl-nvidia", version).base("nvidia-utils"),
+    ]
+}
+
+#[test]
+fn a_new_kernel_waits_its_days_with_its_headers_on_its_own() {
+    let plan = Machine::new()
+        .installed(kernel("linux-a", "7.3.8-1", None))
+        .installed(kernel("linux-b", "6.18.67-1", None))
+        .installed([pkg("editor", "1.0-1")])
+        .repo(
+            KERNEL_REPO,
+            offered(kernel("linux-a", "7.4.0-3", None), days_ago(3))
+                .into_iter()
+                .chain(offered(kernel("linux-b", "6.18.68-1", None), days_ago(20)))
+                .chain([pkg("editor", "1.1-1")]),
+        )
+        .plan();
+
+    assert_eq!(
+        holds(&plan, "linux-a"),
+        &HoldReason::NewBootBuild {
+            qualifies: days_ago(3) + 14 * DAY,
+        }
+    );
+    assert_eq!(waits_for(&plan, "linux-a-headers"), "linux-a");
+    for name in ["linux-b", "linux-b-headers", "editor"] {
+        installs(&plan, name);
+    }
+}
+
+#[test]
+fn a_kernel_is_known_by_its_files_not_its_name() {
+    let plan = Machine::new()
+        .installed([pkg("linux-firmware", "1-1"), pkg("custom", "1-1").kernel()])
+        .repo(
+            KERNEL_REPO,
+            [
+                pkg("linux-firmware", "2-1").built(days_ago(1)),
+                pkg("custom", "2-1").built(days_ago(1)),
+            ],
+        )
+        .plan();
+
+    installs(&plan, "linux-firmware");
+    assert!(matches!(
+        holds(&plan, "custom"),
+        HoldReason::NewBootBuild { .. }
+    ));
+}
+
+#[test]
+fn a_reported_build_waits_however_old() {
+    let machine = Machine::new()
+        .installed(kernel("linux-a", "7.3.7-1", None))
+        .repo(
+            KERNEL_REPO,
+            offered(kernel("linux-a", "7.3.7-2", None), days_ago(20)),
+        );
+
+    let plan = machine.plan_with(
+        &Rules::default(),
+        &mut Recorded::new()
+            .issue(1199, "[BUG] 7.3.7-2 hangs early in boot on a hybrid laptop")
+            .issue(1200, "[BUG] 7.3.7-2: Wi-Fi drops after resume")
+            .issue(1201, "[BUG] 7.3.6-1 does not boot"),
+        Vec::new(),
+    );
+
+    assert_eq!(
+        holds(&plan, "linux-a"),
+        &HoldReason::ReportedBootBuild {
+            reports: vec![1199],
+        }
+    );
+    assert_eq!(waits_for(&plan, "linux-a-headers"), "linux-a");
+}
+
+#[test]
+fn the_tracker_is_read_only_when_a_boot_package_is_offered() {
+    let mut recorded = Recorded::new();
+
+    Machine::new()
+        .installed([pkg("editor", "1.0-1")])
+        .repo("extra", [pkg("editor", "1.1-1")])
+        .plan_with(&Rules::default(), &mut recorded, Vec::new());
+
+    assert_eq!(recorded.tracker.reads, 0);
+}
+
+#[test]
+fn without_the_tracker_a_boot_build_past_its_wait_still_waits() {
+    let machine = |built| {
+        Machine::new()
+            .installed(kernel("linux-a", "7.3.8-1", None))
+            .repo(
+                KERNEL_REPO,
+                offered(kernel("linux-a", "7.3.9-1", None), built),
+            )
+    };
+    let plan = |built| {
+        machine(built).plan_with(
+            &Rules::default(),
+            &mut Recorded::new().tracker_down(),
+            Vec::new(),
+        )
+    };
+
+    assert_eq!(
+        holds(&plan(days_ago(20)), "linux-a"),
+        &HoldReason::UncheckedBootBuild
+    );
+    assert!(matches!(
+        holds(&plan(days_ago(3)), "linux-a"),
+        HoldReason::NewBootBuild { .. }
+    ));
+}
+
+#[test]
+fn a_shorter_wait_set_by_the_administrator_lets_a_kernel_through() {
+    let plan = Machine::new()
+        .installed(kernel("linux-a", "7.3.8-1", None))
+        .repo(
+            KERNEL_REPO,
+            offered(kernel("linux-a", "7.3.9-1", None), days_ago(3)),
+        )
+        .plan_with(
+            &rules_with("[boot]\nwait_days = 2\n"),
+            &mut Recorded::new(),
+            Vec::new(),
+        );
+
+    installs(&plan, "linux-a");
+}
+
+/// Two kernels with NVIDIA modules, both old enough, and a driver offered at
+/// `new_driver`, built three days ago.
+fn nvidia_machine(new_driver: &str, module_driver: &str) -> Machine {
+    Machine::new()
+        .installed(kernel("linux-a", "7.3.8-1", Some("620.85.02")))
+        .installed(kernel("linux-b", "6.18.67-1", Some("620.85.02")))
+        .installed(driver("620.85.02-1"))
+        .repo(
+            KERNEL_REPO,
+            offered(
+                kernel("linux-a", "7.3.9-1", Some(module_driver)),
+                days_ago(20),
+            )
+            .into_iter()
+            .chain(offered(
+                kernel("linux-b", "6.18.68-1", Some(module_driver)),
+                days_ago(20),
+            ))
+            .chain(offered(driver(new_driver), days_ago(3))),
+        )
+}
+
+#[test]
+fn a_new_driver_version_holds_every_kernel_with_a_module() {
+    let plan = nvidia_machine("625.10.01-1", "625.10.01").plan();
+
+    assert!(matches!(
+        holds(&plan, "nvidia-utils"),
+        HoldReason::NewBootBuild { .. }
+    ));
+    assert_eq!(waits_for(&plan, "opencl-nvidia"), "nvidia-utils");
+    for kernel in ["linux-a", "linux-b"] {
+        assert_eq!(
+            holds(&plan, &format!("{kernel}-nvidia")),
+            &HoldReason::DependsOnHeld {
+                waits_for: "nvidia-utils".to_owned(),
+                dependency: "nvidia-utils=625.10.01".to_owned(),
+            }
+        );
+        assert_eq!(waits_for(&plan, kernel), format!("{kernel}-nvidia"));
+        assert_eq!(
+            waits_for(&plan, &format!("{kernel}-headers")),
+            format!("{kernel}-nvidia")
+        );
+    }
+}
+
+/// Every module requires the driver's version, which a rebuild of the
+/// driver keeps.
+#[test]
+fn a_rebuild_of_the_driver_does_not_hold_the_kernels() {
+    let plan = nvidia_machine("620.85.02-2", "620.85.02").plan();
+
+    assert!(matches!(
+        holds(&plan, "nvidia-utils"),
+        HoldReason::NewBootBuild { .. }
+    ));
+    for name in ["linux-a", "linux-a-nvidia", "linux-b", "linux-b-nvidia"] {
+        installs(&plan, name);
+    }
+}
+
+#[test]
+fn a_kernel_that_waits_holds_the_new_driver_version_its_module_needs() {
+    let plan = Machine::new()
+        .installed(kernel("linux-a", "7.3.8-1", Some("620.85.02")))
+        .installed(kernel("linux-b", "6.18.67-1", Some("620.85.02")))
+        .installed(driver("620.85.02-1"))
+        .repo(
+            KERNEL_REPO,
+            offered(kernel("linux-a", "7.4.0-3", Some("625.10.01")), days_ago(1))
+                .into_iter()
+                .chain(offered(
+                    kernel("linux-b", "6.18.68-1", Some("625.10.01")),
+                    days_ago(20),
+                ))
+                .chain(offered(driver("625.10.01-1"), days_ago(20))),
+        )
+        .plan();
+
+    assert!(matches!(
+        holds(&plan, "linux-a"),
+        HoldReason::NewBootBuild { .. }
+    ));
+    assert_eq!(
+        holds(&plan, "nvidia-utils"),
+        &HoldReason::NeededByHeld {
+            waits_for: "linux-a-nvidia".to_owned(),
+            dependency: "nvidia-utils=620.85.02".to_owned(),
+        }
+    );
+    assert_eq!(waits_for(&plan, "linux-b-nvidia"), "nvidia-utils");
+    assert_eq!(waits_for(&plan, "linux-b"), "linux-b-nvidia");
+}
+
+/// A new NVIDIA driver waits. Both drivers answer to the virtual packages
+/// the GL stack and games depend on, by name alone.
+fn drivers_machine(mesa_offered: bool) -> Machine {
+    let mesa = |version| {
+        pkg("mesa", version)
+            .provides("opengl-driver")
+            .provides("vulkan-driver")
+            .provides("libgl.so=1-64")
+    };
+    let nvidia = |version| {
+        pkg("nvidia-utils", version)
+            .provides("opengl-driver")
+            .provides("vulkan-driver")
+            .provides("libgl.so=1-64")
+    };
+    let mut repo = vec![
+        nvidia("625.10.01-1").built(days_ago(3)),
+        pkg("libglvnd", "1.7.1-1").depends("opengl-driver"),
+        pkg("steam", "1.0.0.86-1").depends("vulkan-driver"),
+        pkg("glxinfo", "9.1-1").depends("libgl.so=1-64"),
+    ];
+    if mesa_offered {
+        repo.push(mesa("1:26.3.3-1").built(days_ago(3)));
+    }
+    Machine::new()
+        .installed([
+            nvidia("620.85.02-1"),
+            mesa("1:26.3.2-1"),
+            pkg("libglvnd", "1.7.0-1").depends("opengl-driver"),
+            pkg("steam", "1.0.0.85-1").depends("vulkan-driver"),
+            pkg("glxinfo", "9.0-1").depends("libgl.so=1-64"),
+        ])
+        .repo(KERNEL_REPO, repo)
+}
+
+#[test]
+fn a_driver_that_waits_does_not_hold_what_any_driver_would_serve() {
+    let plan = drivers_machine(false).plan();
+
+    assert_eq!(held_names(&plan), ["nvidia-utils"]);
+    for name in ["libglvnd", "steam", "glxinfo"] {
+        installs(&plan, name);
+    }
+}
+
+/// The other driver is upgraded too, and does not wait: its new build
+/// answers to the same names and the same soname.
+#[test]
+fn a_second_provider_that_goes_ahead_serves_what_depends_on_both() {
+    let plan = drivers_machine(true).plan();
+
+    assert_eq!(held_names(&plan), ["nvidia-utils"]);
+    for name in ["mesa", "libglvnd", "steam", "glxinfo"] {
+        installs(&plan, name);
+    }
+}
+
+/// Only the driver that waits has the soname at a version.
+#[test]
+fn a_soname_only_the_held_package_has_ties_what_depends_on_it() {
+    let plan = Machine::new()
+        .installed([
+            pkg("nvidia-utils", "620.85.02-1").provides("libnvidia-ml.so=1-64"),
+            pkg("nvtop", "3.2-1").depends("libnvidia-ml.so=1-64"),
+        ])
+        .repo(
+            KERNEL_REPO,
+            [
+                pkg("nvidia-utils", "625.10.01-1")
+                    .provides("libnvidia-ml.so=1-64")
+                    .built(days_ago(3)),
+                pkg("nvtop", "3.3-1").depends("libnvidia-ml.so=1-64"),
+            ],
+        )
+        .plan();
+
+    assert_eq!(
+        holds(&plan, "nvtop"),
+        &HoldReason::DependsOnHeld {
+            waits_for: "nvidia-utils".to_owned(),
+            dependency: "libnvidia-ml.so=1-64".to_owned(),
+        }
+    );
+}
+
+// --- Boot: the walkback to an archived build (boot-walkback.py).
+
+/// A kernel and its headers, installed at 7.3.8-1 and offered at 7.4.0-3,
+/// built yesterday.
+fn new_kernel() -> Machine {
+    Machine::new()
+        .installed(kernel("linux-a", "7.3.8-1", None))
+        .repo(
+            KERNEL_REPO,
+            offered(kernel("linux-a", "7.4.0-3", None), days_ago(1)),
+        )
+}
+
+/// The archive's last three builds of the kernel and its headers, as it
+/// keeps them, published 20, 16 and 10 days ago.
+fn three_archived(recorded: Recorded) -> Recorded {
+    [("7.3.9-1", 20), ("7.4.0-1", 16), ("7.4.0-2", 10)]
+        .into_iter()
+        .fold(recorded, |recorded, (version, age)| {
+            recorded
+                .archived(KERNEL_REPO, "linux-a", version, days_ago(age), &[])
+                .archived(
+                    KERNEL_REPO,
+                    "linux-a-headers",
+                    version,
+                    days_ago(age),
+                    &["linux-a"],
+                )
+        })
+}
+
+fn archived_versions(plan: &Plan) -> Vec<(&str, &str)> {
+    plan.archived()
+        .iter()
+        .map(|build| (build.name.as_str(), build.version.as_str()))
+        .collect()
+}
+
+#[test]
+fn a_kernel_that_waits_gives_way_to_the_newest_archived_build_that_qualifies() {
+    let plan = new_kernel().plan_with(
+        &Rules::default(),
+        &mut three_archived(Recorded::new()),
+        Vec::new(),
+    );
+
+    assert!(matches!(
+        holds(&plan, "linux-a"),
+        HoldReason::NewBootBuild { .. }
+    ));
+    assert_eq!(
+        archived_versions(&plan),
+        [("linux-a", "7.4.0-1"), ("linux-a-headers", "7.4.0-1")]
+    );
+    assert_eq!(
+        plan.archived()[0],
+        ArchivedBuild {
+            name: "linux-a".to_owned(),
+            version: "7.4.0-1".to_owned(),
+            repository: KERNEL_REPO.to_owned(),
+            url: "https://archive.example/cachyos-v3/linux-a-7.4.0-1-any.pkg.tar.zst".to_owned(),
+            published: days_ago(16),
+        }
+    );
+}
+
+#[test]
+fn a_reported_archived_build_is_passed_over() {
+    let recorded = three_archived(Recorded::new().issue(1258, "7.4.0-1: black screen at boot"));
+
+    let plan = new_kernel().plan_with(&Rules::default(), &mut { recorded }, Vec::new());
+
+    assert_eq!(
+        archived_versions(&plan),
+        [("linux-a", "7.3.9-1"), ("linux-a-headers", "7.3.9-1")]
+    );
+}
+
+#[test]
+fn an_archived_build_needs_every_package_of_its_source() {
+    let recorded = Recorded::new()
+        .archived(KERNEL_REPO, "linux-a", "7.4.0-1", days_ago(16), &[])
+        .archived(KERNEL_REPO, "linux-a", "7.3.9-1", days_ago(20), &[])
+        .archived(KERNEL_REPO, "linux-a-headers", "7.3.9-1", days_ago(20), &[]);
+
+    let plan = new_kernel().plan_with(&Rules::default(), &mut { recorded }, Vec::new());
+
+    assert_eq!(
+        archived_versions(&plan),
+        [("linux-a", "7.3.9-1"), ("linux-a-headers", "7.3.9-1")]
+    );
+}
+
+#[test]
+fn with_no_archived_build_that_qualifies_the_kernel_stays() {
+    let recorded = Recorded::new()
+        .archived(KERNEL_REPO, "linux-a", "7.3.7-2", days_ago(30), &[])
+        .archived(KERNEL_REPO, "linux-a-headers", "7.3.7-2", days_ago(30), &[])
+        .archived(KERNEL_REPO, "linux-a", "7.3.9-1", days_ago(9), &[])
+        .archived(KERNEL_REPO, "linux-a-headers", "7.3.9-1", days_ago(9), &[]);
+
+    let plan = new_kernel().plan_with(&Rules::default(), &mut { recorded }, Vec::new());
+
+    assert_eq!(archived_versions(&plan), []);
+    assert!(matches!(
+        holds(&plan, "linux-a"),
+        HoldReason::NewBootBuild { .. }
+    ));
+}
+
+#[test]
+fn without_the_tracker_nothing_is_taken_from_the_archive() {
+    let plan = new_kernel().plan_with(
+        &Rules::default(),
+        &mut three_archived(Recorded::new().tracker_down()),
+        Vec::new(),
+    );
+
+    assert_eq!(archived_versions(&plan), []);
+}
+
+#[test]
+fn a_repository_the_archive_does_not_keep_takes_nothing_from_it() {
+    let plan = new_kernel().plan_with(
+        &rules_with("[boot.archive]\nrepositories = [\"cachyos\"]\n"),
+        &mut three_archived(Recorded::new()),
+        Vec::new(),
+    );
+
+    assert_eq!(archived_versions(&plan), []);
+}
+
+/// The driver is installed and not offered at all, so it stays: an archived
+/// module for another driver version does not fit.
+#[test]
+fn a_kernel_gives_way_only_to_a_module_for_the_installed_driver_that_is_not_upgraded() {
+    let machine = Machine::new()
+        .installed(kernel("linux-a", "7.3.8-1", Some("620.85.02")))
+        .installed(driver("620.85.02-1"))
+        .repo(
+            KERNEL_REPO,
+            offered(kernel("linux-a", "7.4.0-3", Some("620.85.02")), days_ago(1))
+                .into_iter()
+                .chain(driver("620.85.02-1")),
+        );
+    let archived = |module_driver: &str| {
+        let module_needs = format!("nvidia-utils={module_driver}");
+        Recorded::new()
+            .archived(KERNEL_REPO, "linux-a", "7.3.9-1", days_ago(20), &[])
+            .archived(
+                KERNEL_REPO,
+                "linux-a-headers",
+                "7.3.9-1",
+                days_ago(20),
+                &["linux-a"],
+            )
+            .archived(
+                KERNEL_REPO,
+                "linux-a-nvidia",
+                "7.3.9-1",
+                days_ago(20),
+                &["linux-a=7.3.9-1", &module_needs],
+            )
+    };
+
+    let wrong = machine.plan_with(&Rules::default(), &mut archived("620.80.00"), Vec::new());
+    let right = machine.plan_with(&Rules::default(), &mut archived("620.85.02"), Vec::new());
+
+    assert_eq!(archived_versions(&wrong), []);
+    assert_eq!(archived_versions(&right).len(), 3);
+}
+
+/// A kernel with an NVIDIA module waits, and so does a new driver version.
+/// The archive has the kernel's builds for the new driver and the old one,
+/// and an older build of the new driver.
+fn nvidia_walkback(driver_archived: bool) -> Plan {
+    let machine = Machine::new()
+        .installed(kernel("linux-a", "7.3.8-1", Some("620.85.02")))
+        .installed(driver("620.85.02-1"))
+        .repo(
+            KERNEL_REPO,
+            offered(kernel("linux-a", "7.4.0-3", Some("625.10.02")), days_ago(1))
+                .into_iter()
+                .chain(offered(driver("625.10.02-1"), days_ago(3))),
+        );
+    let mut recorded = Recorded::new();
+    for (version, driver, age) in [
+        ("7.3.9-1", "620.85.02", 30),
+        ("7.4.0-1", "625.10.01", 20),
+        ("7.4.0-2", "625.10.02", 16),
+    ] {
+        recorded = recorded
+            .archived(KERNEL_REPO, "linux-a", version, days_ago(age), &[])
+            .archived(
+                KERNEL_REPO,
+                "linux-a-headers",
+                version,
+                days_ago(age),
+                &["linux-a"],
+            )
+            .archived(
+                KERNEL_REPO,
+                "linux-a-nvidia",
+                version,
+                days_ago(age),
+                &[
+                    &format!("linux-a={version}"),
+                    &format!("nvidia-utils={driver}"),
+                ],
+            );
+    }
+    if driver_archived {
+        for name in ["nvidia-utils", "opencl-nvidia"] {
+            recorded = recorded.archived(KERNEL_REPO, name, "625.10.01-1", days_ago(20), &[]);
+        }
+    }
+    machine.plan_with(&Rules::default(), &mut recorded, Vec::new())
+}
+
+#[test]
+fn a_kernel_gives_way_only_to_a_build_whose_module_fits_the_driver_that_stays() {
+    let plan = nvidia_walkback(false);
+
+    assert_eq!(
+        archived_versions(&plan),
+        [
+            ("linux-a", "7.3.9-1"),
+            ("linux-a-headers", "7.3.9-1"),
+            ("linux-a-nvidia", "7.3.9-1")
+        ]
+    );
+}
+
+#[test]
+fn the_driver_gives_way_first_and_the_kernel_follows_it() {
+    let plan = nvidia_walkback(true);
+
+    assert_eq!(
+        archived_versions(&plan),
+        [
+            ("nvidia-utils", "625.10.01-1"),
+            ("opencl-nvidia", "625.10.01-1"),
+            ("linux-a", "7.4.0-1"),
+            ("linux-a-headers", "7.4.0-1"),
+            ("linux-a-nvidia", "7.4.0-1"),
+        ]
+    );
+}
+
+// --- Foreign packages.
+
+fn foreign(name: &str, build: ForeignBuild) -> ForeignUpdate {
+    ForeignUpdate {
+        name: name.to_owned(),
+        version: "2-1".to_owned(),
+        from: "1-1".to_owned(),
+        origin: "aur".to_owned(),
+        build,
+    }
+}
+
+fn foreign_status<'p>(plan: &'p Plan, name: &str) -> &'p Status {
+    &plan
+        .foreign()
+        .iter()
+        .find(|entry| entry.update.name == name)
+        .unwrap_or_else(|| panic!("{name} should be in the plan"))
+        .status
+}
+
+/// qt6-base 6.13 waits, and gtk3 installs.
+fn qt_waits() -> Machine {
+    Machine::new()
+        .installed([pkg("qt6-base", "6.12.1-1"), pkg("gtk3", "1-1")])
+        .repo(
+            "extra",
+            [
+                pkg("qt6-base", "6.13.0-1").built(days_ago(2)),
+                pkg("gtk3", "1-2"),
+            ],
+        )
+}
+
+#[test]
+fn a_package_built_here_waits_only_when_building_it_needs_a_held_version() {
+    let here = |needs: &[&str]| ForeignBuild::Here {
+        needs: needs.iter().map(|&need| need.to_owned()).collect(),
+    };
+    let plan = qt_waits().plan_with(
+        &Rules::default(),
+        &mut Recorded::new(),
+        vec![
+            foreign("needs-new-qt", here(&["qt6-base>=6.13"])),
+            foreign("needs-qt", here(&["qt6-base", "gtk3"])),
+        ],
+    );
+
+    assert!(matches!(
+        holds(&plan, "qt6-base"),
+        HoldReason::NewSeries { .. }
+    ));
+    assert_eq!(
+        foreign_status(&plan, "needs-new-qt"),
+        &Status::Hold {
+            reason: HoldReason::BuildNeedsHeld {
+                waits_for: "qt6-base".to_owned(),
+                dependency: "qt6-base>=6.13".to_owned(),
+            },
+        }
+    );
+    assert_eq!(foreign_status(&plan, "needs-qt"), &Status::Install);
+}
+
+#[test]
+fn a_prebuilt_package_waits_when_it_depends_on_a_held_one() {
+    let prebuilt = |depends: &[&str]| ForeignBuild::Prebuilt {
+        depends: depends.iter().map(|&depend| depend.to_owned()).collect(),
+    };
+    let plan = qt_waits().plan_with(
+        &Rules::default(),
+        &mut Recorded::new(),
+        vec![
+            foreign("qt-app-bin", prebuilt(&["qt6-base"])),
+            foreign("gtk-app-bin", prebuilt(&["gtk3"])),
+        ],
+    );
+
+    assert_eq!(
+        foreign_status(&plan, "qt-app-bin"),
+        &Status::Hold {
+            reason: HoldReason::DependsOnHeld {
+                waits_for: "qt6-base".to_owned(),
+                dependency: "qt6-base".to_owned(),
+            },
+        }
+    );
+    assert_eq!(foreign_status(&plan, "gtk-app-bin"), &Status::Install);
+}

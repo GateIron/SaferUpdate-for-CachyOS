@@ -7,7 +7,7 @@
 mod support;
 
 use saferupdate_core::plan::{Change, HoldReason, Need, PendingUpgrade, Plan, PlanEntry, Status};
-use support::{BUILD_DATE, CREATED, DOWNLOAD_SIZE, Machine, pkg};
+use support::{BUILD_DATE, CREATED, DOWNLOAD_SIZE, Machine, holds, installs, names, pkg};
 
 fn need(dependency: &str, needed_by: &str) -> Need {
     Need {
@@ -16,37 +16,9 @@ fn need(dependency: &str, needed_by: &str) -> Need {
     }
 }
 
-fn names(names: &[&str]) -> Vec<String> {
-    names.iter().map(|&name| name.to_owned()).collect()
-}
-
-/// What installs for a package, failing if it waits or is not in the plan.
-#[track_caller]
-fn installs<'p>(plan: &'p Plan, name: &str) -> &'p PendingUpgrade {
-    match plan.package(name) {
-        Some(PlanEntry {
-            package,
-            status: Status::Install,
-        }) => package,
-        other => panic!("{name} should install, but the plan has {other:?}"),
-    }
-}
-
 /// The plan's total download size, as views read it.
 fn download_size(plan: &Plan) -> serde_json::Value {
     serde_json::to_value(plan).unwrap()["download_size"].clone()
-}
-
-/// Why a package waits, failing if it installs or is not in the plan.
-#[track_caller]
-fn holds<'p>(plan: &'p Plan, name: &str) -> &'p HoldReason {
-    match plan.package(name) {
-        Some(PlanEntry {
-            status: Status::Hold { reason },
-            ..
-        }) => reason,
-        other => panic!("{name} should wait, but the plan has {other:?}"),
-    }
 }
 
 #[test]
@@ -228,6 +200,58 @@ fn a_missing_exact_version_holds_the_upgrade_that_needs_it() {
     );
     installs(&plan, "editor");
     assert_eq!(download_size(&plan), DOWNLOAD_SIZE);
+}
+
+/// An upgrade breaks an exact version an installed package pins, and a
+/// repository later in pacman's order still has the old version, which is
+/// not what the upgrade would install.
+#[test]
+fn an_upgrade_that_breaks_an_installed_pin_waits() {
+    let plan = Machine::new()
+        .installed([
+            pkg("audit", "4.1.4-1"),
+            pkg("lib32-audit", "4.1.4-1").depends("audit=4.1.4"),
+            pkg("editor", "1.0-1"),
+        ])
+        .repo("core-v3", [pkg("audit", "4.2.1-1.1")])
+        .repo("core", [pkg("audit", "4.1.4-1"), pkg("editor", "1.1-1")])
+        .repo(
+            "multilib",
+            [pkg("lib32-audit", "4.1.4-1").depends("audit=4.1.4")],
+        )
+        .plan();
+
+    assert_eq!(
+        holds(&plan, "audit"),
+        &HoldReason::MissingDependency(need("audit=4.1.4", "lib32-audit"))
+    );
+    installs(&plan, "editor");
+}
+
+/// The versioned split, with nothing in the repositories that keeps the old
+/// version, as for a program pinned to it from the AUR.
+#[test]
+fn a_split_runtime_that_no_repository_keeps_holds_the_runtime() {
+    let plan = Machine::new()
+        .installed([
+            pkg("dotnet-runtime", "10.0.1-1").provides("dotnet-runtime-10.0"),
+            pkg("pinta", "3.0-1").depends("dotnet-runtime-10.0"),
+            pkg("editor", "1.0-1"),
+        ])
+        .repo(
+            "extra",
+            [
+                pkg("dotnet-runtime", "11.0.0-1").provides("dotnet-runtime-11.0"),
+                pkg("editor", "1.1-1"),
+            ],
+        )
+        .plan();
+
+    assert_eq!(
+        holds(&plan, "dotnet-runtime"),
+        &HoldReason::MissingDependency(need("dotnet-runtime-10.0", "pinta"))
+    );
+    installs(&plan, "editor");
 }
 
 #[test]

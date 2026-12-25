@@ -40,9 +40,11 @@ saferupdate --version
 /usr/lib/saferupdate/saferupdated --version
 test -x /usr/bin/saferupdate-tray
 test -f /usr/share/dbus-1/interfaces/com.gateiron.SaferUpdate1.xml
+test -f /usr/share/saferupdate/rules.toml
 
 pacman -R --noconfirm saferupdate
 test ! -e /usr/lib/saferupdate
 test ! -e /usr/bin/saferupdate-tray
+test ! -e /usr/share/saferupdate
 
 echo "package checked: $(basename "$package")"

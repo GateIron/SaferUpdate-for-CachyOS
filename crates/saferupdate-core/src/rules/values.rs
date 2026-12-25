@@ -1,0 +1,136 @@
+// SPDX-FileCopyrightText: 2026 GateIron, LLC
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Values in the rules that their type alone does not make valid, checked as
+//! they are read, so that a mistake is refused with its place in the file.
+
+use serde::Deserialize;
+use std::ops::Deref;
+
+/// The HTTPS address of a directory, ending in a slash, which is added when
+/// it is left off. The sources are read as root, over HTTPS only.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "String")]
+pub(super) struct DirectoryUrl(String);
+
+impl TryFrom<String> for DirectoryUrl {
+    type Error = String;
+
+    fn try_from(mut url: String) -> Result<Self, String> {
+        let host = url
+            .strip_prefix("https://")
+            .and_then(|rest| rest.split('/').next())
+            .filter(|host| !host.is_empty());
+        if host.is_none() {
+            return Err(format!("{url:?} is not an HTTPS address"));
+        }
+        if !url.ends_with('/') {
+            url.push('/');
+        }
+        Ok(Self(url))
+    }
+}
+
+impl Deref for DirectoryUrl {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+/// A repository on GitHub, as `owner/name`.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "String")]
+pub(super) struct GitHubRepository(String);
+
+impl TryFrom<String> for GitHubRepository {
+    type Error = String;
+
+    fn try_from(repository: String) -> Result<Self, String> {
+        let part = |part: &str| {
+            !part.is_empty()
+                && part
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        };
+        match repository.split_once('/') {
+            Some((owner, name)) if part(owner) && part(name) => Ok(Self(repository)),
+            _ => Err(format!("{repository:?} is not a repository as owner/name")),
+        }
+    }
+}
+
+impl Deref for GitHubRepository {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+/// Words a title is searched for, in lower case. An empty one would be
+/// found in every title.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "String")]
+pub(super) struct Phrase(String);
+
+impl TryFrom<String> for Phrase {
+    type Error = String;
+
+    fn try_from(phrase: String) -> Result<Self, String> {
+        if phrase.trim().is_empty() {
+            return Err("a phrase cannot be empty".to_owned());
+        }
+        Ok(Self(phrase.to_lowercase()))
+    }
+}
+
+impl Deref for Phrase {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+/// A group's name, or the start of names followed by `*`.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "String")]
+pub(super) struct GroupPattern {
+    name: String,
+    prefix: bool,
+}
+
+impl GroupPattern {
+    pub(super) fn matches(&self, group: &str) -> bool {
+        if self.prefix {
+            group.starts_with(&self.name)
+        } else {
+            group == self.name
+        }
+    }
+}
+
+impl TryFrom<String> for GroupPattern {
+    type Error = String;
+
+    fn try_from(pattern: String) -> Result<Self, String> {
+        let (name, prefix) = match pattern.strip_suffix('*') {
+            Some(name) => (name, true),
+            None => (pattern.as_str(), false),
+        };
+        if name.is_empty() {
+            return Err(format!(
+                "{pattern:?} names no group: a * only ends the start of a name"
+            ));
+        }
+        if name.contains('*') {
+            return Err(format!("{pattern:?} has a * that does not end it"));
+        }
+        Ok(Self {
+            name: name.to_owned(),
+            prefix,
+        })
+    }
+}

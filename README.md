@@ -15,6 +15,15 @@ An independent project, not made or endorsed by the CachyOS team.
 
 Not yet released.
 
+## Configuration
+
+The rules ship in `/usr/share/saferupdate/rules.toml`, which says what each
+one waits for and why. To change one, set only that key in
+`/etc/saferupdate.conf`, under the same table; a list given there replaces
+the shipped one whole. A key the rules do not know is an error, not ignored.
+Without the shipped file, as when run from the source tree, the rules built
+into the program apply.
+
 ## AI Statement
 
 I use AI where it makes sense, directing it to avoid common AI issues and fixing any that remain.

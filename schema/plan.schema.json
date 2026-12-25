@@ -1,9 +1,17 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "SaferUpdate plan",
-  "description": "What a full upgrade would do now: every package it would change, and whether that package installs or is held back.",
+  "description": "What a full upgrade would do now: every package it would change, and whether that package installs or is held back, with what installs in place of what is held back.",
   "type": "object",
   "properties": {
+    "archived": {
+      "description": "Older builds of boot packages that wait, from CachyOS's archive, that install in their place. A plan from before these were listed has none.",
+      "type": "array",
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/ArchivedBuild"
+      }
+    },
     "created": {
       "description": "When the plan was made, in seconds since the Unix epoch.",
       "type": "integer",
@@ -15,6 +23,14 @@
       "type": "integer",
       "format": "uint64",
       "minimum": 0
+    },
+    "foreign": {
+      "description": "Updates to packages that no repository offers, by name. A plan from before these were listed has none.",
+      "type": "array",
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/ForeignEntry"
+      }
     },
     "format_version": {
       "description": "The version of this format, which changes only when a reader would misread it.",
@@ -35,6 +51,135 @@
     "packages"
   ],
   "$defs": {
+    "ArchivedBuild": {
+      "description": "An older build of a package, kept in CachyOS's archive.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "description": "The package's name.",
+          "type": "string"
+        },
+        "published": {
+          "description": "When the archive received it, in seconds since the Unix epoch.",
+          "type": "integer",
+          "format": "int64"
+        },
+        "repository": {
+          "description": "The repository it was built for.",
+          "type": "string"
+        },
+        "url": {
+          "description": "Where the archive keeps it.",
+          "type": "string"
+        },
+        "version": {
+          "description": "The build's version.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "version",
+        "repository",
+        "url",
+        "published"
+      ]
+    },
+    "ForeignEntry": {
+      "description": "An update to a foreign package, and what is decided for it.",
+      "type": "object",
+      "properties": {
+        "from": {
+          "description": "The version installed now.",
+          "type": "string"
+        },
+        "name": {
+          "description": "The package's name.",
+          "type": "string"
+        },
+        "origin": {
+          "description": "Where the update comes from, such as `aur`.",
+          "type": "string"
+        },
+        "version": {
+          "description": "The version that would be installed.",
+          "type": "string"
+        }
+      },
+      "allOf": [
+        {
+          "oneOf": [
+            {
+              "description": "Built here from source.",
+              "type": "object",
+              "properties": {
+                "built": {
+                  "type": "string",
+                  "const": "here"
+                }
+              },
+              "required": [
+                "built"
+              ]
+            },
+            {
+              "description": "Built elsewhere, such as a `-bin` package or a release download.",
+              "type": "object",
+              "properties": {
+                "built": {
+                  "type": "string",
+                  "const": "prebuilt"
+                }
+              },
+              "required": [
+                "built"
+              ]
+            }
+          ]
+        },
+        {
+          "oneOf": [
+            {
+              "description": "It installs with this update.",
+              "type": "object",
+              "properties": {
+                "status": {
+                  "type": "string",
+                  "const": "install"
+                }
+              },
+              "required": [
+                "status"
+              ]
+            },
+            {
+              "description": "It waits.",
+              "type": "object",
+              "properties": {
+                "reason": {
+                  "description": "Why it waits.",
+                  "$ref": "#/$defs/HoldReason"
+                },
+                "status": {
+                  "type": "string",
+                  "const": "hold"
+                }
+              },
+              "required": [
+                "status",
+                "reason"
+              ]
+            }
+          ]
+        }
+      ],
+      "required": [
+        "name",
+        "version",
+        "from",
+        "origin"
+      ]
+    },
     "HoldReason": {
       "description": "Why a package waits.",
       "oneOf": [
@@ -148,6 +293,232 @@
             "kind",
             "package",
             "with"
+          ]
+        },
+        {
+          "description": "It starts the machine, and this build has not been out long enough for reports of it failing to boot to come in.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "new_boot_build"
+            },
+            "qualifies": {
+              "description": "When it may install, in seconds since the Unix epoch.",
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          "required": [
+            "kind",
+            "qualifies"
+          ]
+        },
+        {
+          "description": "It starts the machine, and CachyOS's kernel tracker has open reports that this build does not boot.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "reported_boot_build"
+            },
+            "reports": {
+              "description": "The tracker's numbers for those reports.",
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "format": "uint64",
+                "minimum": 0
+              }
+            }
+          },
+          "required": [
+            "kind",
+            "reports"
+          ]
+        },
+        {
+          "description": "It starts the machine, and CachyOS's kernel tracker could not be read to check this build for reports of failing to boot.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "unchecked_boot_build"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "description": "It begins a new series of a release, which has not been out long enough.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "new_series"
+            },
+            "qualifies": {
+              "description": "When it may install, in seconds since the Unix epoch.",
+              "type": "integer",
+              "format": "int64"
+            },
+            "series": {
+              "description": "The series, such as `6.33`.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "series",
+            "qualifies"
+          ]
+        },
+        {
+          "description": "This build of a release has not been out long enough.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "new_build"
+            },
+            "qualifies": {
+              "description": "When it may install, in seconds since the Unix epoch.",
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          "required": [
+            "kind",
+            "qualifies"
+          ]
+        },
+        {
+          "description": "It is built from the same source as a package that waits.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "same_source"
+            },
+            "waits_for": {
+              "description": "The package it waits for.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "waits_for"
+          ]
+        },
+        {
+          "description": "It is released together with a package that waits.",
+          "type": "object",
+          "properties": {
+            "group": {
+              "description": "The group they are released in.",
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "same_group"
+            },
+            "waits_for": {
+              "description": "The package it waits for.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "waits_for",
+            "group"
+          ]
+        },
+        {
+          "description": "Its new build depends on a package that waits, and was built against that package's new build.",
+          "type": "object",
+          "properties": {
+            "dependency": {
+              "description": "The dependency, as its new build states it.",
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "depends_on_held"
+            },
+            "waits_for": {
+              "description": "The package it waits for.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "waits_for",
+            "dependency"
+          ]
+        },
+        {
+          "description": "A package that waits keeps its installed build, which needs a version of this one that the upgrade would replace.",
+          "type": "object",
+          "properties": {
+            "dependency": {
+              "description": "The dependency, as that installed build states it.",
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "needed_by_held"
+            },
+            "waits_for": {
+              "description": "The package it waits for.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "waits_for",
+            "dependency"
+          ]
+        },
+        {
+          "description": "Every other package is built on one that waits.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "everything_waits"
+            },
+            "waits_for": {
+              "description": "The package it waits for.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "waits_for"
+          ]
+        },
+        {
+          "description": "Building it here needs the new version of a package that waits.",
+          "type": "object",
+          "properties": {
+            "dependency": {
+              "description": "The build dependency.",
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "build_needs_held"
+            },
+            "waits_for": {
+              "description": "The package it waits for.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "waits_for",
+            "dependency"
           ]
         }
       ]

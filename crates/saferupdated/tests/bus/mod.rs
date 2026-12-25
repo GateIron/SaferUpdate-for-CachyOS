@@ -16,9 +16,10 @@ use serde::Serialize;
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::fs;
+use std::io::{BufRead, BufReader};
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command};
+use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -136,20 +137,21 @@ impl PrivateBus {
         .unwrap();
         // The service reads the system bus's address from here, so the
         // machine's system bus is never reached.
-        let daemon = Command::new("dbus-daemon")
+        let mut daemon = Command::new("dbus-daemon")
             .arg(format!("--config-file={}", config.display()))
             .arg("--nofork")
+            .arg("--print-address")
+            .stdout(Stdio::piped())
             .env("DBUS_SYSTEM_BUS_ADDRESS", &address)
             .spawn()
             .expect("dbus-daemon starts");
-        let started = Instant::now();
-        while !socket.exists() {
-            assert!(
-                started.elapsed() < Duration::from_secs(10),
-                "the bus listens"
-            );
-            thread::sleep(Duration::from_millis(10));
-        }
+        // It prints its address once it listens; its socket exists a moment
+        // before, when a connection is still refused.
+        let mut printed = String::new();
+        BufReader::new(daemon.stdout.take().expect("piped"))
+            .read_line(&mut printed)
+            .unwrap();
+        assert!(!printed.is_empty(), "the bus listens");
         Self {
             _dir: dir,
             daemon,

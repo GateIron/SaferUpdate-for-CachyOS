@@ -5,3 +5,9 @@
 //! its service and its command line.
 
 pub mod bus;
+mod error;
+pub mod pacman;
+pub mod plan;
+pub mod planner;
+
+pub use error::Error;

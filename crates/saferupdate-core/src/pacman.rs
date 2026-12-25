@@ -1,0 +1,521 @@
+// SPDX-FileCopyrightText: 2026 GateIron, LLC
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! pacman's databases, read through libalpm.
+
+use crate::Error;
+use crate::plan::{Change, Need, PendingUpgrade};
+use crate::planner::{Attempt, PackageManager, Problem, Satisfiers};
+use alpm::{Alpm, Db, Dep, Depend, Package, PrepareData, Question, TransFlag, Usage};
+use pacmanconf::Config;
+use std::collections::{BTreeMap, BTreeSet};
+use std::ops::{Deref, DerefMut};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::symlink;
+use std::path::Path;
+use std::{fs, io};
+
+/// pacman's databases as pacman's configuration describes them, with the
+/// repositories, ignored packages and signature levels it sets.
+pub struct Pacman {
+    alpm: Alpm,
+    /// What pacman's configuration ignores: `IgnorePkg` and `IgnoreGroup`.
+    configured: Ignored,
+    /// The packages that configuration holds back, by name.
+    held_by_config: BTreeSet<String>,
+}
+
+/// Package names and groups for libalpm to ignore, as patterns.
+#[derive(Clone, Default)]
+struct Ignored {
+    packages: Vec<String>,
+    groups: Vec<String>,
+}
+
+impl Pacman {
+    /// Opens this machine's databases, as its pacman configuration describes
+    /// them, with a private copy of the sync databases in `dir`, brought up
+    /// to date from the mirrors first. The system's own sync databases, and
+    /// its lock, are never touched.
+    ///
+    /// # Errors
+    ///
+    /// When pacman's configuration cannot be read, the copy cannot be set up
+    /// in `dir` or refreshed, or libalpm cannot open the databases.
+    pub fn from_system(dir: &Path) -> Result<Self, Error> {
+        let config = Config::new().map_err(Error::Config)?;
+        Self::open_fresh_copy(&config, dir)
+    }
+
+    /// Opens the databases where `config` says they are, and changes
+    /// nothing in them. Recorded databases are opened this way.
+    ///
+    /// # Errors
+    ///
+    /// When libalpm cannot open them as configured.
+    pub fn open(config: &Config) -> Result<Self, Error> {
+        let alpm = configured_alpm(config, Path::new(&config.db_path))?;
+        Ok(Self::new(alpm, config))
+    }
+
+    /// Opens the databases `config` describes with a private copy of its
+    /// sync databases in `dir`, brought up to date from its mirrors first.
+    /// Its own sync databases, and its lock, are never touched.
+    ///
+    /// # Errors
+    ///
+    /// When the copy cannot be set up in `dir` or refreshed, or libalpm
+    /// cannot open the databases as configured.
+    pub fn open_fresh_copy(config: &Config, dir: &Path) -> Result<Self, Error> {
+        link_local_db(Path::new(&config.db_path), dir).map_err(|source| Error::PrivateCopy {
+            path: dir.to_owned(),
+            source,
+        })?;
+        let mut alpm = configured_alpm(config, dir)?;
+        alpm.syncdbs_mut().update(false).map_err(Error::Refresh)?;
+        Ok(Self::new(alpm, config))
+    }
+
+    fn new(alpm: Alpm, config: &Config) -> Self {
+        Self {
+            configured: Ignored::configured(config),
+            held_by_config: held_by_config(&alpm),
+            alpm,
+        }
+    }
+}
+
+/// A libalpm handle on the databases in `db_path`, set up as `config` says.
+fn configured_alpm(config: &Config, db_path: &Path) -> Result<Alpm, Error> {
+    let mut alpm = Alpm::new(config.root_dir.as_bytes(), db_path.as_os_str().as_bytes())
+        .map_err(Error::Open)?;
+    alpm_utils::configure_alpm(&mut alpm, config).map_err(Error::Open)?;
+    // alpm-utils 5.0 sets IgnorePkg twice and IgnoreGroup never.
+    Ignored::configured(config)
+        .apply(&mut alpm)
+        .map_err(Error::Open)?;
+    // Replacements are accepted, as `pacman -Su --noconfirm` accepts them.
+    // Every other question keeps libalpm's answer, which declines. Where
+    // pacman's --noconfirm would install a package it ignores, the planner
+    // deliberately does not.
+    alpm.set_question_cb((), |question, ()| {
+        if let Question::Replace(replace) = question.question() {
+            replace.set_replace(true);
+        }
+    });
+    Ok(alpm)
+}
+
+impl Ignored {
+    fn configured(config: &Config) -> Self {
+        Self {
+            packages: config.ignore_pkg.clone(),
+            groups: config.ignore_group.clone(),
+        }
+    }
+
+    fn apply(&self, alpm: &mut Alpm) -> alpm::Result<()> {
+        alpm.set_ignorepkgs(self.packages.iter())?;
+        alpm.set_ignoregroups(self.groups.iter())
+    }
+}
+
+impl PackageManager for Pacman {
+    fn pending(&mut self) -> Result<Vec<PendingUpgrade>, Error> {
+        let transaction = Transaction::begin(&mut self.alpm, &Ignored::default())?;
+        transaction.sysupgrade()?;
+        let no_additions = BTreeMap::new();
+        transaction
+            .trans_add()
+            .iter()
+            .map(|package| describe(&transaction, package, &no_additions))
+            .collect()
+    }
+
+    fn ignores(&self, package: &str) -> bool {
+        self.held_by_config.contains(package)
+    }
+
+    fn attempt(
+        &mut self,
+        held: &BTreeSet<String>,
+        added: &BTreeMap<String, Need>,
+    ) -> Result<Attempt, Error> {
+        let mut ignored = self.configured.clone();
+        ignored.packages.extend(held.iter().cloned());
+        let mut transaction = Transaction::begin(&mut self.alpm, &ignored)?;
+        transaction.sysupgrade()?;
+        transaction.add(added.keys())?;
+        let targets: BTreeSet<String> = transaction
+            .trans_add()
+            .iter()
+            .map(|package| package.name().to_owned())
+            .collect();
+        let Some(refusals) = transaction.prepare()? else {
+            let installs = transaction
+                .trans_add()
+                .iter()
+                .map(|package| describe(&transaction, package, added))
+                .collect::<Result<Vec<_>, _>>()?;
+            account_for_removals(&transaction, &installs)?;
+            return Ok(Attempt::Accepted(installs));
+        };
+        Ok(Attempt::Refused(
+            refusals
+                .into_iter()
+                .map(|refusal| refusal.into_problem(&transaction, &targets))
+                .collect(),
+        ))
+    }
+
+    fn satisfiers(&self, dependency: &str) -> Satisfiers {
+        let wanted = Depend::new(dependency);
+        let wanted = wanted.as_dep();
+        let dbs: Vec<&Db> = self
+            .alpm
+            .syncdbs()
+            .iter()
+            .filter(|db| {
+                db.usage()
+                    .is_ok_and(|usage| usage.intersects(Usage::INSTALL | Usage::UPGRADE))
+            })
+            .collect();
+        let exact = dbs
+            .iter()
+            .find_map(|db| literal_satisfier(db, wanted))
+            .map(|package| package.name().to_owned());
+        let mut providers: Vec<String> = Vec::new();
+        for package in dbs.iter().flat_map(|db| db.pkgs()) {
+            let name = package.name();
+            if name != wanted.name()
+                && !providers.iter().any(|provider| provider == name)
+                && package
+                    .provides()
+                    .iter()
+                    .any(|provided| alpm_utils::depends::satisfies_provide(wanted, provided))
+            {
+                providers.push(name.to_owned());
+            }
+        }
+        Satisfiers { exact, providers }
+    }
+}
+
+/// The packages pacman's configuration holds back: those it ignores, in any
+/// repository or installed, and those that replace an installed package it
+/// ignores, which libalpm then never offers as a replacement.
+fn held_by_config(alpm: &Alpm) -> BTreeSet<String> {
+    let installed = alpm.localdb().pkgs();
+    let offered = || alpm.syncdbs().into_iter().flat_map(|db| db.pkgs());
+    let mut held: BTreeSet<String> = installed
+        .iter()
+        .chain(offered())
+        .filter(|package| package.should_ignore())
+        .map(|package| package.name().to_owned())
+        .collect();
+    let replacers: Vec<String> = offered()
+        .filter(|package| {
+            replaced_installed(alpm, package)
+                .iter()
+                .any(|replaced| held.contains(replaced))
+        })
+        .map(|package| package.name().to_owned())
+        .collect();
+    held.extend(replacers);
+    held
+}
+
+/// Links the system's local database into `dir`, which becomes the database
+/// path of the private copy, as `checkupdates` does.
+fn link_local_db(system_db_path: &Path, dir: &Path) -> io::Result<()> {
+    fs::create_dir_all(dir)?;
+    let link = dir.join("local");
+    let target = system_db_path.join("local");
+    match fs::read_link(&link) {
+        Ok(existing) if existing == target => return Ok(()),
+        Ok(_) => fs::remove_file(&link)?,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    symlink(target, link)
+}
+
+/// A libalpm transaction, released however it ends. It takes no lock:
+/// planning prepares a transaction and never commits it, and the lock might
+/// be the system's.
+struct Transaction<'a>(&'a mut Alpm);
+
+impl<'a> Transaction<'a> {
+    /// Starts a transaction in which libalpm ignores `ignored`.
+    fn begin(alpm: &'a mut Alpm, ignored: &Ignored) -> Result<Self, Error> {
+        ignored.apply(alpm).map_err(Error::Transaction)?;
+        alpm.trans_init(TransFlag::NO_LOCK)
+            .map_err(Error::Transaction)?;
+        Ok(Self(alpm))
+    }
+
+    fn sysupgrade(&self) -> Result<(), Error> {
+        self.sync_sysupgrade(false).map_err(Error::Transaction)
+    }
+
+    /// Adds packages by name, each from the first repository that has it.
+    fn add<'n>(&self, names: impl Iterator<Item = &'n String>) -> Result<(), Error> {
+        for name in names {
+            let package = self
+                .syncdbs()
+                .iter()
+                .find_map(|db| db.pkg(name.as_str()).ok())
+                .ok_or_else(|| Error::Unaccounted(name.clone()))?;
+            self.trans_add_pkg(package)
+                .map_err(|refused| Error::Transaction(refused.error))?;
+        }
+        Ok(())
+    }
+
+    /// Prepares the transaction, and returns why libalpm refused it, if it
+    /// did.
+    fn prepare(&mut self) -> Result<Option<Vec<Refusal>>, Error> {
+        let Err(error) = self.trans_prepare() else {
+            return Ok(None);
+        };
+        let refusals = match error.data() {
+            Some(PrepareData::UnsatisfiedDeps(missing)) => missing
+                .iter()
+                .map(|missing| Refusal::Unmet {
+                    dependency: missing.depend().to_string(),
+                    target: missing.target().to_owned(),
+                    causing: missing.causing_pkg().map(str::to_owned),
+                })
+                .collect(),
+            Some(PrepareData::ConflictingDeps(conflicts)) => conflicts
+                .iter()
+                .map(|conflict| Refusal::Conflict {
+                    package: conflict.package1().name().to_owned(),
+                    with: conflict.package2().name().to_owned(),
+                })
+                .collect(),
+            _ => return Err(Error::Transaction(error.error())),
+        };
+        Ok(Some(refusals))
+    }
+}
+
+impl Deref for Transaction<'_> {
+    type Target = Alpm;
+
+    fn deref(&self) -> &Alpm {
+        self.0
+    }
+}
+
+impl DerefMut for Transaction<'_> {
+    fn deref_mut(&mut self) -> &mut Alpm {
+        self.0
+    }
+}
+
+impl Drop for Transaction<'_> {
+    fn drop(&mut self) {
+        let _ = self.0.trans_release();
+    }
+}
+
+/// A reason libalpm refused a transaction, copied out of its error, which
+/// borrows the handle.
+enum Refusal {
+    /// `target` has a dependency nothing satisfies. `causing` is the
+    /// package whose removal or upgrade broke it, when an installed
+    /// package's dependency is what broke.
+    Unmet {
+        dependency: String,
+        target: String,
+        causing: Option<String>,
+    },
+    Conflict {
+        package: String,
+        with: String,
+    },
+}
+
+impl Refusal {
+    fn into_problem(self, alpm: &Alpm, targets: &BTreeSet<String>) -> Problem {
+        match self {
+            Self::Unmet {
+                dependency,
+                target,
+                causing,
+            } => Problem::Unmet {
+                responsible: responsible(alpm, causing.as_deref().unwrap_or(&target), targets),
+                need: Need {
+                    dependency,
+                    needed_by: target,
+                },
+            },
+            Self::Conflict { package, with } => Problem::Conflict {
+                responsible: responsible(alpm, &package, targets),
+                package,
+                with,
+            },
+        }
+    }
+}
+
+/// The targets of the transaction that bring `package` into it: the package
+/// itself if it is one, the targets that replace it if it is installed, or
+/// else the targets that pull it in as a dependency, however indirectly.
+fn responsible(alpm: &Alpm, package: &str, targets: &BTreeSet<String>) -> BTreeSet<String> {
+    if targets.contains(package) {
+        return BTreeSet::from([package.to_owned()]);
+    }
+    let transaction = alpm.trans_add();
+    let replacers: BTreeSet<String> = transaction
+        .iter()
+        .filter(|target| targets.contains(target.name()))
+        .filter(|target| {
+            replaced_installed(alpm, target)
+                .iter()
+                .any(|replaced| replaced == package)
+        })
+        .map(|target| target.name().to_owned())
+        .collect();
+    if !replacers.is_empty() {
+        return replacers;
+    }
+    let mut found = BTreeSet::new();
+    let mut seen = BTreeSet::new();
+    let mut queue = vec![package.to_owned()];
+    while let Some(name) = queue.pop() {
+        if !seen.insert(name.clone()) {
+            continue;
+        }
+        for dependent in transaction
+            .iter()
+            .filter(|dependent| need_on(alpm, dependent, &name).is_some())
+        {
+            let dependent = dependent.name().to_owned();
+            if targets.contains(&dependent) {
+                found.insert(dependent);
+            } else {
+                queue.push(dependent);
+            }
+        }
+    }
+    found
+}
+
+/// The upgrade's view of one package in a transaction.
+fn describe(
+    alpm: &Alpm,
+    package: &Package,
+    added: &BTreeMap<String, Need>,
+) -> Result<PendingUpgrade, Error> {
+    let name = package.name();
+    let unaccounted = || Error::Unaccounted(name.to_owned());
+    let replaces = replaced_installed(alpm, package);
+    let change = if let Ok(installed) = alpm.localdb().pkg(name) {
+        Change::Upgrade {
+            from: installed.version().to_string(),
+        }
+    } else if let Some(need) = added.get(name) {
+        Change::Dependency(need.clone())
+    } else if replaces.is_empty() {
+        Change::Dependency(needed_in_transaction(alpm, package).ok_or_else(unaccounted)?)
+    } else {
+        Change::Replacement
+    };
+    Ok(PendingUpgrade {
+        name: name.to_owned(),
+        version: package.version().to_string(),
+        repository: package.db().ok_or_else(unaccounted)?.name().to_owned(),
+        build_date: package.build_date(),
+        download_size: package.download_size().try_into().unwrap_or_default(),
+        change,
+        replaces,
+    })
+}
+
+/// Fails unless every package the transaction removes is one that a package
+/// it installs replaces, so that the plan names everything that goes.
+fn account_for_removals(alpm: &Alpm, installs: &[PendingUpgrade]) -> Result<(), Error> {
+    match alpm.trans_remove().iter().find(|removed| {
+        !installs
+            .iter()
+            .any(|install| install.replaces.iter().any(|name| name == removed.name()))
+    }) {
+        Some(removed) => Err(Error::Unaccounted(removed.name().to_owned())),
+        None => Ok(()),
+    }
+}
+
+/// The installed packages that `package` replaces: those its `replaces`
+/// names literally, by name and version, as libalpm matches them.
+fn replaced_installed(alpm: &Alpm, package: &Package) -> Vec<String> {
+    package
+        .replaces()
+        .iter()
+        .filter_map(|replaced| literal_satisfier(alpm.localdb(), replaced))
+        .map(|installed| installed.name().to_owned())
+        .collect()
+}
+
+/// The package in `db` that satisfies `dependency` by its own name and
+/// version, not through what it provides. libalpm matches replacements this
+/// way but exports no function for it.
+fn literal_satisfier<'a>(db: &'a Db, dependency: &Dep) -> Option<&'a Package> {
+    db.pkg(dependency.name()).ok().filter(|package| {
+        alpm_utils::depends::satisfies_dep(dependency, package.name(), package.version())
+    })
+}
+
+/// The dependency of another package in the transaction that `package`
+/// satisfies, which is why libalpm pulled it in.
+fn needed_in_transaction(alpm: &Alpm, package: &Package) -> Option<Need> {
+    alpm.trans_add()
+        .iter()
+        .filter(|dependent| dependent.name() != package.name())
+        .find_map(|dependent| {
+            need_on(alpm, dependent, package.name()).map(|dependency| Need {
+                dependency: dependency.to_string(),
+                needed_by: dependent.name().to_owned(),
+            })
+        })
+}
+
+/// The dependency of `dependent` that libalpm satisfies with the package
+/// named `package` among those in the transaction, if it has one.
+fn need_on<'a>(alpm: &Alpm, dependent: &'a Package, package: &str) -> Option<&'a Dep> {
+    dependent.depends().iter().find(|dependency| {
+        alpm.trans_add()
+            .find_satisfier(dependency.to_string())
+            .is_some_and(|satisfier| satisfier.name() == package)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::link_local_db;
+    use std::fs;
+    use std::os::unix::fs::symlink;
+
+    #[test]
+    fn links_the_local_db_and_repairs_a_stale_link() {
+        let root = tempfile::tempdir().unwrap();
+        let system = root.path().join("system");
+        let copy = root.path().join("copy");
+
+        link_local_db(&system, &copy).unwrap();
+        assert_eq!(
+            fs::read_link(copy.join("local")).unwrap(),
+            system.join("local")
+        );
+
+        fs::remove_file(copy.join("local")).unwrap();
+        symlink("/elsewhere/local", copy.join("local")).unwrap();
+        link_local_db(&system, &copy).unwrap();
+        link_local_db(&system, &copy).unwrap();
+        assert_eq!(
+            fs::read_link(copy.join("local")).unwrap(),
+            system.join("local")
+        );
+    }
+}

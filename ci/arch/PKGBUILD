@@ -21,6 +21,7 @@ depends=(glibc
          kstatusnotifieritem
          libgcc
          libstdc++
+         pacman
          qt6-base
          qt6-declarative)
 makedepends=(cargo cmake extra-cmake-modules)

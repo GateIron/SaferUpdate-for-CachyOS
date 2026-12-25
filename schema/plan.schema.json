@@ -1,0 +1,304 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "SaferUpdate plan",
+  "description": "What a full upgrade would do now: every package it would change, and whether that package installs or is held back.",
+  "type": "object",
+  "properties": {
+    "created": {
+      "description": "When the plan was made, in seconds since the Unix epoch.",
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
+    "download_size": {
+      "description": "Bytes still to download for the packages that install.",
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
+    "format_version": {
+      "description": "The version of this format, which changes only when a reader would misread it.",
+      "const": 1
+    },
+    "packages": {
+      "description": "Every package the upgrade would change, by name.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/PlanEntry"
+      }
+    }
+  },
+  "required": [
+    "format_version",
+    "created",
+    "download_size",
+    "packages"
+  ],
+  "$defs": {
+    "HoldReason": {
+      "description": "Why a package waits.",
+      "oneOf": [
+        {
+          "description": "pacman's own configuration ignores it, or a package it replaces (`IgnorePkg` or `IgnoreGroup`).",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "ignored"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "description": "No repository offers something it needs.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "missing_dependency"
+            }
+          },
+          "$ref": "#/$defs/Need",
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "description": "More than one package could satisfy something it needs, and none of them has the dependency's exact name.",
+          "type": "object",
+          "properties": {
+            "dependency": {
+              "description": "The dependency as the package states it, such as `libffi=3.8.2`.",
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "ambiguous_dependency"
+            },
+            "needed_by": {
+              "description": "The package that has it.",
+              "type": "string"
+            },
+            "providers": {
+              "description": "The packages that could satisfy it.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "kind",
+            "dependency",
+            "needed_by",
+            "providers"
+          ]
+        },
+        {
+          "description": "Only packages that wait themselves could satisfy something it needs.",
+          "type": "object",
+          "properties": {
+            "dependency": {
+              "description": "The dependency as the package states it, such as `libffi=3.8.2`.",
+              "type": "string"
+            },
+            "held": {
+              "description": "The waiting packages that could satisfy it.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "kind": {
+              "type": "string",
+              "const": "held_dependency"
+            },
+            "needed_by": {
+              "description": "The package that has it.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "dependency",
+            "needed_by",
+            "held"
+          ]
+        },
+        {
+          "description": "It conflicts with another package, which pacman would not remove.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "conflict"
+            },
+            "package": {
+              "description": "The package that conflicts: this one, or one it brings in.",
+              "type": "string"
+            },
+            "with": {
+              "description": "The package it conflicts with.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "package",
+            "with"
+          ]
+        }
+      ]
+    },
+    "Need": {
+      "description": "A dependency, and the package that has it.",
+      "type": "object",
+      "properties": {
+        "dependency": {
+          "description": "The dependency as the package states it, such as `libffi=3.8.2`.",
+          "type": "string"
+        },
+        "needed_by": {
+          "description": "The package that has it.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "dependency",
+        "needed_by"
+      ]
+    },
+    "PlanEntry": {
+      "description": "One package the upgrade would change, and what is decided for it.",
+      "type": "object",
+      "properties": {
+        "build_date": {
+          "description": "When that version was built, in seconds since the Unix epoch.",
+          "type": "integer",
+          "format": "int64"
+        },
+        "download_size": {
+          "description": "Bytes still to download, which is none once it is in the package cache.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "name": {
+          "description": "The package's name.",
+          "type": "string"
+        },
+        "replaces": {
+          "description": "The installed packages it replaces, which are removed when it installs.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "repository": {
+          "description": "The repository it would come from.",
+          "type": "string"
+        },
+        "version": {
+          "description": "The version that would be installed.",
+          "type": "string"
+        }
+      },
+      "allOf": [
+        {
+          "oneOf": [
+            {
+              "description": "A newer version of an installed package.",
+              "type": "object",
+              "properties": {
+                "change": {
+                  "type": "string",
+                  "const": "upgrade"
+                },
+                "from": {
+                  "description": "The version installed now.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "change",
+                "from"
+              ]
+            },
+            {
+              "description": "A package new to the machine, installed in place of the ones it replaces.",
+              "type": "object",
+              "properties": {
+                "change": {
+                  "type": "string",
+                  "const": "replacement"
+                }
+              },
+              "required": [
+                "change"
+              ]
+            },
+            {
+              "description": "A package new to the machine, which another one needs.",
+              "type": "object",
+              "properties": {
+                "change": {
+                  "type": "string",
+                  "const": "dependency"
+                }
+              },
+              "$ref": "#/$defs/Need",
+              "required": [
+                "change"
+              ]
+            }
+          ]
+        },
+        {
+          "oneOf": [
+            {
+              "description": "It installs with this update.",
+              "type": "object",
+              "properties": {
+                "status": {
+                  "type": "string",
+                  "const": "install"
+                }
+              },
+              "required": [
+                "status"
+              ]
+            },
+            {
+              "description": "It waits.",
+              "type": "object",
+              "properties": {
+                "reason": {
+                  "description": "Why it waits.",
+                  "$ref": "#/$defs/HoldReason"
+                },
+                "status": {
+                  "type": "string",
+                  "const": "hold"
+                }
+              },
+              "required": [
+                "status",
+                "reason"
+              ]
+            }
+          ]
+        }
+      ],
+      "required": [
+        "name",
+        "version",
+        "repository",
+        "build_date",
+        "download_size",
+        "replaces"
+      ]
+    }
+  }
+}

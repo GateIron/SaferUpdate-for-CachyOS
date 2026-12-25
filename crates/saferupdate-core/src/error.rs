@@ -1,0 +1,46 @@
+// SPDX-FileCopyrightText: 2026 GateIron, LLC
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use crate::planner::Problem;
+use std::io;
+use std::path::PathBuf;
+
+/// What can go wrong while working out an update.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum Error {
+    /// pacman's configuration could not be read.
+    #[error("cannot read pacman's configuration")]
+    Config(#[source] pacmanconf::Error),
+    /// libalpm could not open pacman's databases as configured.
+    #[error("cannot open pacman's databases")]
+    Open(#[source] alpm::Error),
+    /// The private copy of the sync databases could not be set up.
+    #[error("cannot set up the private copy of the sync databases in {}", path.display())]
+    PrivateCopy {
+        /// Where the copy is kept.
+        path: PathBuf,
+        /// What failed.
+        #[source]
+        source: io::Error,
+    },
+    /// The sync databases could not be brought up to date from the mirrors.
+    #[error("cannot refresh the sync databases")]
+    Refresh(#[source] alpm::Error),
+    /// A libalpm transaction failed for a reason other than refusing the
+    /// upgrade.
+    #[error("libalpm cannot work out the upgrade")]
+    Transaction(#[source] alpm::Error),
+    /// The upgrade is still refused for reasons nothing here can resolve.
+    #[error("the upgrade cannot be planned: {}", list(.0))]
+    Unresolved(Vec<Problem>),
+    /// libalpm put a package in the upgrade or left it out without saying
+    /// why.
+    #[error("libalpm does not account for {0} in the upgrade")]
+    Unaccounted(String),
+}
+
+fn list(problems: &[Problem]) -> String {
+    let problems: Vec<String> = problems.iter().map(ToString::to_string).collect();
+    problems.join("; ")
+}

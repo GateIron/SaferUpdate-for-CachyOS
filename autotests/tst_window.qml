@@ -121,18 +121,18 @@ TestCase {
     function test_heldWithReasons() {
         waitForPlan("held.plan.json");
         compare(backend.status.kind, Status.UpdatesReady);
-        compare(backend.plan.readyCount, 4, "two upgrades, the archived kernel and the AUR's");
-        compare(backend.plan.held.count, 8);
+        compare(backend.plan.readyCount, 5, "two upgrades, the archived kernel and two from the AUR");
+        compare(backend.plan.held.count, 11);
         compare(backend.plan.delayed.count, 2, "the new kernel and the new Qt series");
         compare(backend.plan.reported.count, 1);
         compare(backend.plan.liftedBySkip, 7, "all but the reported kernel");
         verify(item("delayedRows").visible);
         verify(item("reportedRows").visible);
-        verify(item("heldSentence").text.indexOf("8 updates") >= 0, item("heldSentence").text);
+        verify(item("heldSentence").text.indexOf("11 updates") >= 0, item("heldSentence").text);
 
         const reasons = details(backend.plan.held);
-        compare(reasons.length, 8);
-        const kinds = ["new_boot_build", "same_source", "reported_boot_build", "new_series", "same_group", "depends_on_held"];
+        compare(reasons.length, 11);
+        const kinds = ["new_boot_build", "same_source", "reported_boot_build", "new_series", "same_group", "depends_on_held", "unsupported_gpu", "no_builder", "maintainer_changed", "base_devel"];
         for (const reason of reasons) {
             verify(reason !== "", "every package says why it waits");
             verify(!kinds.some(kind => reason.indexOf(kind) >= 0), "a reason shows a kind's raw name: " + reason);
@@ -140,6 +140,10 @@ TestCase {
         verify(details(backend.plan.delayed).some(reason => reason.startsWith("Starts the computer. Waits until")));
         verify(details(backend.plan.reported)[0].indexOf("#1199") >= 0);
         verify(details(backend.plan.delayed).some(reason => reason.startsWith("Begins the new 6.13 series")));
+        verify(reasons.some(reason => reason.endsWith("sudo chwd -i nvidia-dkms-580xx")));
+        verify(reasons.some(reason => reason.startsWith("The account saferupdate-build, which builds packages from the AUR, is missing.")));
+        verify(reasons.indexOf("Its maintainer in the AUR changed from original to newcomer. Review it, then accept the change or update it by hand.") >= 0);
+        compare(details(backend.plan.foreign), ["", "Built again for the new icu."]);
 
         item("heldSentence").linkActivated("held");
         const dialog = item("listDialog");
@@ -148,6 +152,35 @@ TestCase {
         compare(dialog.sections[0].packages, backend.plan.held);
         dialog.close();
         tryCompare(dialog, "visible", false);
+    }
+
+    function test_newsHoldsUntilAcknowledged() {
+        waitForPlan("news.plan.json");
+        const news = item("news");
+        verify(news.visible);
+        verify(news.text.indexOf(">Example 2.0 requires manual intervention</a>") >= 0, news.text);
+        verify(details(backend.plan.held).every(reason => reason.indexOf("“Example 2.0 requires manual intervention”") >= 0));
+        verify(!item("updateButton").visible, "nothing installs until it is acknowledged");
+        item("acknowledgeNews").trigger();
+        tryCompare(mock, "calls", ["AcknowledgeNews(https://archlinux.org/news/example-20-requires-manual-intervention/, local-odd)", "Check"]);
+        tryCompare(news, "visible", false);
+    }
+
+    function test_newMaintainersWaitUntilAccepted() {
+        waitForPlan("held.plan.json");
+        const message = item("newMaintainers");
+        verify(message.visible);
+        verify(message.text.indexOf("example-helper") >= 0, message.text);
+        item("acceptMaintainers").trigger();
+        tryCompare(mock, "calls", ["AcceptMaintainers(example-helper)", "Check"]);
+    }
+
+    function test_newsLinksOpenOnlyOnTheWeb() {
+        waitForPlan("news.plan.json");
+        const news = item("news");
+        verify(news.text.indexOf("<a href=\"https://") >= 0, news.text);
+        verify(news.text.indexOf("file:") < 0, news.text);
+        verify(news.text.indexOf("Local &amp; odd") >= 0, news.text);
     }
 
     function test_skipGatesUpdate() {
@@ -180,7 +213,9 @@ TestCase {
         verify(box.checked);
         mock.setPlan("held.plan.json");
         tryCompare(box, "checked", false);
-        mouseClick(box);
+        // The held plan is long enough that the box can be scrolled out of
+        // sight, where a mouse cannot reach it.
+        box.click();
         verify(box.checked);
         mock.setPlan("ready.plan.json");
         tryCompare(item("skipWait"), "visible", false);
@@ -192,6 +227,20 @@ TestCase {
         verify(!item("skipWait").visible);
         mouseClick(item("updateButton"));
         tryCompare(mock, "calls", ["Update(false)"]);
+    }
+
+    function test_moreInfoIsCentred() {
+        waitForPlan("waiting.plan.json");
+        item("skipWarning").linkActivated("more");
+        const dialog = item("moreInfo");
+        tryCompare(dialog, "opened", true);
+        const overlay = dialog.parent;
+        verify(dialog.width <= overlay.width * 0.85, "a dialog, not a band across the window");
+        verify(dialog.width <= dialog.maximumWidth, "no wider than it allows");
+        fuzzyCompare(dialog.x + dialog.width / 2, overlay.width / 2, 1);
+        fuzzyCompare(dialog.y + dialog.height / 2, overlay.height / 2, 1);
+        dialog.close();
+        tryCompare(dialog, "visible", false);
     }
 
     function test_lastRunLinks() {
@@ -263,6 +312,19 @@ TestCase {
         compare(backend.status.summary, "Restart to finish the update");
         verify(item("restartMessage").visible);
         verify(item("lastRunSentence").text.indexOf("12 updates") >= 0);
+    }
+
+    function test_buildsFromTheAurAreListedForReview() {
+        waitForLastRun("restart.last-run.json");
+        const sentence = item("lastRunSentence");
+        verify(sentence.text.indexOf("<a href=\"reviews\">1 build from the AUR</a>") >= 0, sentence.text);
+        sentence.linkActivated("reviews");
+        const dialog = item("listDialog");
+        tryCompare(dialog, "opened", true);
+        compare(dialog.sections[0].packages, backend.lastRun.reviews);
+        compare(details(backend.lastRun.reviews), ["/var/lib/saferupdate/aur/example-tool/1.4-1.diff"]);
+        dialog.close();
+        tryCompare(dialog, "visible", false);
     }
 
     function test_restartOutlastsLaterRuns() {

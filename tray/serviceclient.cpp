@@ -58,6 +58,7 @@ std::optional<ServiceClient::Step> stepFrom(const QString &step)
         {u"ranking_mirrors"_s, ServiceClient::Step::RankingMirrors},
         {u"checking"_s, ServiceClient::Step::Checking},
         {u"installing"_s, ServiceClient::Step::Installing},
+        {u"building"_s, ServiceClient::Step::Building},
     };
     const auto found = steps.constFind(step);
     return found == steps.cend() ? std::nullopt : std::optional(*found);
@@ -206,6 +207,20 @@ void ServiceClient::setSchedule(bool enabled, int time)
     call(Operation::SetSchedule, m_service->SetSchedule(enabled, QTime(0, 0).addSecs(time * 60).toString(scheduleFormat)));
 }
 
+void ServiceClient::acknowledgeNews(const QStringList &ids)
+{
+    call(Operation::AcknowledgeNews, m_service->AcknowledgeNews(ids), [this] {
+        check();
+    });
+}
+
+void ServiceClient::acceptMaintainers(const QStringList &names)
+{
+    call(Operation::AcceptMaintainers, m_service->AcceptMaintainers(names), [this] {
+        check();
+    });
+}
+
 void ServiceClient::onPropertiesChanged(const QString &interface, const QVariantMap &changed, const QStringList &invalidated)
 {
     if (interface != QLatin1StringView(ComGateironSaferUpdate1Interface::staticInterfaceName())) {
@@ -286,7 +301,7 @@ void ServiceClient::apply(const QVariantMap &properties)
     }
 }
 
-void ServiceClient::call(Operation operation, const QDBusPendingCall &pending)
+void ServiceClient::call(Operation operation, const QDBusPendingCall &pending, const std::function<void()> &succeeded)
 {
     setError({});
     if (!m_warnings.isEmpty() && (operation == Operation::Check || operation == Operation::Update)) {
@@ -296,11 +311,14 @@ void ServiceClient::call(Operation operation, const QDBusPendingCall &pending)
     if (m_pending++ == 0) {
         Q_EMIT pendingChanged();
     }
-    onReply(pending, [this, operation](QDBusPendingCallWatcher *watcher) {
+    onReply(pending, [this, operation, succeeded](QDBusPendingCallWatcher *watcher) {
         if (--m_pending == 0) {
             Q_EMIT pendingChanged();
         }
         if (!watcher->isError()) {
+            if (succeeded) {
+                succeeded();
+            }
             return;
         }
         const QString message = describe(operation, watcher->error());

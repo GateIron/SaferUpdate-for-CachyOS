@@ -41,6 +41,25 @@ QString detail(const QJsonObject &package)
     return {};
 }
 
+// Why a package from the AUR is built again, if it is.
+QString rebuilt(const QJsonObject &rebuild)
+{
+    const QString kind = rebuild.value(u"kind").toString();
+    if (kind == u"dropped") {
+        return i18nc("@info %1 is a package", "Built again for the new %1.", rebuild.value(u"library").toString());
+    }
+    if (kind == u"unresolved") {
+        return i18nc("@info %1 is a library file", "Built again: nothing installed provides %1.", rebuild.value(u"soname").toString());
+    }
+    if (kind == u"language") {
+        return i18nc("@info %1 is a language such as python, %2 its version",
+                     "Built again for %1 %2.",
+                     rebuild.value(u"package").toString(),
+                     rebuild.value(u"to").toString());
+    }
+    return {};
+}
+
 bool installs(const QJsonObject &entry)
 {
     return entry.value(u"status").toString() == u"install";
@@ -107,6 +126,16 @@ QStringList Plan::warnings() const
     return m_warnings;
 }
 
+QVariantList Plan::news() const
+{
+    return m_news;
+}
+
+QStringList Plan::newMaintainers() const
+{
+    return m_newMaintainers;
+}
+
 void Plan::load(const QString &json)
 {
     const QJsonObject plan = QJsonDocument::fromJson(json.toUtf8()).object();
@@ -115,6 +144,7 @@ void Plan::load(const QString &json)
     QList<PackageList::Package> ready;
     QList<PackageList::Package> foreign;
     QList<Holds::Held> held;
+    QStringList newMaintainers;
     if (m_valid) {
         for (const QJsonValue &value : plan.value(u"packages").toArray()) {
             const QJsonObject entry = value.toObject();
@@ -135,11 +165,17 @@ void Plan::load(const QString &json)
             const QJsonObject entry = value.toObject();
             const QString name = entry.value(u"name").toString();
             if (installs(entry)) {
-                foreign << PackageList::Package{name,
-                                                i18nc("@item a version change", "%1 → %2", entry.value(u"from").toString(), entry.value(u"version").toString()),
-                                                {}};
+                const QString version = entry.value(u"version").toString();
+                const QString from = entry.value(u"from").toString();
+                const QString versions = from == version ? version : i18nc("@item a version change", "%1 → %2", from, version);
+                foreign << PackageList::Package{name, versions, rebuilt(entry.value(u"rebuild").toObject())};
             } else {
-                held << Holds::Held{name, entry.value(u"version").toString(), entry.value(u"reason").toObject()};
+                const QJsonObject reason = entry.value(u"reason").toObject();
+                const QString kind = reason.value(u"kind").toString();
+                if (kind == u"maintainer_changed" || kind == u"co_maintainers_added") {
+                    newMaintainers << name;
+                }
+                held << Holds::Held{name, entry.value(u"version").toString(), reason};
             }
         }
     }
@@ -147,6 +183,8 @@ void Plan::load(const QString &json)
 
     m_created = m_valid ? QDateTime::fromSecsSinceEpoch(plan.value(u"created").toInteger()) : QDateTime();
     m_warnings = m_valid ? plan.value(u"warnings").toVariant().toStringList() : QStringList();
+    m_news = m_valid ? plan.value(u"news").toArray().toVariantList() : QVariantList();
+    m_newMaintainers = newMaintainers;
     m_liftedBySkip = holds.liftedBySkip;
     m_ready->setPackages(ready);
     m_foreign->setPackages(foreign);

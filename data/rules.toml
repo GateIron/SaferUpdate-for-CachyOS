@@ -121,6 +121,67 @@ glibc = { series = 2, holds = "everything" }
 systemd = { series = 1, holds = "everything" }
 mkinitcpio = { series = 1, holds = "everything" }
 
+# NVIDIA drops older cards from new driver series, and chwd lists the cards
+# each older series was the last to support. A new series of a driver
+# below that is past the last one for an NVIDIA card in the machine waits,
+# and names chwd's profile for the driver to install in its place. A list
+# that cannot be read (chwd not installed) is a warning, not a hold.
+[nvidia]
+drivers = ["nvidia-utils"]
+
+[[nvidia.legacy]]
+series = 580
+ids = "/var/lib/chwd/ids/nvidia-580.ids"
+instead = "nvidia-dkms-580xx"
+
+[[nvidia.legacy]]
+series = 470
+ids = "/var/lib/chwd/ids/nvidia-470.ids"
+instead = "nvidia-dkms-470xx"
+
+[[nvidia.legacy]]
+series = 390
+ids = "/var/lib/chwd/ids/nvidia-390.ids"
+instead = "nouveau"
+
+# Arch's news and CachyOS's announce updates that need a person's hands. An
+# item counts for recent_days after it is published when its title or text
+# has one of the phrases, as words of their own, in any case, and its title
+# names a package installed or offered ("kea >= 1:3.0.3-6 update requires
+# manual intervention"). Until it is acknowledged in the window, everything
+# waits, packages from the AUR too. A feed that cannot be read is a
+# warning, not a hold.
+[news]
+feeds = ["https://archlinux.org/feeds/news/", "https://cachyos.org/rss.xml"]
+recent_days = 30
+phrases = [
+    "manual intervention",
+    "intervention is required",
+    "breaking change",
+    "breaking changes",
+]
+
+# Packages no repository has, installed from the AUR, update once the rest
+# of the update has installed, and never after it fails. Each is cloned from
+# git, which must be https, and built by makepkg as the system account
+# saferupdate-build, which has no rights, in a sandbox: each package for
+# build_timeout_minutes at most, all of them for builds_timeout_minutes,
+# with build_memory_mib of memory and build_tasks processes and threads.
+# systemd has no limit on the disk a build writes; it shares /var. One whose
+# name ends in one of prebuilt_suffixes, or that needs nothing to build, is
+# built elsewhere, and waits when it is built on a package that waits; one
+# built here waits only when building it needs the new build of one. What
+# they need from the repositories installs with the rest of the update, and
+# what only building needed is removed after.
+[aur]
+info = "https://aur.archlinux.org/rpc/v5/info"
+git = "https://aur.archlinux.org"
+build_timeout_minutes = 60
+builds_timeout_minutes = 240
+build_memory_mib = 8192
+build_tasks = 4096
+prebuilt_suffixes = ["-bin"]
+
 # Checked before an update downloads anything. On batteries, it does not
 # start below min_battery percent. The root keeps spare_root_mib free beyond
 # what the update adds, for snapshots and hooks. When kernels install, /boot

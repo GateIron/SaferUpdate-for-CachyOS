@@ -57,6 +57,25 @@ glibc = { series = 2, holds = "everything" }
 systemd = { series = 1, holds = "everything" }
 mkinitcpio = { series = 1, holds = "everything" }
 
+# The corpus has no hardware, news or AUR to read.
+[nvidia]
+drivers = ["nvidia-utils"]
+legacy = []
+
+[news]
+feeds = []
+recent_days = 30
+phrases = ["manual intervention"]
+
+[aur]
+info = "https://aur.archlinux.org/rpc/v5/info"
+git = "https://aur.archlinux.org"
+build_timeout_minutes = 60
+builds_timeout_minutes = 240
+build_memory_mib = 8192
+build_tasks = 4096
+prebuilt_suffixes = ["-bin"]
+
 [checks]
 min_battery = 40
 spare_root_mib = 2048

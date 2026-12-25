@@ -130,6 +130,12 @@ void Notifier::onFailed(ServiceClient::Operation operation, const QString &messa
     case ServiceClient::Operation::SetSchedule:
         title = i18nc("@title notification", "The Schedule Was Not Changed");
         break;
+    case ServiceClient::Operation::AcknowledgeNews:
+        title = i18nc("@title notification", "The News Was Not Acknowledged");
+        break;
+    case ServiceClient::Operation::AcceptMaintainers:
+        title = i18nc("@title notification", "The New Maintainers Were Not Accepted");
+        break;
     }
     KNotification *notification = notify(u"problem"_s, title, message, u"update-high"_s);
     offerOpen(notification);

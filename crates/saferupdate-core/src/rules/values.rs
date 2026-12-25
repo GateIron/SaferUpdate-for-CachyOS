@@ -16,14 +16,8 @@ pub(super) struct DirectoryUrl(String);
 impl TryFrom<String> for DirectoryUrl {
     type Error = String;
 
-    fn try_from(mut url: String) -> Result<Self, String> {
-        let host = url
-            .strip_prefix("https://")
-            .and_then(|rest| rest.split('/').next())
-            .filter(|host| !host.is_empty());
-        if host.is_none() {
-            return Err(format!("{url:?} is not an HTTPS address"));
-        }
+    fn try_from(url: String) -> Result<Self, String> {
+        let HttpsUrl(mut url) = HttpsUrl::try_from(url)?;
         if !url.ends_with('/') {
             url.push('/');
         }
@@ -32,6 +26,34 @@ impl TryFrom<String> for DirectoryUrl {
 }
 
 impl Deref for DirectoryUrl {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+/// An HTTPS address.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "String")]
+pub(super) struct HttpsUrl(String);
+
+impl TryFrom<String> for HttpsUrl {
+    type Error = String;
+
+    fn try_from(url: String) -> Result<Self, String> {
+        let host = url
+            .strip_prefix("https://")
+            .and_then(|rest| rest.split('/').next())
+            .filter(|host| !host.is_empty());
+        if host.is_none() {
+            return Err(format!("{url:?} is not an HTTPS address"));
+        }
+        Ok(Self(url))
+    }
+}
+
+impl Deref for HttpsUrl {
     type Target = str;
 
     fn deref(&self) -> &str {

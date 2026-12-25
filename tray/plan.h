@@ -29,6 +29,12 @@ class Plan : public QObject
     Q_PROPERTY(int readyCount READ readyCount NOTIFY changed)
     Q_PROPERTY(int liftedBySkip READ liftedBySkip NOTIFY changed)
     Q_PROPERTY(QStringList warnings READ warnings NOTIFY changed)
+    // The news that asks for manual steps and holds everything until it is
+    // acknowledged: each item's id, title and link.
+    Q_PROPERTY(QVariantList news READ news NOTIFY changed)
+    // The packages from the AUR that wait for who now maintains them to be
+    // accepted.
+    Q_PROPERTY(QStringList newMaintainers READ newMaintainers NOTIFY changed)
 
 public:
     explicit Plan(QObject *parent = nullptr);
@@ -43,6 +49,8 @@ public:
     int readyCount() const;
     int liftedBySkip() const;
     QStringList warnings() const;
+    QVariantList news() const;
+    QStringList newMaintainers() const;
 
     // Reads the plan's JSON; anything else, an empty string included, is no plan.
     void load(const QString &json);
@@ -60,4 +68,6 @@ private:
     PackageList *m_reported;
     int m_liftedBySkip = 0;
     QStringList m_warnings;
+    QVariantList m_news;
+    QStringList m_newMaintainers;
 };

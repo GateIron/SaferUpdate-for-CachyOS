@@ -13,12 +13,15 @@
 //! newest builds that qualify and fit: the ones offered, when only another
 //! package held them back, or older ones from CachyOS's archive. Foreign
 //! packages are judged last, on what waits once the package manager has
-//! settled the upgrade. The rules decide only from what they are given,
-//! with the clock passed in.
+//! settled the upgrade. A news item that asks for manual steps, until it is
+//! acknowledged, holds everything, foreign packages too. The rules decide
+//! only from what they are given, with the clock passed in.
 
 mod boot;
 mod foreign;
 mod graph;
+mod news;
+mod nvidia;
 mod release;
 mod values;
 mod walkback;
@@ -29,12 +32,14 @@ pub(crate) use graph::Graph;
 use crate::Error;
 use crate::plan::HoldReason;
 use crate::planner::Replacement;
-use crate::sources::Sources;
+use crate::sources::{News, NewsItem, Sources};
 use boot::BootRules;
 use graph::Keeps;
+use news::NewsRules;
+use nvidia::NvidiaRules;
 use release::ReleaseRules;
 use serde::Deserialize;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::time::Duration;
 use std::{fs, io};
@@ -48,9 +53,43 @@ const BUILT_IN: &str = include_str!("../../../../data/rules.toml");
 pub struct Rules {
     boot: BootRules,
     releases: ReleaseRules,
+    nvidia: NvidiaRules,
+    news: NewsRules,
+    aur: Aur,
     checks: Checks,
     install: Install,
     schedule: Schedule,
+}
+
+/// How packages from the AUR update.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Aur {
+    /// The AUR's RPC interface, for package information.
+    info: values::HttpsUrl,
+    /// Where each package's build is cloned from, as `<git>/<base>.git`.
+    git: values::HttpsUrl,
+    /// The longest a package's build may take, in minutes.
+    build_timeout_minutes: u64,
+    /// The longest all of a run's builds may take together, in minutes.
+    builds_timeout_minutes: u64,
+    /// The most memory a build may use, in MiB.
+    build_memory_mib: u64,
+    /// The most processes and threads a build may run at once.
+    build_tasks: u32,
+    /// The endings of names of packages built elsewhere.
+    prebuilt_suffixes: Vec<String>,
+}
+
+/// What the builds from the AUR may take.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct BuildLimits {
+    /// Each package's build, all its steps together.
+    pub build: std::time::Duration,
+    /// All of a run's builds together.
+    pub run: std::time::Duration,
+    pub memory_mib: u64,
+    pub tasks: u32,
 }
 
 /// What is checked before an update installs.
@@ -92,6 +131,8 @@ pub(crate) struct Decisions {
     pub holds: BTreeMap<String, HoldReason>,
     /// The archived builds that install in place of boot packages that wait.
     pub archived: Vec<Replacement>,
+    /// What could not be checked.
+    pub warnings: Vec<String>,
 }
 
 impl Rules {
@@ -229,17 +270,82 @@ impl Rules {
         &self.releases.history
     }
 
+    /// The address the AUR answers for package information at.
+    pub(crate) fn aur_info_url(&self) -> &str {
+        &self.aur.info
+    }
+
+    /// Where each package's build is cloned from.
+    pub(crate) fn aur_git(&self) -> &str {
+        &self.aur.git
+    }
+
+    /// What each build from the AUR may take.
+    pub(crate) fn build_limits(&self) -> BuildLimits {
+        let minutes = |count: u64| std::time::Duration::from_secs(count.saturating_mul(60));
+        BuildLimits {
+            build: minutes(self.aur.build_timeout_minutes),
+            run: minutes(self.aur.builds_timeout_minutes),
+            memory_mib: self.aur.build_memory_mib,
+            tasks: self.aur.build_tasks,
+        }
+    }
+
+    /// How long a news item is read for, in seconds.
+    #[must_use]
+    pub fn news_window(&self) -> i64 {
+        self.news.window()
+    }
+
+    /// Whether a foreign package of this name is built elsewhere, by its
+    /// name alone.
+    pub(crate) fn is_prebuilt(&self, name: &str) -> bool {
+        self.aur
+            .prebuilt_suffixes
+            .iter()
+            .any(|suffix| name.ends_with(suffix.as_str()))
+    }
+
+    /// The recent news items that ask for manual steps with one of
+    /// `packages` and are not in `acknowledged`, with a warning for each
+    /// feed that cannot be read.
+    pub(crate) fn unread_news(
+        &self,
+        news: &mut dyn News,
+        now: i64,
+        acknowledged: &BTreeSet<String>,
+        packages: &BTreeSet<&str>,
+    ) -> (Vec<NewsItem>, Vec<String>) {
+        self.news.unread(news, now, acknowledged, packages)
+    }
+
     /// Decides which of the packages in `graph` wait as of `now`, in seconds
     /// since the Unix epoch, besides those `held` already.
+    /// While an item of `news` is unread, everything waits.
     pub(crate) fn decide(
         &self,
         graph: &Graph<'_>,
         sources: &mut Sources<'_>,
         now: i64,
         held: &BTreeMap<String, HoldReason>,
+        news: &[NewsItem],
     ) -> Decisions {
-        let issues = self.boot.read_tracker(graph, sources.tracker);
         let mut holds = held.clone();
+        let mut warnings = Vec::new();
+        if let Some(item) = news.first() {
+            graph.hold_all(&mut holds, |_| HoldReason::UnreadNews {
+                title: item.title.clone(),
+                link: item.link.clone(),
+            });
+            return Decisions {
+                holds,
+                archived: Vec::new(),
+                warnings,
+            };
+        }
+        let issues = self.boot.read_tracker(graph, sources.tracker);
+        self.nvidia
+            .nominate(graph, sources.hardware, &mut holds, &mut warnings);
         self.boot.nominate(graph, issues.as_ref(), now, &mut holds);
         self.releases
             .nominate(graph, sources.history, now, &mut holds);
@@ -254,6 +360,7 @@ impl Rules {
             return Decisions {
                 holds,
                 archived: Vec::new(),
+                warnings,
             };
         }
         let expand = |holds: &mut BTreeMap<String, HoldReason>, keeps: &Keeps<'_>| {
@@ -265,10 +372,15 @@ impl Rules {
             return Decisions {
                 holds,
                 archived: Vec::new(),
+                warnings,
             };
         };
-        self.boot
-            .walk_back(graph, &holds, expand, issues, sources.archive, now)
+        Decisions {
+            warnings,
+            ..self
+                .boot
+                .walk_back(graph, &holds, expand, issues, sources.archive, now)
+        }
     }
 }
 

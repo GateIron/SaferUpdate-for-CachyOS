@@ -17,6 +17,7 @@ use saferupdate_core::apply::{Progress, Step, Target, Update};
 use saferupdate_core::plan::Plan;
 use saferupdate_core::record::{LastRun, Outcome};
 use saferupdate_core::rules::Rules;
+use saferupdate_core::sources::{Acknowledged, Maintainers, Seen};
 use saferupdate_core::web::Web;
 use std::fs;
 use std::io;
@@ -181,6 +182,71 @@ impl Service {
         Ok(tested?)
     }
 
+    async fn acknowledge_news(
+        &self,
+        ids: Vec<String>,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] connection: &Connection,
+    ) -> Result<(), Error> {
+        let _call = self
+            .admit(connection, &header, Action::AcknowledgeNews)
+            .await?;
+        let target = self.settings.target.clone();
+        let window = self.settings.rules.news_window();
+        blocking::unblock(move || {
+            let plan = Plan::read(&target.plan())
+                .map_err(|error| Error::failed("cannot read the plan", error.to_string()))?;
+            let path = target.acknowledged();
+            let mut acknowledged = Acknowledged::load(&path);
+            acknowledged.add(plan.news().iter().filter(|item| ids.contains(&item.id)));
+            acknowledged.forget_before(i64::try_from(now()).unwrap_or(i64::MAX) - window);
+            acknowledged.save(&path).map_err(|error| {
+                Error::failed(
+                    "cannot keep the news acknowledged",
+                    format!("{}: {error}", path.display()),
+                )
+            })
+        })
+        .await
+    }
+
+    async fn accept_maintainers(
+        &self,
+        names: Vec<String>,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] connection: &Connection,
+    ) -> Result<(), Error> {
+        let _call = self
+            .admit(connection, &header, Action::AcceptMaintainers)
+            .await?;
+        let target = self.settings.target.clone();
+        blocking::unblock(move || {
+            let plan = Plan::read(&target.plan())
+                .map_err(|error| Error::failed("cannot read the plan", error.to_string()))?;
+            let path = target.maintainers();
+            let mut maintainers = Maintainers::load(&path);
+            for update in plan
+                .maintainer_changes()
+                .filter(|update| names.contains(&update.name))
+            {
+                let seen = Seen {
+                    maintainer: update.maintainer.clone(),
+                    comaintainers: update.comaintainers.clone(),
+                    version: update.from.clone(),
+                    rebuilt: None,
+                };
+                maintainers.packages.insert(update.name.clone(), seen);
+            }
+            maintainers.save(&path).map_err(|error| {
+                Error::failed(
+                    "cannot keep the maintainers accepted",
+                    format!("{}: {error}", path.display()),
+                )
+            })
+        })
+        .await
+    }
+
     #[zbus(property)]
     fn state(&self) -> String {
         self.activity.state().name().to_owned()
@@ -323,8 +389,21 @@ impl Service {
                 self.settings.rules.clone(),
                 |update, web| {
                     let mut plan = update.plan(web.sources())?;
-                    for unavailable in web.unavailable() {
-                        plan.warn(chain(unavailable));
+                    // What the rules already warned of, with what came of it,
+                    // is not said twice.
+                    let unsaid: Vec<String> = web
+                        .unavailable()
+                        .into_iter()
+                        .filter(|unavailable| {
+                            !plan
+                                .warnings()
+                                .iter()
+                                .any(|warning| warning.contains(&unavailable.location))
+                        })
+                        .map(|unavailable| chain(unavailable))
+                        .collect();
+                    for warning in unsaid {
+                        plan.warn(warning);
                     }
                     Ok::<_, saferupdate_core::Error>(plan)
                 },
@@ -355,7 +434,9 @@ impl Service {
                 update.run(web.sources())
             })
             .await;
-        if record.outcome == Outcome::Installed {
+        // A run that failed partway may still have changed packages.
+        let changed = !record.installed.is_empty() || !record.removed.is_empty();
+        if changed {
             match fs::remove_file(self.settings.target.plan()) {
                 Err(error) if error.kind() != io::ErrorKind::NotFound => {
                     let _ = Self::warning(emitter, &format!("cannot remove the old plan: {error}"))
@@ -366,7 +447,7 @@ impl Service {
             self.plan_invalidate(emitter).await?;
         }
         self.last_run_invalidate(emitter).await?;
-        if record.outcome == Outcome::Installed {
+        if changed {
             self.restart_needed_changed(emitter).await?;
         }
         match record.outcome {
@@ -523,6 +604,7 @@ fn step_name(step: Step) -> Option<&'static str> {
         Step::RankingMirrors => "ranking_mirrors",
         Step::Checking => "checking",
         Step::Installing => "installing",
+        Step::Building => "building",
         _ => return None,
     })
 }

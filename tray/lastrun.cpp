@@ -45,6 +45,7 @@ LastRun::LastRun(QObject *parent)
     , m_held(new PackageList(this))
     , m_delayed(new PackageList(this))
     , m_reported(new PackageList(this))
+    , m_reviews(new PackageList(this))
 {
 }
 
@@ -93,6 +94,11 @@ PackageList *LastRun::reported() const
     return m_reported;
 }
 
+PackageList *LastRun::reviews() const
+{
+    return m_reviews;
+}
+
 QStringList LastRun::errors() const
 {
     return m_errors;
@@ -107,6 +113,7 @@ void LastRun::load(const QString &json)
 
     QList<PackageList::Package> installed;
     QList<Holds::Held> held;
+    QList<PackageList::Package> reviews;
     if (m_valid) {
         for (const QJsonValue &value : record.value(u"installed").toArray()) {
             const QJsonObject package = value.toObject();
@@ -120,6 +127,10 @@ void LastRun::load(const QString &json)
             const QJsonObject package = value.toObject();
             held << Holds::Held{package.value(u"name").toString(), package.value(u"version").toString(), package.value(u"reason").toObject()};
         }
+        for (const QJsonValue &value : record.value(u"reviews").toArray()) {
+            const QJsonObject review = value.toObject();
+            reviews << PackageList::Package{review.value(u"name").toString(), review.value(u"version").toString(), review.value(u"changes").toString()};
+        }
     }
     const Holds::Breakdown holds = Holds::breakDown(held);
 
@@ -132,6 +143,7 @@ void LastRun::load(const QString &json)
     m_held->setPackages(holds.all);
     m_delayed->setPackages(holds.delayed);
     m_reported->setPackages(holds.reported);
+    m_reviews->setPackages(reviews);
     Q_EMIT changed();
 }
 

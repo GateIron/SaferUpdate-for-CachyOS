@@ -59,6 +59,13 @@ ColumnLayout {
                                             coreCount, heldLink));
             }
         }
+        const reviews = lastRun.reviews.count;
+        if (reviews > 0) {
+            sentences.push(KI18n.i18ncp("@info",
+                                        "What changed in the <a href=\"reviews\">%1 build from the AUR</a> is kept for you to review.",
+                                        "What changed in the <a href=\"reviews\">%1 builds from the AUR</a> is kept for you to review.",
+                                        reviews));
+        }
         return sentences.join(" ");
     }
 
@@ -69,6 +76,9 @@ ColumnLayout {
             break;
         case "held":
             listRequested(KI18n.i18nc("@title:window", "Held"), [{ title: "", packages: lastRun.held }]);
+            break;
+        case "reviews":
+            listRequested(KI18n.i18nc("@title:window", "Builds from the AUR"), [{ title: "", packages: lastRun.reviews }]);
             break;
         case "core":
             listRequested(KI18n.i18nc("@title:window", "Core Components Being Validated"), [

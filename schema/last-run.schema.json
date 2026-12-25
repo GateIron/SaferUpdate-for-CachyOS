@@ -57,6 +57,14 @@
       "description": "Whether the machine must restart for what installed to take effect: the running kernel's package, or a package the rules name as starting the machine, changed.",
       "type": "boolean"
     },
+    "reviews": {
+      "description": "What changed in the build of each update from the AUR it installed, for a person to review. A record from before these were listed has none.",
+      "type": "array",
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/Review"
+      }
+    },
     "started": {
       "description": "When the run started, in seconds since the Unix epoch.",
       "type": "integer",
@@ -483,6 +491,183 @@
             "waits_for",
             "dependency"
           ]
+        },
+        {
+          "description": "A news item asks for manual steps with this update, and has not been acknowledged.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "unread_news"
+            },
+            "link": {
+              "description": "Where it is read.",
+              "type": "string"
+            },
+            "title": {
+              "description": "The item's title.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "title",
+            "link"
+          ]
+        },
+        {
+          "description": "This driver series no longer supports a graphics card in the machine.",
+          "type": "object",
+          "properties": {
+            "device": {
+              "description": "The card, as `vendor:device` in hexadecimal.",
+              "type": "string"
+            },
+            "instead": {
+              "description": "chwd's profile for the last driver that supports it, to install in its place.",
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "unsupported_gpu"
+            },
+            "series": {
+              "description": "The series, such as `590`.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "series",
+            "device",
+            "instead"
+          ]
+        },
+        {
+          "description": "Its maintainer in the AUR is not the one seen when the version installed was: the new one's build is reviewed by a person first.",
+          "type": "object",
+          "properties": {
+            "from": {
+              "description": "The one seen before, or none when it was orphaned.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "kind": {
+              "type": "string",
+              "const": "maintainer_changed"
+            },
+            "to": {
+              "description": "The one now.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "to"
+          ]
+        },
+        {
+          "description": "It has co-maintainers in the AUR not seen when the version installed was, who can change its build as much as its maintainer can.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "co_maintainers_added"
+            },
+            "names": {
+              "description": "Those not seen before.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "kind",
+            "names"
+          ]
+        },
+        {
+          "description": "No one maintains it in the AUR, so anyone may adopt it and change its build.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "orphaned"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "description": "Building it needs a package that only the AUR has, which is not installed: SaferUpdate builds updates, never what is new.",
+          "type": "object",
+          "properties": {
+            "dependency": {
+              "description": "The dependency, as it is stated.",
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "needs_from_aur"
+            }
+          },
+          "required": [
+            "kind",
+            "dependency"
+          ]
+        },
+        {
+          "description": "Its build in the AUR is not the one planned, as the run found just before building it: it waits until the next plan.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "changed_in_aur"
+            },
+            "now": {
+              "description": "What changed.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "now"
+          ]
+        },
+        {
+          "description": "Its .SRCINFO, which says what it builds and with which keys, does not agree with its PKGBUILD.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "srcinfo_differs"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "description": "It is built with something this machine lacks.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "no_builder"
+            },
+            "missing": {
+              "description": "What is missing.",
+              "$ref": "#/$defs/Missing"
+            }
+          },
+          "required": [
+            "kind",
+            "missing"
+          ]
         }
       ]
     },
@@ -509,6 +694,26 @@
       "required": [
         "name",
         "version"
+      ]
+    },
+    "Missing": {
+      "description": "What building the updates from the AUR needs that a machine can lack.",
+      "oneOf": [
+        {
+          "description": "The system account builds run as, which the package's sysusers file makes.",
+          "type": "string",
+          "const": "account"
+        },
+        {
+          "description": "git, which fetches the build from the AUR.",
+          "type": "string",
+          "const": "git"
+        },
+        {
+          "description": "base-devel, which makepkg builds with.",
+          "type": "string",
+          "const": "base_devel"
+        }
       ]
     },
     "Need": {
@@ -543,7 +748,7 @@
           "const": "nothing_to_install"
         },
         {
-          "description": "It was asked to stop before anything installed, and nothing did.",
+          "description": "It was asked to stop: before anything installed, and nothing did, or while the updates from the AUR built, and what installed is listed.",
           "type": "string",
           "const": "cancelled"
         },
@@ -575,6 +780,29 @@
       "required": [
         "name",
         "version"
+      ]
+    },
+    "Review": {
+      "description": "What changed in the build of an update from the AUR since the last one built, or in all of it when none was.",
+      "type": "object",
+      "properties": {
+        "changes": {
+          "description": "The changes, as a diff.",
+          "type": "string"
+        },
+        "name": {
+          "description": "The package's name.",
+          "type": "string"
+        },
+        "version": {
+          "description": "The version built.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "version",
+        "changes"
       ]
     }
   }

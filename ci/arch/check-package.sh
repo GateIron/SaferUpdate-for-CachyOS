@@ -52,6 +52,9 @@ test -f /usr/share/saferupdate/rules.toml
 test -f /usr/share/dbus-1/system-services/com.gateiron.SaferUpdate1.service
 test -f /usr/share/dbus-1/system.d/com.gateiron.SaferUpdate1.conf
 test -f /usr/share/polkit-1/actions/com.gateiron.saferupdate.policy
+# pacman's hook makes the build account as the package installs.
+getent passwd saferupdate-build | grep -q ':/usr/bin/nologin$'
+if id -nG saferupdate-build | grep -qw -e wheel -e root; then exit 1; fi
 test -e /usr/lib/systemd/system/timers.target.wants/saferupdate-check.timer
 test -e /usr/lib/systemd/system/timers.target.wants/saferupdate-mirrors.timer
 systemd-analyze verify --man=no /usr/lib/systemd/system/saferupdated.service \
@@ -65,5 +68,6 @@ test ! -e /usr/share/saferupdate
 test ! -e /usr/lib/systemd/system/saferupdated.service
 test ! -e /usr/lib/systemd/system/timers.target.wants/saferupdate-check.timer
 test ! -e /usr/share/polkit-1/actions/com.gateiron.saferupdate.policy
+test ! -e /usr/lib/sysusers.d/saferupdate.conf
 
 echo "package checked: $(basename "$package")"

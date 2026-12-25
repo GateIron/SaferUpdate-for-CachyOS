@@ -36,6 +36,14 @@
       "description": "The version of this format, which changes only when a reader would misread it.",
       "const": 1
     },
+    "news": {
+      "description": "The news items that ask for manual steps and have not been acknowledged: until they are, everything waits. A plan from before these were listed has none.",
+      "type": "array",
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/NewsItem"
+      }
+    },
     "packages": {
       "description": "Every package the upgrade would change, by name.",
       "type": "array",
@@ -113,13 +121,60 @@
         "published"
       ]
     },
+    "Built": {
+      "description": "How a foreign package is built.",
+      "oneOf": [
+        {
+          "description": "Built here from source.",
+          "type": "string",
+          "const": "here"
+        },
+        {
+          "description": "Built elsewhere, such as a `-bin` package or a release download, and only packaged here.",
+          "type": "string",
+          "const": "prebuilt"
+        }
+      ]
+    },
     "ForeignEntry": {
       "description": "An update to a foreign package, and what is decided for it.",
       "type": "object",
       "properties": {
+        "base": {
+          "description": "The source package it is built from, which names its repository in the AUR.",
+          "type": "string",
+          "default": ""
+        },
+        "built": {
+          "description": "Whether it is built from source here, or packages a build made elsewhere.",
+          "$ref": "#/$defs/Built"
+        },
+        "comaintainers": {
+          "description": "Its co-maintainers in the AUR.",
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "uniqueItems": true
+        },
         "from": {
           "description": "The version installed now.",
           "type": "string"
+        },
+        "last_modified": {
+          "description": "When it last changed in the AUR, in seconds since the Unix epoch.",
+          "type": "integer",
+          "format": "int64",
+          "default": 0
+        },
+        "maintainer": {
+          "description": "Its maintainer in the AUR, or none when it is orphaned.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
         },
         "name": {
           "description": "The package's name.",
@@ -129,75 +184,53 @@
           "description": "Where the update comes from, such as `aur`.",
           "type": "string"
         },
+        "rebuild": {
+          "description": "Why it is built again, when it is. A plan from before these were listed has none.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Rebuild"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "version": {
           "description": "The version that would be installed.",
           "type": "string"
         }
       },
-      "allOf": [
+      "oneOf": [
         {
-          "oneOf": [
-            {
-              "description": "Built here from source.",
-              "type": "object",
-              "properties": {
-                "built": {
-                  "type": "string",
-                  "const": "here"
-                }
-              },
-              "required": [
-                "built"
-              ]
-            },
-            {
-              "description": "Built elsewhere, such as a `-bin` package or a release download.",
-              "type": "object",
-              "properties": {
-                "built": {
-                  "type": "string",
-                  "const": "prebuilt"
-                }
-              },
-              "required": [
-                "built"
-              ]
+          "description": "It installs with this update.",
+          "type": "object",
+          "properties": {
+            "status": {
+              "type": "string",
+              "const": "install"
             }
+          },
+          "required": [
+            "status"
           ]
         },
         {
-          "oneOf": [
-            {
-              "description": "It installs with this update.",
-              "type": "object",
-              "properties": {
-                "status": {
-                  "type": "string",
-                  "const": "install"
-                }
-              },
-              "required": [
-                "status"
-              ]
+          "description": "It waits.",
+          "type": "object",
+          "properties": {
+            "reason": {
+              "description": "Why it waits.",
+              "$ref": "#/$defs/HoldReason"
             },
-            {
-              "description": "It waits.",
-              "type": "object",
-              "properties": {
-                "reason": {
-                  "description": "Why it waits.",
-                  "$ref": "#/$defs/HoldReason"
-                },
-                "status": {
-                  "type": "string",
-                  "const": "hold"
-                }
-              },
-              "required": [
-                "status",
-                "reason"
-              ]
+            "status": {
+              "type": "string",
+              "const": "hold"
             }
+          },
+          "required": [
+            "status",
+            "reason"
           ]
         }
       ],
@@ -205,7 +238,8 @@
         "name",
         "version",
         "from",
-        "origin"
+        "origin",
+        "built"
       ]
     },
     "HoldReason": {
@@ -557,6 +591,203 @@
             "waits_for",
             "dependency"
           ]
+        },
+        {
+          "description": "A news item asks for manual steps with this update, and has not been acknowledged.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "unread_news"
+            },
+            "link": {
+              "description": "Where it is read.",
+              "type": "string"
+            },
+            "title": {
+              "description": "The item's title.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "title",
+            "link"
+          ]
+        },
+        {
+          "description": "This driver series no longer supports a graphics card in the machine.",
+          "type": "object",
+          "properties": {
+            "device": {
+              "description": "The card, as `vendor:device` in hexadecimal.",
+              "type": "string"
+            },
+            "instead": {
+              "description": "chwd's profile for the last driver that supports it, to install in its place.",
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "unsupported_gpu"
+            },
+            "series": {
+              "description": "The series, such as `590`.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "series",
+            "device",
+            "instead"
+          ]
+        },
+        {
+          "description": "Its maintainer in the AUR is not the one seen when the version installed was: the new one's build is reviewed by a person first.",
+          "type": "object",
+          "properties": {
+            "from": {
+              "description": "The one seen before, or none when it was orphaned.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "kind": {
+              "type": "string",
+              "const": "maintainer_changed"
+            },
+            "to": {
+              "description": "The one now.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "to"
+          ]
+        },
+        {
+          "description": "It has co-maintainers in the AUR not seen when the version installed was, who can change its build as much as its maintainer can.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "co_maintainers_added"
+            },
+            "names": {
+              "description": "Those not seen before.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "kind",
+            "names"
+          ]
+        },
+        {
+          "description": "No one maintains it in the AUR, so anyone may adopt it and change its build.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "orphaned"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "description": "Building it needs a package that only the AUR has, which is not installed: SaferUpdate builds updates, never what is new.",
+          "type": "object",
+          "properties": {
+            "dependency": {
+              "description": "The dependency, as it is stated.",
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "needs_from_aur"
+            }
+          },
+          "required": [
+            "kind",
+            "dependency"
+          ]
+        },
+        {
+          "description": "Its build in the AUR is not the one planned, as the run found just before building it: it waits until the next plan.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "changed_in_aur"
+            },
+            "now": {
+              "description": "What changed.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "now"
+          ]
+        },
+        {
+          "description": "Its .SRCINFO, which says what it builds and with which keys, does not agree with its PKGBUILD.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "srcinfo_differs"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "description": "It is built with something this machine lacks.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "no_builder"
+            },
+            "missing": {
+              "description": "What is missing.",
+              "$ref": "#/$defs/Missing"
+            }
+          },
+          "required": [
+            "kind",
+            "missing"
+          ]
+        }
+      ]
+    },
+    "Missing": {
+      "description": "What building the updates from the AUR needs that a machine can lack.",
+      "oneOf": [
+        {
+          "description": "The system account builds run as, which the package's sysusers file makes.",
+          "type": "string",
+          "const": "account"
+        },
+        {
+          "description": "git, which fetches the build from the AUR.",
+          "type": "string",
+          "const": "git"
+        },
+        {
+          "description": "base-devel, which makepkg builds with.",
+          "type": "string",
+          "const": "base_devel"
         }
       ]
     },
@@ -576,6 +807,35 @@
       "required": [
         "dependency",
         "needed_by"
+      ]
+    },
+    "NewsItem": {
+      "description": "An item in a news feed.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "description": "What identifies it for good: its guid, or else its link.",
+          "type": "string"
+        },
+        "link": {
+          "description": "Where it is read.",
+          "type": "string"
+        },
+        "published": {
+          "description": "When it was published, in seconds since the Unix epoch.",
+          "type": "integer",
+          "format": "int64"
+        },
+        "title": {
+          "description": "Its title.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "link",
+        "published"
       ]
     },
     "PlanEntry": {
@@ -706,6 +966,85 @@
         "build_date",
         "download_size",
         "replaces"
+      ]
+    },
+    "Rebuild": {
+      "description": "Why a foreign package is built again.",
+      "oneOf": [
+        {
+          "description": "A library that installs drops a soname it links.",
+          "type": "object",
+          "properties": {
+            "declared": {
+              "description": "Whether the package declares it as a dependency, which libalpm then takes as installed while the library installs.",
+              "type": "boolean"
+            },
+            "kind": {
+              "type": "string",
+              "const": "dropped"
+            },
+            "library": {
+              "description": "The library's package.",
+              "type": "string"
+            },
+            "soname": {
+              "description": "The soname, as the library's installed build provides it, such as `libicuuc.so=76-64`.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "library",
+            "soname",
+            "declared"
+          ]
+        },
+        {
+          "description": "It links a library that nothing installed provides, as a library installed before, or a rebuild that failed, leaves it.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "unresolved"
+            },
+            "soname": {
+              "description": "The library's file name, such as `libicuuc.so.76`.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "soname"
+          ]
+        },
+        {
+          "description": "Its files are in the directory of a version of a language other than the one installed, or installing.",
+          "type": "object",
+          "properties": {
+            "from": {
+              "description": "The version its files are for, such as `3.13`.",
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "language"
+            },
+            "package": {
+              "description": "The language's package, such as `python`.",
+              "type": "string"
+            },
+            "to": {
+              "description": "The version installed, or installing.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "package",
+            "from",
+            "to"
+          ]
+        }
       ]
     }
   }

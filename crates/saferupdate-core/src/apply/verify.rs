@@ -7,7 +7,7 @@
 //! what those replace. libalpm prepares the transaction on databases that
 //! may have moved since the plan was made.
 
-use crate::plan::{Plan, Status};
+use crate::plan::{ForeignUpdate, Plan, Status};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
@@ -36,6 +36,32 @@ impl fmt::Display for Build {
 }
 
 impl Expected {
+    /// The updates from the AUR in `updates`, from the files built.
+    pub(super) fn built<'u>(updates: impl IntoIterator<Item = &'u ForeignUpdate>) -> Self {
+        let installs = updates
+            .into_iter()
+            .map(|update| {
+                let build = Build {
+                    version: update.version.clone(),
+                    repository: None,
+                };
+                (update.name.clone(), build)
+            })
+            .collect();
+        Self {
+            installs,
+            removes: BTreeSet::new(),
+        }
+    }
+
+    /// The packages `names`, removed.
+    pub(super) fn removing(names: &[String]) -> Self {
+        Self {
+            installs: BTreeMap::new(),
+            removes: names.iter().cloned().collect(),
+        }
+    }
+
     pub(super) fn of(plan: &Plan) -> Self {
         let mut installs = BTreeMap::new();
         let mut removes = BTreeSet::new();

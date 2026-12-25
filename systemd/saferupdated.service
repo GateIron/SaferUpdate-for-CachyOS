@@ -17,14 +17,16 @@ StateDirectory=saferupdate
 CacheDirectory=saferupdate
 # A stop cancels the update at once if nothing has installed yet. Once
 # packages install, it finishes however long it takes: stopped partway, it
-# would leave the machine half updated. Only the service is told to stop,
+# would leave the machine half updated. Only the builds from the AUR, which
+# come after, stop; the next check finds what they left to build again. Only the service is told to stop,
 # never a scriptlet it runs.
 KillMode=mixed
 TimeoutStopSec=infinity
 # Package scriptlets and hooks run inside this sandbox, and between them
 # they rebuild the initramfs and the boot loader, load kernel modules, set
-# kernel parameters, install setuid programs, mount the ESP and build in
-# home directories. So only what no install step needs is taken away.
+# kernel parameters, install setuid programs and mount the ESP; and builds
+# from the AUR start sandboxes of their own through systemd. So only what no
+# install step needs is taken away.
 LockPersonality=yes
 RestrictRealtime=yes
 SystemCallArchitectures=native

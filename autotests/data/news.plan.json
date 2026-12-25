@@ -1,0 +1,69 @@
+{
+  "format_version": 1,
+  "created": 1798191000,
+  "download_size": 0,
+  "packages": [
+    {
+      "name": "qt6-base",
+      "version": "6.13.0-1",
+      "repository": "extra",
+      "build_date": 1798018200,
+      "download_size": 1000000,
+      "replaces": [],
+      "change": "upgrade",
+      "from": "6.12.1-2",
+      "status": "hold",
+      "reason": {
+        "kind": "unread_news",
+        "title": "Example 2.0 requires manual intervention",
+        "link": "https://archlinux.org/news/example-20-requires-manual-intervention/"
+      }
+    },
+    {
+      "name": "qt6-declarative",
+      "version": "6.13.0-1",
+      "repository": "extra",
+      "build_date": 1798018200,
+      "download_size": 1000000,
+      "replaces": [],
+      "change": "upgrade",
+      "from": "6.12.1-1",
+      "status": "hold",
+      "reason": {
+        "kind": "unread_news",
+        "title": "Example 2.0 requires manual intervention",
+        "link": "https://archlinux.org/news/example-20-requires-manual-intervention/"
+      }
+    },
+    {
+      "name": "qt6-wayland",
+      "version": "6.13.0-1",
+      "repository": "extra",
+      "build_date": 1798018200,
+      "download_size": 1000000,
+      "replaces": [],
+      "change": "upgrade",
+      "from": "6.12.1-1",
+      "status": "hold",
+      "reason": {
+        "kind": "unread_news",
+        "title": "Example 2.0 requires manual intervention",
+        "link": "https://archlinux.org/news/example-20-requires-manual-intervention/"
+      }
+    }
+  ],
+  "news": [
+    {
+      "id": "https://archlinux.org/news/example-20-requires-manual-intervention/",
+      "title": "Example 2.0 requires manual intervention",
+      "link": "https://archlinux.org/news/example-20-requires-manual-intervention/",
+      "published": 1798100000
+    },
+    {
+      "id": "local-odd",
+      "title": "Local & odd",
+      "link": "file:///etc/hostname",
+      "published": 1798100000
+    }
+  ]
+}

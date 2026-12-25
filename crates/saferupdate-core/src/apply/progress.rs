@@ -48,6 +48,8 @@ pub enum Step {
     Checking,
     /// Installing. From here the run cannot be stopped.
     Installing,
+    /// Building and installing the updates from the AUR.
+    Building,
 }
 
 /// How far a download has come.

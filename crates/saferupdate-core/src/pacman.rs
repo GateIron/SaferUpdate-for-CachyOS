@@ -3,17 +3,18 @@
 
 //! pacman's databases, read through libalpm.
 
-use crate::Error;
 use crate::plan::{Change, Need, PendingUpgrade};
 use crate::planner::{
     Attempt, InstalledBuild, Kept, Offer, PackageManager, Pending, Problem, Relations, Replacement,
     Satisfiers,
 };
+use crate::{Error, elf};
 use alpm::{
     Alpm, AlpmList, Db, Dep, Depend, Package, PrepareData, Question, SigLevel, TransFlag, Usage,
 };
 use pacmanconf::Config;
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsStr;
 use std::ops::{Deref, DerefMut};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::symlink;
@@ -201,6 +202,7 @@ impl PackageManager for Pacman {
             .iter()
             .map(|offer| offer.package.name.as_str())
             .collect();
+        let syncdbs = transaction.syncdbs();
         let kept = localdb
             .pkgs()
             .iter()
@@ -208,6 +210,7 @@ impl PackageManager for Pacman {
             .map(|package| Kept {
                 name: package.name().to_owned(),
                 build: installed_build(package),
+                foreign: syncdbs.iter().all(|db| db.pkg(package.name()).is_err()),
             })
             .collect();
         Ok(Pending { offers, kept })
@@ -222,10 +225,15 @@ impl PackageManager for Pacman {
         held: &BTreeSet<String>,
         added: &BTreeMap<String, Need>,
         archived: &[Replacement],
+        assumed: &BTreeSet<String>,
     ) -> Result<Attempt, Error> {
         let mut ignored = self.configured.clone();
         ignored.packages.extend(held.iter().cloned());
-        let assumed: Vec<Depend> = archived.iter().flat_map(answers_for).collect();
+        let assumed: Vec<Depend> = archived
+            .iter()
+            .flat_map(answers_for)
+            .chain(assumed.iter().map(|soname| Depend::new(soname.as_str())))
+            .collect();
         let mut transaction = Transaction::begin(&mut self.alpm, &ignored, &assumed)?;
         transaction.sysupgrade()?;
         transaction.add(added.keys())?;
@@ -282,6 +290,60 @@ impl PackageManager for Pacman {
             }
         }
         Satisfiers { exact, providers }
+    }
+
+    fn links(&self, package: &str) -> BTreeSet<String> {
+        let Ok(installed) = self.alpm.localdb().pkg(package) else {
+            return BTreeSet::new();
+        };
+        let root = Path::new(OsStr::from_bytes(self.alpm.root().as_bytes()));
+        installed
+            .files()
+            .files()
+            .iter()
+            .filter(|file| !file.name().ends_with(b"/"))
+            .filter_map(|file| elf::needed(&root.join(OsStr::from_bytes(file.name()))).ok())
+            .flatten()
+            .collect()
+    }
+
+    fn files(&self, package: &str) -> Vec<String> {
+        let Ok(installed) = self.alpm.localdb().pkg(package) else {
+            return Vec::new();
+        };
+        installed
+            .files()
+            .files()
+            .iter()
+            .map(|file| String::from_utf8_lossy(file.name()).into_owned())
+            .collect()
+    }
+
+    /// Those of every package, and those in the loader's own directories,
+    /// where a library no package owns, such as one a vendor's installer
+    /// put there, still serves.
+    fn libraries(&self) -> BTreeSet<String> {
+        let root = Path::new(OsStr::from_bytes(self.alpm.root().as_bytes()));
+        let packaged = self
+            .alpm
+            .localdb()
+            .pkgs()
+            .iter()
+            .flat_map(|package| package.files().files().iter())
+            .filter_map(|file| file.name().rsplit(|&byte| byte == b'/').next())
+            .map(|name| OsStr::from_bytes(name).to_owned())
+            .collect::<Vec<_>>();
+        let unpackaged = ["usr/lib", "usr/lib32", "usr/local/lib"]
+            .into_iter()
+            .filter_map(|dir| fs::read_dir(root.join(dir)).ok())
+            .flatten()
+            .filter_map(|entry| Some(entry.ok()?.file_name()));
+        packaged
+            .into_iter()
+            .chain(unpackaged)
+            .filter(|name| name.as_bytes().windows(3).any(|part| part == b".so"))
+            .map(|name| name.to_string_lossy().into_owned())
+            .collect()
     }
 }
 

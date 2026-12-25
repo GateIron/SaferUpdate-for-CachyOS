@@ -13,16 +13,17 @@ use pacmanconf::{Config, Repository};
 use saferupdate_core::apply::{Cancel, Target};
 use saferupdate_core::pacman::Pacman;
 use saferupdate_core::plan::{
-    ArchivedBuild, ForeignUpdate, HoldReason, PendingUpgrade, Plan, PlanEntry, Status,
+    ArchivedBuild, ForeignEntry, HoldReason, PendingUpgrade, Plan, PlanEntry, Status,
 };
-use saferupdate_core::planner::{self, Relations};
+use saferupdate_core::planner::{self, Local, Relations};
 use saferupdate_core::rules::Rules;
 use saferupdate_core::sources::{
-    Archive, History, Issue, Published, Sources, Tracker, Unavailable,
+    Archive, Aur, AurPackage, Hardware, History, Issue, News, NewsItem, PciDevice, Published,
+    Sources, Tracker, Unavailable,
 };
 use signal_hook::consts::SIGINT;
 use signal_hook::iterator::Signals;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::fs;
 use std::io::{self, BufRead, BufReader, Write as _};
@@ -39,6 +40,9 @@ pub const BUILD_DATE: i64 = 1_766_000_000;
 
 /// What every package here takes to download.
 pub const DOWNLOAD_SIZE: u64 = 4096;
+
+/// Who maintains every package in the AUR here, unless a test says.
+pub const MAINTAINER: &str = "maintainer";
 
 /// When every plan here is made, in seconds since the Unix epoch.
 pub const CREATED: u64 = 1_766_100_000;
@@ -62,6 +66,7 @@ pub struct Pkg {
     groups: Vec<String>,
     base: Option<String>,
     build_date: i64,
+    install_date: Option<i64>,
     files: Vec<String>,
     contents: Vec<(String, Vec<u8>)>,
     claimed_size: Option<u64>,
@@ -79,6 +84,7 @@ pub fn pkg(name: &str, version: &str) -> Pkg {
         groups: Vec::new(),
         base: None,
         build_date: BUILD_DATE,
+        install_date: None,
         files: Vec::new(),
         contents: Vec::new(),
         claimed_size: None,
@@ -130,6 +136,12 @@ impl Pkg {
 
     pub fn built(mut self, date: i64) -> Self {
         self.build_date = date;
+        self
+    }
+
+    /// Installed at `date`, as the local database records it.
+    pub fn installed_on(mut self, date: i64) -> Self {
+        self.install_date = Some(date);
         self
     }
 
@@ -283,6 +295,10 @@ impl Pkg {
         field("VERSION", std::slice::from_ref(&self.version));
         field("ARCH", &["any".to_owned()]);
         field("BUILDDATE", &[self.build_date.to_string()]);
+        if repo.is_none() {
+            let installed: Vec<String> = self.install_date.iter().map(i64::to_string).collect();
+            field("INSTALLDATE", &installed);
+        }
         field("GROUPS", &self.groups);
         field("DEPENDS", &self.depends);
         field("PROVIDES", &self.provides);
@@ -353,24 +369,36 @@ impl Machine {
     /// as shipped, with sources that know of no report, archived build or
     /// release.
     pub fn plan(&self) -> Plan {
-        self.plan_with(&Rules::default(), &mut Recorded::default(), Vec::new())
+        self.plan_with(&Rules::default(), &mut Recorded::default())
     }
 
-    /// The plan for this machine by `rules`, reading `sources`, with
-    /// updates to its foreign packages.
-    pub fn plan_with(
-        &self,
-        rules: &Rules,
-        sources: &mut Recorded,
-        foreign: Vec<ForeignUpdate>,
-    ) -> Plan {
+    /// The plan for this machine by `rules`, reading `sources`.
+    pub fn plan_with(&self, rules: &Rules, sources: &mut Recorded) -> Plan {
+        self.plan_settled(rules, sources, &mut Local::default())
+    }
+
+    /// The plan for this machine by `rules`, reading `sources`, with what
+    /// `local` settles.
+    pub fn plan_settled(&self, rules: &Rules, sources: &mut Recorded, local: &mut Local) -> Plan {
         let root = tempfile::tempdir().expect("a temporary directory");
         let db_path = root.path().join("db");
         self.write_dbs(&db_path);
+        self.write_files(root.path());
 
         let mut pacman =
             Pacman::open(&self.config(root.path(), &db_path)).expect("libalpm opens the databases");
-        checked_plan(&mut pacman, rules, sources, foreign)
+        checked_plan(&mut pacman, rules, sources, local)
+    }
+
+    /// The files of the installed packages, under `root`.
+    fn write_files(&self, root: &Path) {
+        for package in &self.installed {
+            for (path, contents) in &package.contents {
+                let path = root.join(path);
+                fs::create_dir_all(path.parent().unwrap()).unwrap();
+                fs::write(path, contents).unwrap();
+            }
+        }
     }
 
     /// The plan for this machine from a private copy of its sync databases,
@@ -395,7 +423,7 @@ impl Machine {
                 &mut pacman,
                 &Rules::default(),
                 &mut Recorded::default(),
-                Vec::new(),
+                &mut Local::default(),
             ),
             system_sync_unchanged: read_dir(&db_path.join("sync")) == system_sync,
             locks_left: [db_path.join("db.lck"), copy.join("db.lck")]
@@ -442,10 +470,16 @@ impl Machine {
             let dir = local.join(package.entry());
             fs::create_dir(&dir).unwrap();
             fs::write(dir.join("desc"), package.desc(false)).unwrap();
-            let files = if package.files.is_empty() {
+            let files: Vec<&str> = package
+                .files
+                .iter()
+                .chain(package.contents.iter().map(|(path, _)| path))
+                .map(String::as_str)
+                .collect();
+            let files = if files.is_empty() {
                 String::new()
             } else {
-                format!("%FILES%\n{}\n\n", package.files.join("\n"))
+                format!("%FILES%\n{}\n\n", files.join("\n"))
             };
             fs::write(dir.join("files"), files).unwrap();
         }
@@ -611,6 +645,11 @@ impl Machine {
             state_dir: path("state"),
             mountinfo: path("mountinfo"),
             power_supplies: path("power"),
+            build_account: "saferupdate-build".to_owned(),
+            // Builds run in systemd's sandbox where systemd runs, as in a
+            // container started with it, and plainly where it does not.
+            sandbox: Path::new("/run/systemd/system").is_dir(),
+            aur_git: None,
         };
         Sandbox {
             dir,
@@ -777,33 +816,46 @@ fn checked_plan(
     pacman: &mut Pacman,
     rules: &Rules,
     recorded: &mut Recorded,
-    foreign: Vec<ForeignUpdate>,
+    local: &mut Local,
 ) -> Plan {
     let created = SystemTime::UNIX_EPOCH + Duration::from_secs(CREATED);
-    let Recorded {
-        tracker,
-        archive,
-        history,
-        ..
-    } = recorded;
-    let sources = Sources {
-        tracker,
-        archive,
-        history,
-    };
-    let plan = planner::plan(pacman, rules, sources, foreign, created)
+    let plan = planner::plan(pacman, rules, recorded.sources(), local, created)
         .expect("the upgrade can be planned");
     assert_follows_schema(&plan);
     plan
 }
 
 /// What the sources answer in a test: the tracker's open issues, the
-/// archive's builds, and Arch's releases.
+/// archive's builds, Arch's releases, the AUR's packages, the news, and
+/// the machine's hardware.
 #[derive(Default)]
 pub struct Recorded {
     pub tracker: RecordedTracker,
     pub archive: RecordedArchive,
     pub history: RecordedHistory,
+    pub aur: RecordedAur,
+    pub news: RecordedNews,
+    pub hardware: RecordedHardware,
+}
+
+#[derive(Default)]
+pub struct RecordedAur {
+    packages: Vec<AurPackage>,
+    down: bool,
+}
+
+#[derive(Default)]
+pub struct RecordedNews {
+    items: BTreeMap<String, Vec<NewsItem>>,
+    down: bool,
+    /// How many times a feed was asked for.
+    pub reads: usize,
+}
+
+#[derive(Default)]
+pub struct RecordedHardware {
+    devices: Vec<PciDevice>,
+    lists: BTreeMap<PathBuf, BTreeSet<u16>>,
 }
 
 #[derive(Default)]
@@ -886,7 +938,111 @@ impl Recorded {
             tracker: &mut self.tracker,
             archive: &mut self.archive,
             history: &mut self.history,
+            aur: &mut self.aur,
+            news: &mut self.news,
+            hardware: &mut self.hardware,
         }
+    }
+
+    /// The AUR's answers, recorded from its RPC interface.
+    pub fn aur_answers(mut self, json: &str) -> Self {
+        #[derive(serde::Deserialize)]
+        struct Answer {
+            results: Vec<AurPackage>,
+        }
+        let answer: Answer = serde_json::from_str(json).expect("a recorded answer");
+        self.aur.packages.extend(answer.results);
+        self
+    }
+
+    /// A package the AUR has, built here unless it needs nothing to build,
+    /// maintained by [`MAINTAINER`].
+    pub fn in_aur(mut self, name: &str, version: &str, depends: &[&str], make: &[&str]) -> Self {
+        let list = |items: &[&str]| items.iter().map(|&item| item.to_owned()).collect();
+        self.aur.packages.push(AurPackage {
+            name: name.to_owned(),
+            package_base: name.to_owned(),
+            version: version.to_owned(),
+            depends: list(depends),
+            make_depends: list(make),
+            check_depends: Vec::new(),
+            maintainer: Some(MAINTAINER.to_owned()),
+            comaintainers: BTreeSet::new(),
+            last_modified: 0,
+        });
+        self
+    }
+
+    /// The package `name` the AUR has, with `names` as its co-maintainers.
+    pub fn comaintained_by(mut self, name: &str, names: &[&str]) -> Self {
+        let package = self
+            .aur
+            .packages
+            .iter_mut()
+            .find(|package| package.name == name);
+        package.expect("a package the AUR has").comaintainers =
+            names.iter().map(|&name| name.to_owned()).collect();
+        self
+    }
+
+    /// The package `name` the AUR has, maintained by `maintainer`, or
+    /// orphaned.
+    pub fn maintained_by(mut self, name: &str, maintainer: Option<&str>) -> Self {
+        let package = self
+            .aur
+            .packages
+            .iter_mut()
+            .find(|package| package.name == name);
+        package.expect("a package the AUR has").maintainer = maintainer.map(str::to_owned);
+        self
+    }
+
+    /// The package `name` the AUR has, built from the source package
+    /// `base`.
+    pub fn based_on(mut self, name: &str, base: &str) -> Self {
+        let package = self
+            .aur
+            .packages
+            .iter_mut()
+            .find(|package| package.name == name);
+        base.clone_into(&mut package.expect("a package the AUR has").package_base);
+        self
+    }
+
+    /// An AUR that cannot be read.
+    pub fn aur_down(mut self) -> Self {
+        self.aur.down = true;
+        self
+    }
+
+    /// The items of the feed at `url`.
+    pub fn feed(mut self, url: &str, items: Vec<NewsItem>) -> Self {
+        self.news.items.insert(url.to_owned(), items);
+        self
+    }
+
+    /// News that cannot be read.
+    pub fn news_down(mut self) -> Self {
+        self.news.down = true;
+        self
+    }
+
+    /// A device on the machine's PCI bus.
+    pub fn device(mut self, vendor: u16, device: u16, class: u32) -> Self {
+        self.hardware.devices.push(PciDevice {
+            vendor,
+            device,
+            class,
+        });
+        self
+    }
+
+    /// The device IDs listed in the file at `path`.
+    pub fn device_list(mut self, path: &str, ids: &[u16]) -> Self {
+        self.hardware
+            .lists
+            .insert(PathBuf::from(path), ids.iter().copied().collect());
+        self
     }
 
     /// A version Arch published at `date`.
@@ -941,6 +1097,40 @@ impl Archive for RecordedArchive {
     }
 }
 
+impl Aur for RecordedAur {
+    fn info(&mut self, names: &[String]) -> Result<Vec<AurPackage>, Unavailable> {
+        if self.down {
+            return Err(Unavailable::new("the AUR", "offline"));
+        }
+        Ok(self
+            .packages
+            .iter()
+            .filter(|package| names.contains(&package.name))
+            .cloned()
+            .collect())
+    }
+}
+
+impl News for RecordedNews {
+    fn items(&mut self, url: &str) -> Result<Vec<NewsItem>, Unavailable> {
+        self.reads += 1;
+        if self.down {
+            return Err(Unavailable::new(url, "offline"));
+        }
+        Ok(self.items.get(url).cloned().unwrap_or_default())
+    }
+}
+
+impl Hardware for RecordedHardware {
+    fn pci_devices(&mut self) -> Vec<PciDevice> {
+        self.devices.clone()
+    }
+
+    fn device_list(&mut self, path: &Path) -> Option<BTreeSet<u16>> {
+        self.lists.get(path).cloned()
+    }
+}
+
 impl History for RecordedHistory {
     fn published(&mut self, package: &str) -> Result<Vec<Published>, Unavailable> {
         Ok(self.published.get(package).cloned().unwrap_or_default())
@@ -966,6 +1156,20 @@ fn assert_follows_schema(plan: &Plan) {
 
 pub fn names(names: &[&str]) -> Vec<String> {
     names.iter().map(|&name| name.to_owned()).collect()
+}
+
+/// A foreign update in the plan, failing if it is not there.
+#[track_caller]
+pub fn foreign<'p>(plan: &'p Plan, name: &str) -> &'p ForeignEntry {
+    plan.foreign()
+        .iter()
+        .find(|entry| entry.update.name == name)
+        .unwrap_or_else(|| {
+            panic!(
+                "{name} should be in the plan, which has {:?}",
+                plan.foreign()
+            )
+        })
 }
 
 /// What installs for a package, failing if it waits or is not in the plan.

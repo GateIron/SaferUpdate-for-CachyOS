@@ -57,6 +57,17 @@ enum Command {
         #[command(subcommand)]
         action: MirrorsAction,
     },
+    /// Acknowledge the news the plan shows, having taken its steps, so
+    /// that it holds the update no more, and check again.
+    Acknowledge,
+    /// Accept who now maintains these packages from the AUR, having
+    /// reviewed their builds, so that their updates install, and check
+    /// again.
+    Accept {
+        /// The packages.
+        #[arg(required = true)]
+        names: Vec<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -125,6 +136,24 @@ fn run(command: Command) -> Result<()> {
         }
         Command::Cancel => Ok(service.cancel()?),
         Command::Schedule { action } => schedule(&service, action),
+        Command::Acknowledge => {
+            let plan = read_plan(&service)?;
+            let ids: Vec<&str> = plan.news().iter().map(|item| item.id.as_str()).collect();
+            if ids.is_empty() {
+                return print("No news holds the update.\n");
+            }
+            service.acknowledge_news(&ids)?;
+            operating(&service)?;
+            service.check()?;
+            print(&plan_text(&read_plan(&service)?))
+        }
+        Command::Accept { names } => {
+            let names: Vec<&str> = names.iter().map(String::as_str).collect();
+            service.accept_maintainers(&names)?;
+            operating(&service)?;
+            service.check()?;
+            print(&plan_text(&read_plan(&service)?))
+        }
         Command::Mirrors { action } => {
             operating(&service)?;
             match action {
@@ -270,6 +299,7 @@ fn step_text(step: &str) -> &str {
         "ranking_mirrors" => "Ranking the mirrors",
         "checking" => "Checking what was downloaded",
         "installing" => "Installing",
+        "building" => "Building the updates from the AUR",
         other => other,
     }
 }
@@ -320,7 +350,13 @@ fn record_text(record: &LastRun) -> String {
     let mut lines = vec![match record.outcome {
         Outcome::Installed => format!("Installed {} updates.", record.installed.len()),
         Outcome::NothingToInstall => "Nothing to install.".to_owned(),
-        Outcome::Cancelled => "Stopped; nothing was installed.".to_owned(),
+        Outcome::Cancelled if record.installed.is_empty() => {
+            "Stopped; nothing was installed.".to_owned()
+        }
+        Outcome::Cancelled => format!(
+            "Stopped while building, after installing {} updates.",
+            record.installed.len()
+        ),
         Outcome::Refused => "Refused; nothing was installed.".to_owned(),
         Outcome::Failed => format!(
             "The update failed after installing {} updates.",
@@ -331,6 +367,14 @@ fn record_text(record: &LastRun) -> String {
         lines.push(format!("{} updates wait.", record.held.len()));
     }
     lines.extend(record.errors.iter().cloned());
+    for review in &record.reviews {
+        lines.push(format!(
+            "What changed in the build of {} {}: {}",
+            review.name,
+            review.version,
+            review.changes.display()
+        ));
+    }
     if record.restart {
         lines.push("Restart to finish.".to_owned());
     }
@@ -370,8 +414,24 @@ fn plan_text(plan: &Plan) -> String {
     }
     for entry in plan.foreign() {
         let update = &entry.update;
-        let change = format!("{} -> {}", update.from, update.version);
+        let change = match &update.rebuild {
+            Some(rebuild) if update.from == update.version => {
+                format!("{}, built again: {rebuild}", update.version)
+            }
+            Some(rebuild) => format!(
+                "{} -> {}, built again: {rebuild}",
+                update.from, update.version
+            ),
+            None => format!("{} -> {}", update.from, update.version),
+        };
         lines.push(line(&update.name, &change, &entry.status));
+    }
+    for item in plan.news() {
+        lines.push(format!(
+            "news: {} ({}); everything waits until it is acknowledged \
+             (saferupdate acknowledge)",
+            item.title, item.link
+        ));
     }
     if lines.is_empty() {
         lines.push("Nothing to update.".to_owned());

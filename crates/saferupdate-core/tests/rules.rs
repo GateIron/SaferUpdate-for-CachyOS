@@ -7,11 +7,11 @@
 
 mod support;
 
-use saferupdate_core::plan::{
-    ArchivedBuild, ForeignBuild, ForeignUpdate, HoldReason, Plan, Status,
-};
+use saferupdate_core::plan::{ArchivedBuild, HoldReason, Plan, Status};
+use saferupdate_core::planner::Local;
 use saferupdate_core::rules::Rules;
-use support::{Machine, Pkg, Recorded, days_ago, holds, installs, pkg};
+use saferupdate_core::sources::NewsItem;
+use support::{Machine, Pkg, Recorded, days_ago, foreign, holds, installs, pkg};
 
 const DAY: i64 = 86_400;
 
@@ -152,11 +152,7 @@ fn release_rules() -> Rules {
 
 #[test]
 fn a_frameworks_release_holds_its_release_and_what_is_built_on_it() {
-    let plan = desktop(&EVERYTHING).plan_with(
-        &release_rules(),
-        &mut frameworks_three_days_old(),
-        Vec::new(),
-    );
+    let plan = desktop(&EVERYTHING).plan_with(&release_rules(), &mut frameworks_three_days_old());
 
     assert_eq!(
         held_names(&plan),
@@ -218,11 +214,8 @@ fn a_frameworks_release_holds_its_release_and_what_is_built_on_it() {
 
 #[test]
 fn an_app_that_reaches_it_only_through_a_package_not_upgraded_goes_ahead() {
-    let plan = desktop(&["kcoreaddons", "kate", "firefox"]).plan_with(
-        &release_rules(),
-        &mut frameworks_three_days_old(),
-        Vec::new(),
-    );
+    let plan = desktop(&["kcoreaddons", "kate", "firefox"])
+        .plan_with(&release_rules(), &mut frameworks_three_days_old());
 
     assert_eq!(held_names(&plan), ["kcoreaddons"]);
     installs(&plan, "kate");
@@ -234,7 +227,6 @@ fn what_is_built_from_the_same_source_waits_with_it() {
     let plan = desktop(&["systemd", "systemd-libs", "firefox"]).plan_with(
         &release_rules(),
         &mut Recorded::new().published("systemd", "263-1", days_ago(2)),
-        Vec::new(),
     );
 
     assert!(matches!(
@@ -257,7 +249,6 @@ fn a_library_that_waits_holds_what_depends_on_it_not_what_it_depends_on() {
     let plan = desktop(&["libgcc", "libstdc++", "gtk3"]).plan_with(
         &rules,
         &mut Recorded::new().published("libgcc", "16.1-1", days_ago(1)),
-        Vec::new(),
     );
 
     assert_eq!(held_names(&plan), ["libgcc", "libstdc++"]);
@@ -288,11 +279,8 @@ fn frameworks_and_browser(kcoreaddons: Pkg) -> Machine {
 
 #[test]
 fn a_new_series_three_days_old_holds_its_set_and_the_rest_goes_ahead() {
-    let plan = frameworks_and_browser(pkg("kcoreaddons", "6.33.0-1")).plan_with(
-        &Rules::default(),
-        &mut frameworks_three_days_old(),
-        Vec::new(),
-    );
+    let plan = frameworks_and_browser(pkg("kcoreaddons", "6.33.0-1"))
+        .plan_with(&Rules::default(), &mut frameworks_three_days_old());
 
     assert_eq!(held_names(&plan), ["kcoreaddons", "kio"]);
     installs(&plan, "firefox");
@@ -304,7 +292,6 @@ fn a_series_nine_days_old_waits_no_more() {
     let plan = frameworks_and_browser(pkg("kcoreaddons", "6.33.0-1")).plan_with(
         &Rules::default(),
         &mut Recorded::new().published("kcoreaddons", "6.33.0-1", days_ago(9)),
-        Vec::new(),
     );
 
     assert_eq!(held_names(&plan), Vec::<&str>::new());
@@ -317,7 +304,6 @@ fn skipping_the_waits_as_chosen_nothing_waits() {
     let plan = frameworks_and_browser(pkg("kcoreaddons", "6.33.0-1")).plan_with(
         &Rules::default().without_time_waits(),
         &mut frameworks_three_days_old(),
-        Vec::new(),
     );
 
     assert_eq!(held_names(&plan), Vec::<&str>::new());
@@ -330,11 +316,8 @@ fn a_series_is_dated_from_its_first_release() {
         .published("kcoreaddons", "6.33.0-2", days_ago(2))
         .published("kcoreaddons", "6.33.0-1", days_ago(5));
 
-    let plan = frameworks_and_browser(pkg("kcoreaddons", "6.33.0-2.1")).plan_with(
-        &Rules::default(),
-        &mut { recorded },
-        Vec::new(),
-    );
+    let plan = frameworks_and_browser(pkg("kcoreaddons", "6.33.0-2.1"))
+        .plan_with(&Rules::default(), &mut { recorded });
 
     assert_eq!(
         holds(&plan, "kcoreaddons"),
@@ -407,7 +390,6 @@ fn glibc_waiting_holds_the_whole_update() {
         .plan_with(
             &Rules::default(),
             &mut Recorded::new().published("glibc", "2.45-1", days_ago(2)),
-            Vec::new(),
         );
 
     assert!(matches!(
@@ -527,7 +509,6 @@ fn a_reported_build_waits_however_old() {
             .issue(1199, "[BUG] 7.3.7-2 hangs early in boot on a hybrid laptop")
             .issue(1200, "[BUG] 7.3.7-2: Wi-Fi drops after resume")
             .issue(1201, "[BUG] 7.3.6-1 does not boot"),
-        Vec::new(),
     );
 
     assert_eq!(
@@ -554,7 +535,6 @@ fn skipping_the_waits_lifts_a_new_build_s_days_but_not_a_report() {
     let plan = machine.plan_with(
         &Rules::default().without_time_waits(),
         &mut Recorded::new().issue(1199, "[BUG] 7.3.7-2 hangs early in boot"),
-        Vec::new(),
     );
 
     assert_eq!(
@@ -577,7 +557,6 @@ fn skipping_the_waits_does_not_let_an_unchecked_boot_build_through() {
         .plan_with(
             &Rules::default().without_time_waits(),
             &mut Recorded::new().tracker_down(),
-            Vec::new(),
         );
 
     assert!(matches!(
@@ -593,7 +572,7 @@ fn the_tracker_is_read_only_when_a_boot_package_is_offered() {
     Machine::new()
         .installed([pkg("editor", "1.0-1")])
         .repo("extra", [pkg("editor", "1.1-1")])
-        .plan_with(&Rules::default(), &mut recorded, Vec::new());
+        .plan_with(&Rules::default(), &mut recorded);
 
     assert_eq!(recorded.tracker.reads, 0);
 }
@@ -608,13 +587,8 @@ fn without_the_tracker_a_boot_build_past_its_wait_still_waits() {
                 offered(kernel("linux-a", "7.3.9-1", None), built),
             )
     };
-    let plan = |built| {
-        machine(built).plan_with(
-            &Rules::default(),
-            &mut Recorded::new().tracker_down(),
-            Vec::new(),
-        )
-    };
+    let plan =
+        |built| machine(built).plan_with(&Rules::default(), &mut Recorded::new().tracker_down());
 
     assert_eq!(
         holds(&plan(days_ago(20)), "linux-a"),
@@ -636,11 +610,7 @@ fn a_shorter_wait_set_by_the_administrator_lets_a_kernel_through() {
             KERNEL_REPO,
             offered(kernel("linux-a", "7.3.9-1", None), days_ago(3)),
         )
-        .plan_with(
-            &rules_with("[boot]\nwait_days = 2\n"),
-            &mut Recorded::new(),
-            Vec::new(),
-        );
+        .plan_with(&rules_with("[boot]\nwait_days = 2\n"), &mut Recorded::new());
 
     installs(&plan, "linux-a");
 }
@@ -865,11 +835,7 @@ fn archived_versions(plan: &Plan) -> Vec<(&str, &str)> {
 
 #[test]
 fn a_kernel_that_waits_gives_way_to_the_newest_archived_build_that_qualifies() {
-    let plan = new_kernel().plan_with(
-        &Rules::default(),
-        &mut three_archived(Recorded::new()),
-        Vec::new(),
-    );
+    let plan = new_kernel().plan_with(&Rules::default(), &mut three_archived(Recorded::new()));
 
     assert!(matches!(
         holds(&plan, "linux-a"),
@@ -897,7 +863,7 @@ fn a_kernel_that_waits_gives_way_to_the_newest_archived_build_that_qualifies() {
 fn a_reported_archived_build_is_passed_over() {
     let recorded = three_archived(Recorded::new().issue(1258, "7.4.0-1: black screen at boot"));
 
-    let plan = new_kernel().plan_with(&Rules::default(), &mut { recorded }, Vec::new());
+    let plan = new_kernel().plan_with(&Rules::default(), &mut { recorded });
 
     assert_eq!(
         archived_versions(&plan),
@@ -912,7 +878,7 @@ fn an_archived_build_needs_every_package_of_its_source() {
         .archived(KERNEL_REPO, "linux-a", "7.3.9-1", days_ago(20), &[])
         .archived(KERNEL_REPO, "linux-a-headers", "7.3.9-1", days_ago(20), &[]);
 
-    let plan = new_kernel().plan_with(&Rules::default(), &mut { recorded }, Vec::new());
+    let plan = new_kernel().plan_with(&Rules::default(), &mut { recorded });
 
     assert_eq!(
         archived_versions(&plan),
@@ -928,7 +894,7 @@ fn with_no_archived_build_that_qualifies_the_kernel_stays() {
         .archived(KERNEL_REPO, "linux-a", "7.3.9-1", days_ago(9), &[])
         .archived(KERNEL_REPO, "linux-a-headers", "7.3.9-1", days_ago(9), &[]);
 
-    let plan = new_kernel().plan_with(&Rules::default(), &mut { recorded }, Vec::new());
+    let plan = new_kernel().plan_with(&Rules::default(), &mut { recorded });
 
     assert_eq!(archived_versions(&plan), []);
     assert!(matches!(
@@ -942,7 +908,6 @@ fn without_the_tracker_nothing_is_taken_from_the_archive() {
     let plan = new_kernel().plan_with(
         &Rules::default(),
         &mut three_archived(Recorded::new().tracker_down()),
-        Vec::new(),
     );
 
     assert_eq!(archived_versions(&plan), []);
@@ -953,7 +918,6 @@ fn a_repository_the_archive_does_not_keep_takes_nothing_from_it() {
     let plan = new_kernel().plan_with(
         &rules_with("[boot.archive]\nrepositories = [\"cachyos\"]\n"),
         &mut three_archived(Recorded::new()),
-        Vec::new(),
     );
 
     assert_eq!(archived_versions(&plan), []);
@@ -992,8 +956,8 @@ fn a_kernel_gives_way_only_to_a_module_for_the_installed_driver_that_is_not_upgr
             )
     };
 
-    let wrong = machine.plan_with(&Rules::default(), &mut archived("620.80.00"), Vec::new());
-    let right = machine.plan_with(&Rules::default(), &mut archived("620.85.02"), Vec::new());
+    let wrong = machine.plan_with(&Rules::default(), &mut archived("620.80.00"));
+    let right = machine.plan_with(&Rules::default(), &mut archived("620.85.02"));
 
     assert_eq!(archived_versions(&wrong), []);
     assert_eq!(archived_versions(&right).len(), 3);
@@ -1043,7 +1007,7 @@ fn nvidia_walkback(driver_archived: bool) -> Plan {
             recorded = recorded.archived(KERNEL_REPO, name, "625.10.01-1", days_ago(20), &[]);
         }
     }
-    machine.plan_with(&Rules::default(), &mut recorded, Vec::new())
+    machine.plan_with(&Rules::default(), &mut recorded)
 }
 
 #[test]
@@ -1125,7 +1089,7 @@ fn driver_that_qualifies(new_driver: Vec<Pkg>) -> (Machine, Recorded) {
 fn a_driver_that_qualifies_installs_with_the_newest_archived_kernel_that_fits_it() {
     let (machine, mut recorded) = driver_that_qualifies(driver("625.10.02-1"));
 
-    let plan = machine.plan_with(&Rules::default(), &mut recorded, Vec::new());
+    let plan = machine.plan_with(&Rules::default(), &mut recorded);
 
     for name in [
         "nvidia-utils",
@@ -1166,7 +1130,7 @@ fn what_waited_only_for_a_driver_that_installs_installs_with_it() {
             ),
         );
 
-    let plan = machine.plan_with(&Rules::default(), &mut recorded, Vec::new());
+    let plan = machine.plan_with(&Rules::default(), &mut recorded);
 
     installs(&plan, "nvidia-utils");
     installs(&plan, "lib32-nvidia-utils");
@@ -1184,7 +1148,7 @@ fn a_driver_pacman_holds_back_takes_the_archived_kernel_with_it() {
         .collect();
     let (machine, mut recorded) = driver_that_qualifies(new_driver);
 
-    let plan = machine.plan_with(&Rules::default(), &mut recorded, Vec::new());
+    let plan = machine.plan_with(&Rules::default(), &mut recorded);
 
     assert!(matches!(
         holds(&plan, "nvidia-utils"),
@@ -1224,7 +1188,6 @@ fn a_driver_another_rule_holds_stays_and_the_kernel_fits_the_installed_one() {
     let plan = machine.plan_with(
         &rules_with("[releases.packages]\negl-wayland = { series = 2 }\n"),
         &mut recorded.published("egl-wayland", "1.2.0-1", days_ago(3)),
-        Vec::new(),
     );
 
     assert_eq!(
@@ -1245,92 +1208,232 @@ fn a_driver_another_rule_holds_stays_and_the_kernel_fits_the_installed_one() {
     );
 }
 
-// --- Foreign packages.
+// --- NVIDIA: a series that drops the machine's card (guard_nvidia_drop).
 
-fn foreign(name: &str, build: ForeignBuild) -> ForeignUpdate {
-    ForeignUpdate {
-        name: name.to_owned(),
-        version: "2-1".to_owned(),
-        from: "1-1".to_owned(),
-        origin: "aur".to_owned(),
-        build,
-    }
-}
+/// chwd's list of the cards the 580 series is the last to support.
+const NVIDIA_580: &str = "/var/lib/chwd/ids/nvidia-580.ids";
+const NVIDIA_470: &str = "/var/lib/chwd/ids/nvidia-470.ids";
+const NVIDIA_390: &str = "/var/lib/chwd/ids/nvidia-390.ids";
 
-fn foreign_status<'p>(plan: &'p Plan, name: &str) -> &'p Status {
-    &plan
-        .foreign()
-        .iter()
-        .find(|entry| entry.update.name == name)
-        .unwrap_or_else(|| panic!("{name} should be in the plan"))
-        .status
-}
+/// A display controller, by its PCI class.
+const DISPLAY: u32 = 0x03_0000;
 
-/// qt6-base 6.13 waits, and gtk3 installs.
-fn qt_waits() -> Machine {
+/// A machine with the 580 driver and a kernel module for it, offered the
+/// 590 driver and its module, all out long enough to install.
+fn offered_590() -> Machine {
     Machine::new()
-        .installed([pkg("qt6-base", "6.12.1-1"), pkg("gtk3", "1-1")])
+        .installed(kernel("linux-a", "7.3.8-1", Some("580.95.05-1")))
+        .installed(driver("580.95.05-1"))
         .repo(
-            "extra",
-            [
-                pkg("qt6-base", "6.13.0-1").built(days_ago(2)),
-                pkg("gtk3", "1-2"),
-            ],
+            KERNEL_REPO,
+            offered(
+                kernel("linux-a", "7.3.9-1", Some("590.48.01-1")),
+                days_ago(20),
+            )
+            .into_iter()
+            .chain(offered(driver("590.48.01-1"), days_ago(20))),
         )
 }
 
-#[test]
-fn a_package_built_here_waits_only_when_building_it_needs_a_held_version() {
-    let here = |needs: &[&str]| ForeignBuild::Here {
-        needs: needs.iter().map(|&need| need.to_owned()).collect(),
-    };
-    let plan = qt_waits().plan_with(
-        &Rules::default(),
-        &mut Recorded::new(),
-        vec![
-            foreign("needs-new-qt", here(&["qt6-base>=6.13"])),
-            foreign("needs-qt", here(&["qt6-base", "gtk3"])),
-        ],
-    );
-
-    assert!(matches!(
-        holds(&plan, "qt6-base"),
-        HoldReason::NewSeries { .. }
-    ));
-    assert_eq!(
-        foreign_status(&plan, "needs-new-qt"),
-        &Status::Hold {
-            reason: HoldReason::BuildNeedsHeld {
-                waits_for: "qt6-base".to_owned(),
-                dependency: "qt6-base>=6.13".to_owned(),
-            },
-        }
-    );
-    assert_eq!(foreign_status(&plan, "needs-qt"), &Status::Install);
+/// The machine's hardware as recorded: `cards` from NVIDIA beside an
+/// Intel one, and chwd's lists.
+fn hardware(cards: &[u16]) -> Recorded {
+    cards
+        .iter()
+        .fold(
+            Recorded::new().device(0x8086, 0x7dd5, DISPLAY),
+            |recorded, &card| recorded.device(0x10de, card, DISPLAY + 0x200),
+        )
+        .device_list(NVIDIA_580, &[0x1b80, 0x1b81, 0x1c03])
+        .device_list(NVIDIA_470, &[0x0fc6, 0x1180])
+        .device_list(NVIDIA_390, &[0x0de1])
 }
 
 #[test]
-fn a_prebuilt_package_waits_when_it_depends_on_a_held_one() {
-    let prebuilt = |depends: &[&str]| ForeignBuild::Prebuilt {
-        depends: depends.iter().map(|&depend| depend.to_owned()).collect(),
-    };
-    let plan = qt_waits().plan_with(
-        &Rules::default(),
-        &mut Recorded::new(),
-        vec![
-            foreign("qt-app-bin", prebuilt(&["qt6-base"])),
-            foreign("gtk-app-bin", prebuilt(&["gtk3"])),
-        ],
-    );
+fn a_driver_series_that_drops_the_card_waits_and_names_the_driver_to_install() {
+    let plan = offered_590().plan_with(&Rules::default(), &mut hardware(&[0x1b80]));
 
     assert_eq!(
-        foreign_status(&plan, "qt-app-bin"),
-        &Status::Hold {
-            reason: HoldReason::DependsOnHeld {
-                waits_for: "qt6-base".to_owned(),
-                dependency: "qt6-base".to_owned(),
-            },
+        holds(&plan, "nvidia-utils"),
+        &HoldReason::UnsupportedGpu {
+            series: "590".to_owned(),
+            device: "10de:1b80".to_owned(),
+            instead: "nvidia-dkms-580xx".to_owned(),
         }
     );
-    assert_eq!(foreign_status(&plan, "gtk-app-bin"), &Status::Install);
+    // Its module, and so its kernel, wait with it: the walkback takes no
+    // build of a driver that drops the card, however long out.
+    assert_eq!(waits_for(&plan, "linux-a-nvidia"), "nvidia-utils");
+    assert_eq!(waits_for(&plan, "linux-a"), "linux-a-nvidia");
+    assert_eq!(plan.archived(), []);
+}
+
+#[test]
+fn a_card_an_older_series_lists_takes_that_series_driver() {
+    let plan = offered_590().plan_with(&Rules::default(), &mut hardware(&[0x1180]));
+
+    assert!(matches!(
+        holds(&plan, "nvidia-utils"),
+        HoldReason::UnsupportedGpu { instead, .. } if instead == "nvidia-dkms-470xx"
+    ));
+}
+
+#[test]
+fn a_card_the_new_series_supports_takes_it() {
+    let plan = offered_590().plan_with(&Rules::default(), &mut hardware(&[0x28b9]));
+
+    installs(&plan, "nvidia-utils");
+    installs(&plan, "linux-a-nvidia");
+}
+
+#[test]
+fn a_machine_without_an_nvidia_card_takes_the_driver() {
+    let plan = offered_590().plan_with(&Rules::default(), &mut hardware(&[]));
+
+    installs(&plan, "nvidia-utils");
+}
+
+#[test]
+fn without_chwd_s_lists_the_driver_installs_with_a_warning_for_each() {
+    // Two cards, as in SLI, are still one warning for each list.
+    let mut recorded = Recorded::new()
+        .device(0x10de, 0x1b80, DISPLAY)
+        .device(0x10de, 0x1b81, DISPLAY);
+
+    let plan = offered_590().plan_with(&Rules::default(), &mut recorded);
+
+    installs(&plan, "nvidia-utils");
+    for list in [NVIDIA_580, NVIDIA_470, NVIDIA_390] {
+        let said = plan
+            .warnings()
+            .iter()
+            .filter(|warning| warning.contains(list))
+            .count();
+        assert_eq!(said, 1, "{list}: {:?}", plan.warnings());
+    }
+}
+
+// --- News that asks for manual steps (guard_news).
+
+const ARCH_NEWS: &str = "https://archlinux.org/feeds/news/";
+
+fn news_item(id: &str, title: &str, published: i64) -> NewsItem {
+    NewsItem {
+        id: id.to_owned(),
+        title: title.to_owned(),
+        link: format!("https://archlinux.org/news/{id}/"),
+        published,
+        body: String::new(),
+    }
+}
+
+/// A machine with mkinitcpio installed and an editor to upgrade.
+fn with_mkinitcpio() -> Machine {
+    Machine::new()
+        .installed([
+            pkg("mkinitcpio", "41-1"),
+            pkg("editor", "1.0-1"),
+            pkg("aur-tool", "1-1"),
+        ])
+        .repo("core", [pkg("mkinitcpio", "41-1")])
+        .repo("extra", [pkg("editor", "1.1-1")])
+}
+
+fn mkinitcpio_news(published: i64) -> Recorded {
+    Recorded::new()
+        .feed(
+            ARCH_NEWS,
+            vec![
+                news_item(
+                    "mkinitcpio-42",
+                    "Mkinitcpio >=42 requires manual intervention for TPM2-based unlocking",
+                    published,
+                ),
+                news_item(
+                    "elections",
+                    "Arch Linux 2026 Leader Election Results",
+                    published,
+                ),
+            ],
+        )
+        .in_aur("aur-tool", "2-1", &[], &[])
+}
+
+#[test]
+fn news_asking_for_manual_steps_holds_everything_until_acknowledged() {
+    let plan = with_mkinitcpio().plan_with(&Rules::default(), &mut mkinitcpio_news(days_ago(2)));
+
+    let unread = HoldReason::UnreadNews {
+        title: "Mkinitcpio >=42 requires manual intervention for TPM2-based unlocking".to_owned(),
+        link: "https://archlinux.org/news/mkinitcpio-42/".to_owned(),
+    };
+    assert_eq!(holds(&plan, "editor"), &unread);
+    assert_eq!(
+        foreign(&plan, "aur-tool").status,
+        Status::Hold { reason: unread }
+    );
+    assert_eq!(plan.news().len(), 1);
+
+    let mut acknowledged = Local {
+        acknowledged: ["mkinitcpio-42".to_owned()].into(),
+        ..Local::default()
+    };
+    let plan = with_mkinitcpio().plan_settled(
+        &Rules::default(),
+        &mut mkinitcpio_news(days_ago(2)),
+        &mut acknowledged,
+    );
+
+    installs(&plan, "editor");
+    assert_eq!(foreign(&plan, "aur-tool").status, Status::Install);
+    assert_eq!(plan.news(), []);
+}
+
+#[test]
+fn news_older_than_its_days_holds_nothing() {
+    let plan = with_mkinitcpio().plan_with(&Rules::default(), &mut mkinitcpio_news(days_ago(31)));
+
+    installs(&plan, "editor");
+    assert_eq!(plan.news(), []);
+}
+
+#[test]
+fn news_about_a_package_the_machine_lacks_holds_nothing() {
+    let mut recorded = Recorded::new().feed(
+        ARCH_NEWS,
+        vec![news_item(
+            "kea",
+            "kea >= 1:3.0.3-6 update requires manual intervention",
+            days_ago(1),
+        )],
+    );
+
+    let plan = with_mkinitcpio().plan_with(&Rules::default(), &mut recorded);
+
+    installs(&plan, "editor");
+}
+
+#[test]
+fn news_that_cannot_be_read_is_a_warning_not_a_hold() {
+    let plan = with_mkinitcpio().plan_with(&Rules::default(), &mut Recorded::new().news_down());
+
+    installs(&plan, "editor");
+    assert!(
+        plan.warnings()
+            .iter()
+            .any(|warning| warning.contains("news"))
+    );
+}
+
+#[test]
+fn with_nothing_to_install_the_news_is_not_read() {
+    let mut recorded = mkinitcpio_news(days_ago(2));
+    let machine = Machine::new()
+        .installed([pkg("editor", "1.1-1")])
+        .repo("extra", [pkg("editor", "1.1-1")]);
+
+    let plan = machine.plan_with(&Rules::default(), &mut recorded);
+
+    assert_eq!(plan.news(), []);
+    assert_eq!(recorded.news.reads, 0);
 }

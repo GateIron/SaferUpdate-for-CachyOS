@@ -12,8 +12,8 @@ use crate::Error;
 use crate::pacman::{configured_alpm, installs_kernel};
 use crate::plan::{Change, Plan, Status};
 use alpm::{
-    Alpm, LogLevel, Package, PackageFrom, PackageReason, PrepareData, Progress as AlpmProgress,
-    TransFlag,
+    Alpm, Depend, LogLevel, Package, PackageFrom, PackageReason, PrepareData,
+    Progress as AlpmProgress, TransFlag,
 };
 use pacmanconf::Config;
 use std::ops::{Deref, DerefMut};
@@ -135,6 +135,14 @@ impl Handle {
         self.alpm
             .set_ignorepkgs(ignored.iter())
             .map_err(Error::Transaction)?;
+        let assumed: Vec<Depend> = plan
+            .assumed()
+            .iter()
+            .map(|soname| Depend::new(soname.as_str()))
+            .collect();
+        self.alpm
+            .set_assume_installed(assumed.iter())
+            .map_err(Error::Transaction)?;
         match self.alpm.trans_init(flags) {
             Ok(()) => Ok(Transaction(&mut self.alpm)),
             Err(alpm::Error::HandleLock) => Err(Error::Refused(Refusal::Locked(
@@ -217,6 +225,40 @@ impl Transaction<'_> {
                 .map_err(Error::Download)?;
             self.trans_add_pkg(package)
                 .map_err(|refused| Error::Transaction(refused.error))?;
+        }
+        Ok(())
+    }
+
+    /// Adds the packages among the files `built` that are named among
+    /// `names`, and refuses one whose file names another.
+    pub(super) fn add_built<'n>(
+        &self,
+        names: impl IntoIterator<Item = &'n str>,
+        built: &[PathBuf],
+    ) -> Result<(), Error> {
+        let names: Vec<&str> = names.into_iter().collect();
+        let level = self.local_file_siglevel();
+        for path in built {
+            let file = path.to_string_lossy();
+            let package = self.pkg_load(&*file, true, level).map_err(Error::Install)?;
+            // makepkg's debug packages, and split packages not installed.
+            if !names.contains(&package.name()) {
+                continue;
+            }
+            self.trans_add_pkg(package)
+                .map_err(|refused| Error::Transaction(refused.error))?;
+        }
+        Ok(())
+    }
+
+    /// Removes the installed packages `names`.
+    pub(super) fn remove_named(&self, names: &[String]) -> Result<(), Error> {
+        for name in names {
+            let package = self
+                .localdb()
+                .pkg(name.as_str())
+                .map_err(Error::Transaction)?;
+            self.trans_remove_pkg(package).map_err(Error::Transaction)?;
         }
         Ok(())
     }

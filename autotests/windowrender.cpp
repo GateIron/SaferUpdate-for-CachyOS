@@ -144,6 +144,10 @@ const QList<State> states{
      [](QQuickWindow *window) {
          invoke(window, "aboutAction", "trigger");
      }},
+    {"news",
+     [](MockService &mock) {
+         mock.setPlan(u"news.plan.json"_s);
+     }},
 };
 
 struct Look {

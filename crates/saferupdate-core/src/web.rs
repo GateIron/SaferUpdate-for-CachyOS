@@ -2,15 +2,20 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The sources, read live over HTTPS: CachyOS's kernel tracker through
-//! GitHub's REST API, and CachyOS's and Arch's archives through their
-//! directory listings. Each answer is read once a run. The tracker's pages
+//! GitHub's REST API, CachyOS's and Arch's archives through their directory
+//! listings, the AUR through its RPC interface, and the news through its
+//! RSS feeds; and the machine's hardware. Each answer is read once a run. The tracker's pages
 //! can be kept between runs, and are then used again while they are as fresh
 //! as the rules ask, and after that asked for again only if they changed.
 
+use crate::hardware::Sysfs;
 use crate::plan::ArchivedBuild;
 use crate::planner::Relations;
 use crate::rules::Rules;
-use crate::sources::{Archive, History, Issue, Published, Sources, Tracker, Unavailable};
+use crate::sources::{
+    Archive, Aur, AurPackage, History, Issue, News, NewsItem, Published, Sources, Tracker,
+    Unavailable,
+};
 use curl::easy::{Easy, List};
 use jiff::Timestamp;
 use jiff::civil::DateTime;
@@ -52,6 +57,9 @@ pub struct Web {
     tracker: GitHubTracker,
     archive: CachyArchive,
     history: ArchHistory,
+    aur: AurRpc,
+    news: Feeds,
+    hardware: Sysfs,
 }
 
 impl Web {
@@ -80,6 +88,16 @@ impl Web {
                 http: Http::default(),
                 read: HashMap::new(),
             },
+            aur: AurRpc {
+                url: rules.aur_info_url().to_owned(),
+                http: Http::default(),
+                failed: None,
+            },
+            news: Feeds {
+                http: Http::default(),
+                read: HashMap::new(),
+            },
+            hardware: Sysfs::default(),
         }
     }
 
@@ -98,6 +116,9 @@ impl Web {
             tracker: &mut self.tracker,
             archive: &mut self.archive,
             history: &mut self.history,
+            aur: &mut self.aur,
+            news: &mut self.news,
+            hardware: &mut self.hardware,
         }
     }
 
@@ -108,11 +129,14 @@ impl Web {
         let listings = self.archive.listings.values();
         let relations = self.archive.relations.values();
         let history = self.history.read.values();
+        let news = self.news.read.values();
         let mut failures: Vec<&Unavailable> = tracker
             .filter_map(|read| read.as_ref().err())
             .chain(listings.filter_map(|read| read.as_ref().err()))
             .chain(relations.filter_map(|read| read.as_ref().err()))
             .chain(history.filter_map(|read| read.as_ref().err()))
+            .chain(&self.aur.failed)
+            .chain(news.filter_map(|read| read.as_ref().err()))
             .collect();
         failures.sort_by(|a, b| a.location.cmp(&b.location));
         failures
@@ -381,6 +405,136 @@ impl History for ArchHistory {
     }
 }
 
+/// The AUR's RPC interface, asked for every package at once: the AUR
+/// allows a few thousand requests a day from one address. Each question is
+/// asked afresh, since one asked again is asked to see what changed.
+struct AurRpc {
+    url: String,
+    http: Http,
+    /// Why it could not be read, the last time it could not.
+    failed: Option<Unavailable>,
+}
+
+impl Aur for AurRpc {
+    fn info(&mut self, names: &[String]) -> Result<Vec<AurPackage>, Unavailable> {
+        let form: String = names
+            .iter()
+            .map(|name| format!("arg[]={}", percent_encode(name)))
+            .collect::<Vec<_>>()
+            .join("&");
+        let answer = self
+            .http
+            .post(&self.url, &form)
+            .map_err(|failure| failure.at(&self.url))
+            .and_then(|response| {
+                parse_aur_info(&response.body).map_err(|error| Unavailable::new(&self.url, error))
+            });
+        if let Err(unavailable) = &answer {
+            self.failed = Some(unavailable.clone());
+        }
+        answer
+    }
+}
+
+/// The packages in an answer of the AUR's RPC interface.
+fn parse_aur_info(body: &[u8]) -> Result<Vec<AurPackage>, String> {
+    #[derive(Deserialize)]
+    struct Answer {
+        #[serde(rename = "type")]
+        kind: String,
+        #[serde(default)]
+        error: Option<String>,
+        #[serde(default)]
+        results: Vec<AurPackage>,
+    }
+    let answer: Answer = serde_json::from_slice(body).map_err(|error| error.to_string())?;
+    match (answer.kind.as_str(), answer.error) {
+        ("multiinfo", _) => Ok(answer.results),
+        (_, Some(error)) => Err(format!("the AUR answered: {error}")),
+        (kind, None) => Err(format!("an answer of type {kind:?}")),
+    }
+}
+
+/// A form value with everything but unreserved characters escaped.
+fn percent_encode(text: &str) -> String {
+    text.bytes()
+        .map(|byte| match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                char::from(byte).to_string()
+            }
+            byte => format!("%{byte:02X}"),
+        })
+        .collect()
+}
+
+/// News feeds, in RSS.
+struct Feeds {
+    http: Http,
+    read: HashMap<String, Result<Vec<NewsItem>, Unavailable>>,
+}
+
+impl News for Feeds {
+    fn items(&mut self, url: &str) -> Result<Vec<NewsItem>, Unavailable> {
+        let Self { http, read } = self;
+        read.entry(url.to_owned())
+            .or_insert_with(|| {
+                let response = http.get(url, &[]).map_err(|failure| failure.at(url))?;
+                parse_rss(&String::from_utf8_lossy(&response.body))
+                    .map_err(|error| Unavailable::new(url, error))
+            })
+            .clone()
+    }
+}
+
+/// The items of an RSS feed. An item with no date is left out, since it
+/// cannot be told recent.
+fn parse_rss(xml: &str) -> Result<Vec<NewsItem>, roxmltree::Error> {
+    let document = roxmltree::Document::parse(xml)?;
+    let parser = jiff::fmt::rfc2822::DateTimeParser::new();
+    Ok(document
+        .descendants()
+        .filter(|node| node.has_tag_name("item"))
+        .filter_map(|item| {
+            let text = |tag: &str| {
+                item.children()
+                    .find(|child| child.has_tag_name(tag))
+                    .and_then(|child| child.text())
+                    .map(str::trim)
+                    .unwrap_or_default()
+                    .to_owned()
+            };
+            let published = parser.parse_timestamp(text("pubDate")).ok()?.as_second();
+            let link = text("link");
+            let guid = text("guid");
+            Some(NewsItem {
+                id: if guid.is_empty() { link.clone() } else { guid },
+                title: text("title"),
+                link,
+                published,
+                body: without_tags(&text("description")),
+            })
+        })
+        .collect())
+}
+
+/// HTML as text, its tags left out.
+fn without_tags(html: &str) -> String {
+    let mut text = String::with_capacity(html.len());
+    let mut in_tag = false;
+    for c in html.chars() {
+        match c {
+            '<' => in_tag = true,
+            '>' if in_tag => {
+                in_tag = false;
+                text.push(' ');
+            }
+            c if !in_tag => text.push(c),
+            _ => {}
+        }
+    }
+    text
+}
+
 /// A package file in a directory listing.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Listed {
@@ -634,11 +788,18 @@ fn next_link(header: &str) -> Option<String> {
 }
 
 /// An HTTP client for plain requests, through libcurl.
-struct Http(Easy);
+struct Http {
+    easy: Easy,
+    /// A form to send with the next requests, which are then posts.
+    form: Option<String>,
+}
 
 impl Default for Http {
     fn default() -> Self {
-        Self(Easy::new())
+        Self {
+            easy: Easy::new(),
+            form: None,
+        }
     }
 }
 
@@ -757,6 +918,14 @@ impl Http {
             .ok_or_else(|| Failure::unavailable(url, "unchanged, though not asked whether it was"))
     }
 
+    /// What `url` answers to `form`, sent as a form.
+    fn post(&mut self, url: &str, form: &str) -> Result<Response, Failure> {
+        self.form = Some(form.to_owned());
+        let response = self.get(url, &[]);
+        self.form = None;
+        response
+    }
+
     /// What is at `url`, or none when `headers` ask whether it has changed
     /// and it has not.
     fn get_if_changed(&mut self, url: &str, headers: &[&str]) -> Result<Option<Response>, Failure> {
@@ -833,9 +1002,13 @@ impl Http {
         sink: &mut dyn FnMut(&[u8]) -> bool,
     ) -> Result<Fetched, Failure> {
         let unavailable = |error: curl::Error| Failure::unavailable(url, error);
-        let easy = &mut self.0;
+        let easy = &mut self.easy;
         easy.reset();
         easy.url(url).map_err(unavailable)?;
+        if let Some(form) = &self.form {
+            easy.post_fields_copy(form.as_bytes())
+                .map_err(unavailable)?;
+        }
         easy.useragent(USER_AGENT).map_err(unavailable)?;
         easy.connect_timeout(Duration::from_secs(15))
             .map_err(unavailable)?;
@@ -913,7 +1086,8 @@ fn now() -> i64 {
 mod tests {
     use super::{
         Failure, Headers, Http, Listed, Page, Pages, PkgInfo, PkgInfoReader, autoindex_listing,
-        fancy_listing, next_link, parse_issues, percent_decode, version_of,
+        fancy_listing, next_link, parse_aur_info, parse_issues, parse_rss, percent_decode,
+        percent_encode, version_of, without_tags,
     };
     use crate::planner::Relations;
     use crate::sources::Issue;
@@ -923,6 +1097,93 @@ mod tests {
     const FANCY: &str = include_str!("../tests/fixtures/archive-cachyos-v3.html");
     const AUTOINDEX: &str = include_str!("../tests/fixtures/archlinux-kcoreaddons.html");
     const ISSUES: &[u8] = include_bytes!("../tests/fixtures/linux-cachyos-issues.json");
+    const AUR_INFO: &[u8] = include_bytes!("../tests/fixtures/aur-info.json");
+    const ARCH_NEWS: &str = include_str!("../tests/fixtures/arch-news.xml");
+    const CACHYOS_RSS: &str = include_str!("../tests/fixtures/cachyos-rss.xml");
+
+    #[test]
+    fn the_aur_answer_gives_each_package_with_what_building_it_needs() {
+        let packages = parse_aur_info(AUR_INFO).unwrap();
+
+        assert_eq!(packages.len(), 2);
+        assert_eq!(packages[0].name, "paru");
+        assert_eq!(packages[0].version, "2.2.1-1");
+        assert_eq!(packages[0].make_depends, ["cargo"]);
+        assert!(packages[0].depends.contains(&"pacman>=7.1".to_owned()));
+        assert_eq!(packages[1].name, "paru-bin");
+        assert_eq!(packages[1].make_depends, Vec::<String>::new());
+    }
+
+    #[test]
+    fn an_aur_error_is_said() {
+        let answer = br#"{"error":"Incorrect request type specified.","resultcount":0,"results":[],"type":"error","version":5}"#;
+
+        assert_eq!(
+            parse_aur_info(answer).unwrap_err(),
+            "the AUR answered: Incorrect request type specified."
+        );
+    }
+
+    #[test]
+    fn form_values_are_escaped() {
+        assert_eq!(percent_encode("libc++ abi/x~y"), "libc%2B%2B%20abi%2Fx~y");
+    }
+
+    #[test]
+    fn arch_s_news_gives_each_item_by_its_guid() {
+        let items = parse_rss(ARCH_NEWS).unwrap();
+
+        assert_eq!(items.len(), 10);
+        assert_eq!(
+            items[0].title,
+            "gcc-libs to be replaced by libgcc, libstdc++, etc. by next gcc release"
+        );
+        assert_eq!(
+            items[0].id,
+            "tag:archlinux.org,2026-12-24:/news/gcc-libs-to-be-replaced-by-libgcc-libstdc-etc-by-next-gcc-release/"
+        );
+        assert_eq!(items[0].published, 1_798_139_455);
+        assert!(!items[0].body.contains('<'), "{}", items[0].body);
+    }
+
+    #[test]
+    fn cachyos_s_feed_gives_each_item_with_its_link() {
+        let items = parse_rss(CACHYOS_RSS).unwrap();
+
+        assert_eq!(items.len(), 3);
+        assert_eq!(items[0].title, "CachyOS Recap 2026 and Merry Christmas");
+        assert_eq!(
+            items[0].link,
+            "https://cachyos.org/blog/2026-christmas-new-year/"
+        );
+        assert_eq!(items[0].published, 1_798_012_453);
+    }
+
+    #[test]
+    fn an_item_without_a_date_is_left_out() {
+        let feed = "<rss><channel><item><title>Undated</title><link>https://example.org/a</link></item>\
+                    <item><title>Dated</title><link>https://example.org/b</link>\
+                    <pubDate>Wed, 23 Dec 2026 07:54:13 GMT</pubDate></item></channel></rss>";
+
+        let items = parse_rss(feed).unwrap();
+
+        assert_eq!(items.len(), 1);
+        assert_eq!(
+            items[0].id, "https://example.org/b",
+            "with no guid, its link"
+        );
+    }
+
+    /// A tag parts words, as a browser shows it.
+    #[test]
+    fn html_is_read_as_its_text() {
+        let text = without_tags("<p>Run <code>pacman -Syu</code> first.</p><p>Then</p>");
+
+        assert_eq!(
+            text.split_whitespace().collect::<Vec<_>>(),
+            ["Run", "pacman", "-Syu", "first.", "Then"]
+        );
+    }
 
     #[test]
     fn the_archive_listing_gives_each_package_file_and_its_date() {

@@ -22,6 +22,17 @@ Kirigami.ScrollablePage {
     readonly property bool idle: client.state === ServiceClient.State.Idle
     readonly property bool countingDown: client.state === ServiceClient.State.Countdown
 
+    // Text from elsewhere, such as a feed's title, as rich text shows it.
+    function escaped(text: string): string {
+        return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    }
+
+    // A feed's links are opened only on the web, never as a file or a
+    // program's own scheme.
+    function isWeb(link: string): bool {
+        return link.startsWith("https://");
+    }
+
     title: KI18n.i18nc("@title", "Updates")
 
     actions: [
@@ -82,6 +93,44 @@ Kirigami.ScrollablePage {
             type: Kirigami.MessageType.Warning
             visible: page.client.warnings.length > 0
             text: page.client.warnings.join("\n")
+        }
+        Kirigami.InlineMessage {
+            objectName: "news"
+            Layout.fillWidth: true
+            type: Kirigami.MessageType.Warning
+            visible: page.idle && page.plan.news.length > 0
+            text: KI18n.i18nc("@info %1 is a list of links to news items",
+                              "The news asks for manual steps with this update, and every update waits until it is acknowledged. Read it and do what it says first: %1",
+                              page.plan.news.map(item => page.isWeb(item.link) ? "<a href=\"%1\">%2</a>".arg(page.escaped(item.link)).arg(page.escaped(item.title))
+                                                                              : page.escaped(item.title)).join(", "))
+            onLinkActivated: link => {
+                if (page.isWeb(link)) {
+                    Qt.openUrlExternally(link);
+                }
+            }
+            actions: Kirigami.Action {
+                objectName: "acknowledgeNews"
+                text: KI18n.i18nc("@action:button", "Acknowledge")
+                icon.name: "dialog-ok"
+                enabled: !page.client.pending
+                onTriggered: page.client.acknowledgeNews(page.plan.news.map(item => item.id))
+            }
+        }
+        Kirigami.InlineMessage {
+            objectName: "newMaintainers"
+            Layout.fillWidth: true
+            type: Kirigami.MessageType.Warning
+            visible: page.idle && page.plan.newMaintainers.length > 0
+            text: KI18n.i18nc("@info %1 is a list of packages",
+                              "Who maintains %1 in the AUR changed. Review each one's build there, then accept the change to let its updates install.",
+                              page.plan.newMaintainers.join(", "))
+            actions: Kirigami.Action {
+                objectName: "acceptMaintainers"
+                text: KI18n.i18nc("@action:button", "Accept")
+                icon.name: "dialog-ok"
+                enabled: !page.client.pending
+                onTriggered: page.client.acceptMaintainers(page.plan.newMaintainers)
+            }
         }
         CountdownSection {
             objectName: "countdown"

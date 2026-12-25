@@ -178,5 +178,58 @@ QString Holds::describe(const QJsonObject &reason)
                      text(reason, u"waits_for"),
                      text(reason, u"dependency"));
     }
+    if (kind == u"unread_news") {
+        return i18nc("@info why a package waits; %1 is the title of a news item",
+                     "Every update waits until the news “%1” is read and acknowledged: it asks for manual steps with this update.",
+                     text(reason, u"title"));
+    }
+    if (kind == u"unsupported_gpu") {
+        return i18nc("@info why a package waits; %1 is a driver series such as 590, %2 a graphics card's id, %3 a driver to install instead",
+                     "The %1 driver no longer supports this computer's graphics card (%2). Install %3 in its place: sudo chwd -i %3",
+                     text(reason, u"series"),
+                     text(reason, u"device"),
+                     text(reason, u"instead"));
+    }
+    if (kind == u"maintainer_changed") {
+        const QString from = text(reason, u"from");
+        return from.isEmpty() ? i18nc("@info why a package waits; %1 is an AUR account",
+                                      "Orphaned in the AUR before, and now maintained by %1. Review it, then accept the change or update it by hand.",
+                                      text(reason, u"to"))
+                              : i18nc("@info why a package waits; %1 and %2 are AUR accounts",
+                                      "Its maintainer in the AUR changed from %1 to %2. Review it, then accept the change or update it by hand.",
+                                      from,
+                                      text(reason, u"to"));
+    }
+    if (kind == u"co_maintainers_added") {
+        return i18nc("@info why a package waits; %1 is a list of AUR accounts",
+                     "New co-maintainers in the AUR: %1. Review it, then accept the change or update it by hand.",
+                     list(reason.value(u"names")));
+    }
+    if (kind == u"orphaned") {
+        return i18nc("@info why a package waits", "Orphaned in the AUR, with no maintainer. Review it, then update it by hand.");
+    }
+    if (kind == u"needs_from_aur") {
+        return i18nc("@info why a package waits; %1 is the dependency as it is stated",
+                     "Needs %1 from the AUR, which is not installed. Install it by hand.",
+                     text(reason, u"dependency"));
+    }
+    if (kind == u"changed_in_aur") {
+        return i18nc("@info why a package waits; %1 says what changed",
+                     "Its build in the AUR changed after it was planned: %1. It waits until the next check.",
+                     text(reason, u"now"));
+    }
+    if (kind == u"srcinfo_differs") {
+        return i18nc("@info why a package waits", "Its .SRCINFO in the AUR does not say what its PKGBUILD builds. Tell its maintainer, or update it by hand.");
+    }
+    if (kind == u"no_builder") {
+        const QString missing = text(reason, u"missing");
+        if (missing == u"account") {
+            return i18nc("@info why a package waits",
+                         "The account saferupdate-build, which builds packages from the AUR, is missing. Reinstalling SaferUpdate makes it.");
+        }
+        return i18nc("@info why a package waits; %1 is a package to install",
+                     "Building it needs %1, which is not installed.",
+                     missing == u"base_devel" ? u"base-devel"_s : missing);
+    }
     return i18nc("@info why a package waits, for a reason added after this version", "Waits for a reason this version of SaferUpdate does not know.");
 }

@@ -69,5 +69,12 @@
   "archived": [],
   "held": [],
   "errors": [],
-  "restart": true
+  "restart": true,
+  "reviews": [
+    {
+      "name": "example-tool",
+      "version": "1.4-1",
+      "changes": "/var/lib/saferupdate/aur/example-tool/1.4-1.diff"
+    }
+  ]
 }

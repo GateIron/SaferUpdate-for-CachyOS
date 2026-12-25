@@ -49,6 +49,8 @@ QString RunProgress::step() const
         return i18nc("@info:status a step of an update", "Checking the downloads");
     case ServiceClient::Step::Installing:
         return i18nc("@info:status a step of an update", "Installing");
+    case ServiceClient::Step::Building:
+        return i18nc("@info:status a step of an update", "Building the updates from the AUR");
     }
     return {};
 }

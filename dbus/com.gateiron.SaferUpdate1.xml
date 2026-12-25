@@ -68,6 +68,19 @@ Cancel. Both changes come with PropertiesChanged.
     <!-- Tests the mirrors with packages the last plan downloads, whatever
          the speed, and prefers a clearly faster one. -->
     <method name="TestMirrors"/>
+    <!-- Acknowledges the news items with these ids, from the plan's news,
+         so that they hold the update no more; an id not in the plan's news
+         is left out. The next Check plans without them. -->
+    <method name="AcknowledgeNews">
+      <arg name="ids" type="as" direction="in"/>
+    </method>
+
+    <!-- Accepts who now maintains the packages with these names, from the
+         plan's updates from the AUR that wait for a new maintainer, so that
+         their builds install. The next Check plans with them. -->
+    <method name="AcceptMaintainers">
+      <arg name="names" type="as" direction="in"/>
+    </method>
 
     <!-- What runs: "idle", "checking", "countdown", "updating",
          "ranking_mirrors" or "testing_mirrors". -->
@@ -93,8 +106,10 @@ Cancel. Both changes come with PropertiesChanged.
     <property name="RestartNeeded" type="b" access="read"/>
 
     <!-- An operation moved on: "planning", "downloading",
-         "testing_mirrors", "ranking_mirrors", "checking" or
-         "installing". From "installing" it cannot be stopped. -->
+         "testing_mirrors", "ranking_mirrors", "checking", "installing"
+         or "building", when the updates from the AUR build. From
+         "installing" it cannot be stopped, but for a build, which a Cancel
+         stops along with those after it. -->
     <signal name="StepStarted">
       <arg name="step" type="s"/>
     </signal>

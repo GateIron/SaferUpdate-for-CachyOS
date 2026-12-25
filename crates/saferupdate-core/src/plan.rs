@@ -6,9 +6,11 @@
 //! describes, and every view reads it rather than working it out again.
 
 use crate::atomic;
+use crate::sources::NewsItem;
 use jiff::Timestamp;
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 use std::{fmt, io};
@@ -45,6 +47,11 @@ pub struct Plan {
     /// before these were listed has none.
     #[serde(default)]
     foreign: Vec<ForeignEntry>,
+    /// The news items that ask for manual steps and have not been
+    /// acknowledged: until they are, everything waits. A plan from before
+    /// these were listed has none.
+    #[serde(default)]
+    news: Vec<NewsItem>,
     /// What could not be checked or honoured while planning, for a person
     /// to read. A plan from before these were listed has none.
     #[serde(default)]
@@ -62,6 +69,7 @@ impl Plan {
         mut packages: Vec<PlanEntry>,
         archived: Vec<ArchivedEntry>,
         mut foreign: Vec<ForeignEntry>,
+        news: Vec<NewsItem>,
         created: SystemTime,
     ) -> Self {
         packages.sort_by(|a, b| a.package.name.cmp(&b.package.name));
@@ -80,6 +88,7 @@ impl Plan {
             packages,
             archived,
             foreign,
+            news,
             warnings: Vec::new(),
         }
     }
@@ -111,6 +120,32 @@ impl Plan {
         &self.foreign
     }
 
+    /// The foreign updates that install.
+    pub fn foreign_installs(&self) -> impl Iterator<Item = &ForeignUpdate> {
+        self.foreign
+            .iter()
+            .filter(|entry| entry.status == Status::Install)
+            .map(|entry| &entry.update)
+    }
+
+    /// The news items that ask for manual steps and have not been
+    /// acknowledged.
+    #[must_use]
+    pub fn news(&self) -> &[NewsItem] {
+        &self.news
+    }
+
+    /// The dependencies libalpm takes as installed while the plan installs:
+    /// the sonames that foreign packages rebuilt with it declare, which the
+    /// libraries it upgrades no longer provide.
+    #[must_use]
+    pub fn assumed(&self) -> Vec<String> {
+        self.foreign_installs()
+            .filter_map(|update| update.rebuild.as_ref()?.declared_soname())
+            .map(str::to_owned)
+            .collect()
+    }
+
     /// What could not be checked or honoured while planning.
     #[must_use]
     pub fn warnings(&self) -> &[String] {
@@ -131,6 +166,30 @@ impl Plan {
                 .packages
                 .iter()
                 .any(|entry| entry.status == Status::Install)
+            || self
+                .foreign
+                .iter()
+                .any(|entry| entry.status == Status::Install)
+    }
+
+    /// The plan kept at `path`.
+    ///
+    /// # Errors
+    ///
+    /// When it cannot be read, or is not a plan.
+    pub fn read(path: &Path) -> io::Result<Self> {
+        serde_json::from_slice(&std::fs::read(path)?).map_err(io::Error::other)
+    }
+
+    /// The foreign updates that wait for their new maintainers to be
+    /// accepted.
+    pub fn maintainer_changes(&self) -> impl Iterator<Item = &ForeignUpdate> {
+        self.foreign.iter().filter_map(|entry| match &entry.status {
+            Status::Hold {
+                reason: HoldReason::MaintainerChanged { .. } | HoldReason::CoMaintainersAdded { .. },
+            } => Some(&entry.update),
+            _ => None,
+        })
     }
 
     /// Writes the plan to `path`, whole or not at all.
@@ -331,9 +390,89 @@ pub enum HoldReason {
         /// The build dependency.
         dependency: String,
     },
+    /// A news item asks for manual steps with this update, and has not been
+    /// acknowledged.
+    UnreadNews {
+        /// The item's title.
+        title: String,
+        /// Where it is read.
+        link: String,
+    },
+    /// This driver series no longer supports a graphics card in the
+    /// machine.
+    UnsupportedGpu {
+        /// The series, such as `590`.
+        series: String,
+        /// The card, as `vendor:device` in hexadecimal.
+        device: String,
+        /// chwd's profile for the last driver that supports it, to install
+        /// in its place.
+        instead: String,
+    },
+    /// Its maintainer in the AUR is not the one seen when the version
+    /// installed was: the new one's build is reviewed by a person first.
+    MaintainerChanged {
+        /// The one seen before, or none when it was orphaned.
+        from: Option<String>,
+        /// The one now.
+        to: String,
+    },
+    /// It has co-maintainers in the AUR not seen when the version installed
+    /// was, who can change its build as much as its maintainer can.
+    CoMaintainersAdded {
+        /// Those not seen before.
+        names: Vec<String>,
+    },
+    /// No one maintains it in the AUR, so anyone may adopt it and change
+    /// its build.
+    Orphaned,
+    /// Building it needs a package that only the AUR has, which is not
+    /// installed: SaferUpdate builds updates, never what is new.
+    NeedsFromAur {
+        /// The dependency, as it is stated.
+        dependency: String,
+    },
+    /// Its build in the AUR is not the one planned, as the run found just
+    /// before building it: it waits until the next plan.
+    ChangedInAur {
+        /// What changed.
+        now: String,
+    },
+    /// Its .SRCINFO, which says what it builds and with which keys, does
+    /// not agree with its PKGBUILD.
+    SrcinfoDiffers,
+    /// It is built with something this machine lacks.
+    NoBuilder {
+        /// What is missing.
+        missing: Missing,
+    },
+}
+
+/// What building the updates from the AUR needs that a machine can lack.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Missing {
+    /// The system account builds run as, which the package's sysusers file
+    /// makes.
+    Account,
+    /// git, which fetches the build from the AUR.
+    Git,
+    /// base-devel, which makepkg builds with.
+    BaseDevel,
+}
+
+impl fmt::Display for Missing {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Account => "the account saferupdate-build",
+            Self::Git => "git",
+            Self::BaseDevel => "base-devel",
+        })
+    }
 }
 
 impl fmt::Display for HoldReason {
+    #[expect(clippy::too_many_lines, reason = "one arm per reason")]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Ignored => write!(f, "pacman's configuration ignores it or what it replaces"),
@@ -412,6 +551,48 @@ impl fmt::Display for HoldReason {
                 waits_for,
                 dependency,
             } => write!(f, "building it needs {dependency}, and {waits_for} waits"),
+            Self::UnreadNews { title, link } => write!(
+                f,
+                "the news asks for manual steps with this update: \"{title}\" ({link}); \
+                 everything waits until it is acknowledged"
+            ),
+            Self::UnsupportedGpu {
+                series,
+                device,
+                instead,
+            } => write!(
+                f,
+                "the {series} driver no longer supports the graphics card {device}: \
+                 install chwd's {instead} in its place (sudo chwd -i {instead})"
+            ),
+            Self::MaintainerChanged { from, to } => write!(
+                f,
+                "maintainer changed from {} to {to}: review it, then accept the change or \
+                 update it by hand",
+                from.as_deref().unwrap_or("nobody")
+            ),
+            Self::CoMaintainersAdded { names } => write!(
+                f,
+                "new co-maintainers {}: review it, then accept the change or update it by hand",
+                names.join(", ")
+            ),
+            Self::Orphaned => write!(
+                f,
+                "orphaned in the AUR, with no maintainer: review it, then update it by hand"
+            ),
+            Self::NeedsFromAur { dependency } => write!(
+                f,
+                "needs {dependency} from the AUR, which is not installed: install it by hand"
+            ),
+            Self::ChangedInAur { now } => write!(f, "{now}: it waits until it is planned again"),
+            Self::SrcinfoDiffers => write!(
+                f,
+                "its .SRCINFO does not say what its PKGBUILD builds: tell its maintainer, \
+                 or update it by hand"
+            ),
+            Self::NoBuilder { missing } => {
+                write!(f, "building it needs {missing}, which is missing")
+            }
         }
     }
 }
@@ -449,33 +630,137 @@ pub struct ArchivedBuild {
 pub struct ForeignUpdate {
     /// The package's name.
     pub name: String,
+    /// The source package it is built from, which names its repository in
+    /// the AUR.
+    #[serde(default)]
+    pub base: String,
     /// The version that would be installed.
     pub version: String,
     /// The version installed now.
     pub from: String,
     /// Where the update comes from, such as `aur`.
     pub origin: String,
-    /// How it is built.
-    #[serde(flatten)]
-    pub build: ForeignBuild,
+    /// Whether it is built from source here, or packages a build made
+    /// elsewhere.
+    pub built: Built,
+    /// What it depends on.
+    #[serde(skip)]
+    pub depends: Vec<String>,
+    /// What building it needs besides: its build and check dependencies.
+    #[serde(skip)]
+    pub make_depends: Vec<String>,
+    /// Why it is built again, when it is. A plan from before these were
+    /// listed has none.
+    #[serde(default)]
+    pub rebuild: Option<Rebuild>,
+    /// Its maintainer in the AUR, or none when it is orphaned.
+    #[serde(default)]
+    pub maintainer: Option<String>,
+    /// Its co-maintainers in the AUR.
+    #[serde(default)]
+    pub comaintainers: BTreeSet<String>,
+    /// When it last changed in the AUR, in seconds since the Unix epoch.
+    #[serde(default)]
+    pub last_modified: i64,
+}
+
+impl ForeignUpdate {
+    /// What building it needs: its dependencies and build dependencies.
+    pub fn needs(&self) -> impl Iterator<Item = &String> {
+        self.depends.iter().chain(&self.make_depends)
+    }
+}
+
+/// Why a foreign package is built again.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Rebuild {
+    /// A library that installs drops a soname it links.
+    Dropped {
+        /// The library's package.
+        library: String,
+        /// The soname, as the library's installed build provides it, such
+        /// as `libicuuc.so=76-64`.
+        soname: String,
+        /// Whether the package declares it as a dependency, which libalpm
+        /// then takes as installed while the library installs.
+        declared: bool,
+    },
+    /// It links a library that nothing installed provides, as a library
+    /// installed before, or a rebuild that failed, leaves it.
+    Unresolved {
+        /// The library's file name, such as `libicuuc.so.76`.
+        soname: String,
+    },
+    /// Its files are in the directory of a version of a language other than
+    /// the one installed, or installing.
+    Language {
+        /// The language's package, such as `python`.
+        package: String,
+        /// The version its files are for, such as `3.13`.
+        from: String,
+        /// The version installed, or installing.
+        to: String,
+    },
+}
+
+impl Rebuild {
+    /// The package whose new build it is built again for, when one is: the
+    /// library that drops what it links, or the language's new version.
+    #[must_use]
+    pub fn built_for(&self) -> Option<&str> {
+        match self {
+            Self::Dropped { library, .. } => Some(library),
+            Self::Language { package, .. } => Some(package),
+            Self::Unresolved { .. } => None,
+        }
+    }
+
+    /// What it is built again to cure, as a key: the soname, or the
+    /// language's directory.
+    #[must_use]
+    pub fn cause(&self) -> String {
+        match self {
+            Self::Dropped { soname, .. } | Self::Unresolved { soname } => soname.clone(),
+            Self::Language { package, from, .. } => format!("{package} {from}"),
+        }
+    }
+
+    /// The soname it declares that the library drops, when it does.
+    #[must_use]
+    pub fn declared_soname(&self) -> Option<&str> {
+        match self {
+            Self::Dropped {
+                soname,
+                declared: true,
+                ..
+            } => Some(soname),
+            _ => None,
+        }
+    }
+}
+
+impl fmt::Display for Rebuild {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Dropped {
+                library, soname, ..
+            } => write!(f, "the new {library} drops {soname}"),
+            Self::Unresolved { soname } => write!(f, "nothing installed provides {soname}"),
+            Self::Language { package, from, to } => write!(f, "{package} {to} replaces {from}"),
+        }
+    }
 }
 
 /// How a foreign package is built.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(tag = "built", rename_all = "snake_case")]
-pub enum ForeignBuild {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Built {
     /// Built here from source.
-    Here {
-        /// What building it needs: its dependencies and build dependencies.
-        #[serde(skip)]
-        needs: Vec<String>,
-    },
-    /// Built elsewhere, such as a `-bin` package or a release download.
-    Prebuilt {
-        /// What it depends on.
-        #[serde(skip)]
-        depends: Vec<String>,
-    },
+    Here,
+    /// Built elsewhere, such as a `-bin` package or a release download, and
+    /// only packaged here.
+    Prebuilt,
 }
 
 /// An older build from CachyOS's archive that installs in place of the build

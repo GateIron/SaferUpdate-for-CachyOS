@@ -1,0 +1,6 @@
+# SPDX-FileCopyrightText: 2026 GateIron, LLC
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# The account the updates from the AUR build as: it signs nobody in, and
+# belongs to no group that grants anything.
+u saferupdate-build - "SaferUpdate AUR builds" /var/lib/saferupdate/build /usr/bin/nologin

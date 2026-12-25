@@ -90,6 +90,23 @@
       "status": "install"
     },
     {
+      "name": "nvidia-utils",
+      "version": "590.48.01-1",
+      "repository": "extra",
+      "build_date": 1798018200,
+      "download_size": 1000000,
+      "replaces": [],
+      "change": "upgrade",
+      "from": "580.105.08-1",
+      "status": "hold",
+      "reason": {
+        "kind": "unsupported_gpu",
+        "series": "590",
+        "device": "10de:1c82",
+        "instead": "nvidia-dkms-580xx"
+      }
+    },
+    {
       "name": "qt6-base",
       "version": "6.13.0-1",
       "repository": "extra",
@@ -172,6 +189,46 @@
       "from": "1.3-2",
       "origin": "aur",
       "built": "here",
+      "status": "install"
+    },
+    {
+      "name": "example-helper",
+      "version": "1.1-1",
+      "from": "1.0-1",
+      "origin": "aur",
+      "built": "here",
+      "maintainer": "newcomer",
+      "status": "hold",
+      "reason": {
+        "kind": "maintainer_changed",
+        "from": "original",
+        "to": "newcomer"
+      }
+    },
+    {
+      "name": "example-builder",
+      "version": "0.9-1",
+      "from": "0.8-1",
+      "origin": "aur",
+      "built": "here",
+      "status": "hold",
+      "reason": {
+        "kind": "no_builder",
+        "missing": "account"
+      }
+    },
+    {
+      "name": "example-viewer",
+      "version": "3.2-1",
+      "from": "3.2-1",
+      "origin": "aur",
+      "built": "here",
+      "rebuild": {
+        "kind": "dropped",
+        "library": "icu",
+        "soname": "libicuuc.so=76-64",
+        "declared": true
+      },
       "status": "install"
     }
   ],

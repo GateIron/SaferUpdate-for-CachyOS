@@ -56,6 +56,9 @@ struct Args {
     /// The power supplies, as the kernel lists them.
     #[arg(long, default_value = "/sys/class/power_supply")]
     power_supplies: PathBuf,
+    /// The system account the updates from the AUR build as.
+    #[arg(long, default_value = "saferupdate-build")]
+    build_account: String,
     /// Seconds with no call before the service exits.
     #[arg(long, default_value_t = 60)]
     idle_seconds: u64,
@@ -82,6 +85,9 @@ fn serve(args: Args) -> Result<()> {
             state_dir: args.state_dir,
             mountinfo: args.mountinfo,
             power_supplies: args.power_supplies,
+            build_account: args.build_account,
+            sandbox: true,
+            aur_git: None,
         },
         rules: Rules::from_files(Rules::DEFAULTS.as_ref(), &args.config)?,
         cache_dir: args.cache_dir,

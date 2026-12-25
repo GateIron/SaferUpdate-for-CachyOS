@@ -1,0 +1,36 @@
+{
+  "resultcount": 2,
+  "results": [
+    {
+      "Name": "paru",
+      "PackageBase": "paru",
+      "Version": "2.2.1-1",
+      "Depends": [
+        "git>=2.40",
+        "pacman>=7.1",
+        "libalpm.so",
+        "libssl.so",
+        "libcrypto.so"
+      ],
+      "MakeDepends": [
+        "cargo"
+      ],
+      "Maintainer": "maintainer"
+    },
+    {
+      "Name": "paru-bin",
+      "PackageBase": "paru-bin",
+      "Version": "2.2.1-1",
+      "Depends": [
+        "git>=2.40",
+        "pacman>=7.1",
+        "libalpm.so",
+        "libssl.so",
+        "libcrypto.so"
+      ],
+      "Maintainer": "maintainer"
+    }
+  ],
+  "type": "multiinfo",
+  "version": 5
+}

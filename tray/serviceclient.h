@@ -60,6 +60,7 @@ public:
         RankingMirrors,
         Checking,
         Installing,
+        Building,
     };
     Q_ENUM(Step)
 
@@ -69,6 +70,8 @@ public:
         Cancel,
         Postpone,
         SetSchedule,
+        AcknowledgeNews,
+        AcceptMaintainers,
     };
     Q_ENUM(Operation)
 
@@ -92,6 +95,11 @@ public:
     Q_INVOKABLE void cancel();
     Q_INVOKABLE void postpone();
     Q_INVOKABLE void setSchedule(bool enabled, int time);
+    // Acknowledges the plan's news items with these ids, then checks again.
+    Q_INVOKABLE void acknowledgeNews(const QStringList &ids);
+    // Accepts who now maintains these packages from the AUR, then checks
+    // again.
+    Q_INVOKABLE void acceptMaintainers(const QStringList &names);
 
 Q_SIGNALS:
     void stateChanged();
@@ -117,7 +125,7 @@ private:
     void refresh();
     void read(const QString &property);
     void apply(const QVariantMap &properties);
-    void call(Operation operation, const QDBusPendingCall &pending);
+    void call(Operation operation, const QDBusPendingCall &pending, const std::function<void()> &succeeded = {});
     void onReply(const QDBusPendingCall &pending, const std::function<void(QDBusPendingCallWatcher *)> &done);
     void setState(State state);
     void setError(const QString &error);

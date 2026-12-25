@@ -7,14 +7,23 @@
 //! one package satisfies it, and otherwise the upgrade that brought the
 //! problem in waits, with the reason. That repeats until the package manager
 //! accepts what is left.
+//!
+//! Updates to foreign packages come from the AUR. What they need from the
+//! repositories is added to the upgrade the same way, and what they cannot
+//! have makes them wait. A library that drops a soname a foreign package
+//! needs installs only with that package built again; while the build
+//! waits, so does the library.
 
 use crate::Error;
+use crate::foreign;
 use crate::plan::{
-    ArchivedBuild, ArchivedEntry, ForeignUpdate, HoldReason, Need, PendingUpgrade, Plan, PlanEntry,
-    Status,
+    ArchivedBuild, ArchivedEntry, ForeignEntry, ForeignUpdate, HoldReason, Need, PendingUpgrade,
+    Plan, PlanEntry, Rebuild, Status,
 };
 use crate::rules::{self, Graph, Rules};
-use crate::sources::Sources;
+use crate::sources::{Maintainers, NewsItem, Sources};
+use alpm::{Dep, Depend};
+use alpm_utils::depends::satisfies_dep;
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -37,7 +46,8 @@ pub trait PackageManager {
 
     /// Tries a full upgrade that holds back `held` and installs `added`
     /// with it, each added package for the dependency it satisfies, and
-    /// `archived` in place of the builds installed.
+    /// `archived` in place of the builds installed, taking `assumed` as
+    /// installed.
     ///
     /// # Errors
     ///
@@ -48,10 +58,21 @@ pub trait PackageManager {
         held: &BTreeSet<String>,
         added: &BTreeMap<String, Need>,
         archived: &[Replacement],
+        assumed: &BTreeSet<String>,
     ) -> Result<Attempt, Error>;
 
     /// The repository packages that satisfy a dependency.
     fn satisfiers(&self, dependency: &str) -> Satisfiers;
+
+    /// The sonames the programs and libraries an installed package has
+    /// need, as they name them: `libicuuc.so.76`.
+    fn links(&self, package: &str) -> BTreeSet<String>;
+
+    /// The files an installed package has, relative to the root.
+    fn files(&self, package: &str) -> Vec<String>;
+
+    /// The file names of the libraries installed packages have.
+    fn libraries(&self) -> BTreeSet<String>;
 }
 
 /// What a full upgrade would change, and what it would leave as it is.
@@ -84,6 +105,8 @@ pub struct Kept {
     pub name: String,
     /// Its build installed now.
     pub build: InstalledBuild,
+    /// Whether no repository has it.
+    pub foreign: bool,
 }
 
 /// How a package's new build relates to other packages, as its database
@@ -186,6 +209,17 @@ pub struct Satisfiers {
     pub providers: Vec<String>,
 }
 
+/// What the machine and the person settle that the rules do not.
+#[derive(Clone, Debug, Default)]
+pub struct Local {
+    /// The news items acknowledged, which hold nothing.
+    pub acknowledged: BTreeSet<String>,
+    /// Why foreign updates cannot be built here, when they cannot.
+    pub unbuildable: Option<HoldReason>,
+    /// Who maintains each foreign package, which planning brings up to date.
+    pub maintainers: Maintainers,
+}
+
 /// The most attempts before planning gives up. Every refused attempt holds
 /// or adds at least one package, so this is reached only if the package
 /// manager contradicts itself.
@@ -193,8 +227,8 @@ const MAX_ATTEMPTS: usize = 100;
 
 /// Works out what a full upgrade would install, and what waits, as of
 /// `created`: by `rules`, which read `sources`, and by what the package
-/// manager accepts. `foreign` are the updates to packages no repository
-/// offers, which the rules judge with the rest.
+/// manager accepts, with the updates to foreign packages, and what `local`
+/// settles.
 ///
 /// # Errors
 ///
@@ -204,30 +238,85 @@ pub fn plan(
     manager: &mut impl PackageManager,
     rules: &Rules,
     mut sources: Sources<'_>,
-    foreign: Vec<ForeignUpdate>,
+    local: &mut Local,
     created: SystemTime,
 ) -> Result<Plan, Error> {
-    let Pending { offers, kept } = manager.pending()?;
+    let pending = manager.pending()?;
     let now = created
         .duration_since(UNIX_EPOCH)
         .map_or(0, |since| since.as_secs().try_into().unwrap_or(i64::MAX));
+    let foreign::Found {
+        updates,
+        barred,
+        mut held,
+        from_aur,
+        mut warnings,
+    } = foreign::updates(&pending, manager, rules, sources.aur, local);
+    let (news, unread) = unread_news(rules, &mut sources, now, local, &pending, &updates);
+    warnings.extend(unread);
+    let Pending { offers, kept } = pending;
     let graph = Graph::new(&offers, &kept);
-    let mut decisions = rules.decide(&graph, &mut sources, now, &BTreeMap::new());
+    // A soname a rebuilt package declares is taken as installed while the
+    // library that drops it installs, as the rebuild comes after.
+    let mut assumed: BTreeSet<String> = updates
+        .iter()
+        .filter_map(|update| update.rebuild.as_ref()?.declared_soname())
+        .map(str::to_owned)
+        .collect();
+    let mut decisions = rules.decide(&graph, &mut sources, now, &held, &news);
     let mut resolution = Resolution::new(&offers, manager, decisions.holds.clone());
+    resolution.provide_for(&updates, &barred, &from_aur, &graph, manager);
     let mut refused = None;
     for _ in 0..MAX_ATTEMPTS {
-        match manager.attempt(&resolution.held(), &resolution.added(), &decisions.archived)? {
+        let attempt = manager.attempt(
+            &resolution.held(),
+            &resolution.added(),
+            &decisions.archived,
+            &assumed,
+        )?;
+        match attempt {
             Attempt::Accepted(installs) => {
+                let foreign = rules::foreign(&graph, &resolution.holds, updates.clone(), &news);
                 // The archived builds fit what the rules held, and the package
                 // manager has held more, perhaps something one of them needs.
-                if !decisions.archived.is_empty() && resolution.holds.len() > decisions.holds.len()
-                {
-                    decisions = rules.decide(&graph, &mut sources, now, &resolution.holds);
+                let redecide = !decisions.archived.is_empty()
+                    && resolution.holds.len() > decisions.holds.len();
+                // A library that drops a soname waits while the package
+                // needing it cannot be built again.
+                let unbuilt = foreign.iter().find_map(|entry| match &entry.status {
+                    Status::Hold { .. } => match entry.update.rebuild.as_ref()? {
+                        Rebuild::Dropped {
+                            library, soname, ..
+                        } if !resolution.holds.contains_key(library) => {
+                            Some((&entry.update.name, library, soname))
+                        }
+                        _ => None,
+                    },
+                    Status::Install => None,
+                });
+                if redecide || unbuilt.is_some() {
+                    held = resolution.holds.clone();
+                    if let Some((name, library, soname)) = unbuilt {
+                        assumed.remove(soname);
+                        held.insert(
+                            library.clone(),
+                            HoldReason::NeededByHeld {
+                                waits_for: name.clone(),
+                                dependency: soname.clone(),
+                            },
+                        );
+                    }
+                    decisions = rules.decide(&graph, &mut sources, now, &held, &news);
                     resolution = Resolution::new(&offers, manager, decisions.holds.clone());
+                    resolution.provide_for(&updates, &barred, &from_aur, &graph, manager);
                     refused = None;
                     continue;
                 }
-                let foreign = rules::foreign(&graph, &resolution.holds, foreign);
+                // What only a foreign update that waits needed is not added.
+                if resolution.hold_foreign(&foreign) {
+                    continue;
+                }
+                let foreign = without_needless_rebuilds(foreign, &resolution.holds);
                 let archived = decisions
                     .archived
                     .into_iter()
@@ -239,7 +328,11 @@ pub fn plan(
                     .collect();
                 let pending = offers.iter().map(|offer| offer.package.clone()).collect();
                 let packages = resolution.into_entries(pending, installs)?;
-                return Ok(Plan::new(packages, archived, foreign, created));
+                let mut plan = Plan::new(packages, archived, foreign, news, created);
+                for warning in warnings.into_iter().chain(decisions.warnings) {
+                    plan.warn(warning);
+                }
+                return Ok(plan);
             }
             Attempt::Refused(problems) => {
                 let changed = resolution.resolve(&problems, manager);
@@ -251,6 +344,54 @@ pub fn plan(
         }
     }
     Err(refused.map_or(Error::Unsettled(MAX_ATTEMPTS), Error::Unresolved))
+}
+
+/// The news that asks for manual steps with an update, read only when there
+/// is one: the items unread, and a warning if the news could not be read.
+fn unread_news(
+    rules: &Rules,
+    sources: &mut Sources<'_>,
+    now: i64,
+    local: &Local,
+    pending: &Pending,
+    updates: &[ForeignUpdate],
+) -> (Vec<NewsItem>, Vec<String>) {
+    if pending.offers.is_empty() && updates.is_empty() {
+        return (Vec::new(), Vec::new());
+    }
+    let packages: BTreeSet<&str> = pending
+        .offers
+        .iter()
+        .map(|offer| offer.package.name.as_str())
+        .chain(pending.kept.iter().map(|kept| kept.name.as_str()))
+        .collect();
+    rules.unread_news(sources.news, now, &local.acknowledged, &packages)
+}
+
+/// The foreign updates without the builds again for libraries that wait:
+/// one the AUR has newer stays as an update.
+fn without_needless_rebuilds(
+    entries: Vec<ForeignEntry>,
+    holds: &BTreeMap<String, HoldReason>,
+) -> Vec<ForeignEntry> {
+    entries
+        .into_iter()
+        .filter_map(|mut entry| {
+            let library_waits = entry
+                .update
+                .rebuild
+                .as_ref()
+                .and_then(Rebuild::built_for)
+                .is_some_and(|package| holds.contains_key(package));
+            if library_waits {
+                entry.update.rebuild = None;
+                let newer = alpm::vercmp(entry.update.version.as_str(), entry.update.from.as_str())
+                    == std::cmp::Ordering::Greater;
+                return newer.then_some(entry);
+            }
+            Some(entry)
+        })
+        .collect()
 }
 
 /// A package added to the upgrade to satisfy a dependency.
@@ -305,6 +446,98 @@ impl Resolution {
         self.holds.keys().cloned().collect()
     }
 
+    /// Adds what each foreign update needs that nothing on the machine
+    /// answers, or holds the update when it cannot be had, and holds those
+    /// `barred`, for which nothing is added. One that only the AUR could
+    /// answer, among `from_aur`, waits for a person to install it. A need only
+    /// the new build of a package that waits answers is left to the rules,
+    /// and so is one another foreign update answers.
+    fn provide_for(
+        &mut self,
+        updates: &[ForeignUpdate],
+        barred: &BTreeMap<String, HoldReason>,
+        from_aur: &BTreeSet<String>,
+        graph: &Graph<'_>,
+        manager: &impl PackageManager,
+    ) {
+        self.holds.extend(
+            barred
+                .iter()
+                .map(|(name, reason)| (name.clone(), reason.clone())),
+        );
+        for update in updates
+            .iter()
+            .filter(|update| !barred.contains_key(&update.name))
+        {
+            for need in update.needs() {
+                let dependency = Depend::new(need.as_str());
+                let dependency: &Dep = &dependency;
+                let foreign = updates.iter().any(|other| {
+                    satisfies_dep(dependency, &other.name, alpm::Version::new(&*other.version))
+                });
+                if foreign || graph.answers(dependency) {
+                    continue;
+                }
+                let need = Need {
+                    dependency: need.clone(),
+                    needed_by: update.name.clone(),
+                };
+                match self.satisfy(&need, manager) {
+                    Remedy::Add { package, need } => {
+                        self.additions
+                            .entry(package)
+                            .or_insert_with(|| Addition {
+                                need,
+                                added_for: BTreeSet::new(),
+                            })
+                            .added_for
+                            .insert(update.name.clone());
+                    }
+                    Remedy::Hold(reason) => {
+                        let reason = match reason {
+                            HoldReason::MissingDependency(need)
+                                if from_aur.contains(dependency.name()) =>
+                            {
+                                HoldReason::NeedsFromAur {
+                                    dependency: need.dependency,
+                                }
+                            }
+                            reason => reason,
+                        };
+                        self.holds.insert(update.name.clone(), reason);
+                        break;
+                    }
+                }
+            }
+        }
+        self.drop_needless_additions();
+    }
+
+    /// Takes the foreign updates that wait among the holds, and says
+    /// whether that leaves out anything added.
+    fn hold_foreign(&mut self, entries: &[ForeignEntry]) -> bool {
+        for entry in entries {
+            if let Status::Hold { reason } = &entry.status {
+                self.holds
+                    .entry(entry.update.name.clone())
+                    .or_insert_with(|| reason.clone());
+            }
+        }
+        let added = self.additions.len();
+        self.drop_needless_additions();
+        self.additions.len() < added
+    }
+
+    /// Leaves out what was added only for what waits.
+    fn drop_needless_additions(&mut self) {
+        self.additions.retain(|_, addition| {
+            addition
+                .added_for
+                .iter()
+                .any(|upgrade| !self.holds.contains_key(upgrade))
+        });
+    }
+
     fn added(&self) -> BTreeMap<String, Need> {
         self.additions
             .iter()
@@ -347,12 +580,7 @@ impl Resolution {
                 }
             }
         }
-        self.additions.retain(|_, addition| {
-            addition
-                .added_for
-                .iter()
-                .any(|upgrade| !self.holds.contains_key(upgrade))
-        });
+        self.drop_needless_additions();
         changed
     }
 
@@ -456,8 +684,12 @@ mod tests {
     use crate::Error;
     use crate::plan::{ArchivedBuild, Change, Need, PendingUpgrade, Plan};
     use crate::rules::Rules;
-    use crate::sources::{Archive, History, Issue, Published, Sources, Tracker, Unavailable};
+    use crate::sources::{
+        Archive, Aur, AurPackage, Hardware, History, Issue, News, NewsItem, PciDevice, Published,
+        Sources, Tracker, Unavailable,
+    };
     use std::collections::{BTreeMap, BTreeSet};
+    use std::path::Path;
     use std::time::SystemTime;
 
     /// Sources with nothing to say.
@@ -485,17 +717,42 @@ mod tests {
         }
     }
 
+    impl Aur for Silent {
+        fn info(&mut self, _: &[String]) -> Result<Vec<AurPackage>, Unavailable> {
+            Ok(Vec::new())
+        }
+    }
+
+    impl News for Silent {
+        fn items(&mut self, _: &str) -> Result<Vec<NewsItem>, Unavailable> {
+            Ok(Vec::new())
+        }
+    }
+
+    impl Hardware for Silent {
+        fn pci_devices(&mut self) -> Vec<PciDevice> {
+            Vec::new()
+        }
+
+        fn device_list(&mut self, _: &Path) -> Option<BTreeSet<u16>> {
+            None
+        }
+    }
+
     fn plan(manager: &mut impl PackageManager) -> Result<Plan, Error> {
         let sources = Sources {
             tracker: &mut Silent,
             archive: &mut Silent,
             history: &mut Silent,
+            aur: &mut Silent,
+            news: &mut Silent,
+            hardware: &mut Silent,
         };
         super::plan(
             manager,
             &Rules::default(),
             sources,
-            Vec::new(),
+            &mut super::Local::default(),
             SystemTime::UNIX_EPOCH,
         )
     }
@@ -546,6 +803,7 @@ mod tests {
             _: &BTreeSet<String>,
             _: &BTreeMap<String, Need>,
             _: &[Replacement],
+            _: &BTreeSet<String>,
         ) -> Result<Attempt, Error> {
             self.attempts += 1;
             Ok(Attempt::Refused(vec![Problem::Unmet {
@@ -567,6 +825,18 @@ mod tests {
                 exact: None,
                 providers: vec![offer],
             }
+        }
+
+        fn links(&self, _: &str) -> BTreeSet<String> {
+            BTreeSet::new()
+        }
+
+        fn files(&self, _: &str) -> Vec<String> {
+            Vec::new()
+        }
+
+        fn libraries(&self) -> BTreeSet<String> {
+            BTreeSet::new()
         }
     }
 

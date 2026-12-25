@@ -18,12 +18,13 @@
 
 mod support;
 
-use saferupdate_core::apply::{Progress, Update};
+use saferupdate_core::apply::{Progress, Step, Update};
 use saferupdate_core::plan::HoldReason;
 use saferupdate_core::record::{Installed, LastRun, Outcome};
 use saferupdate_core::rules::Rules;
 use saferupdate_core::sources::{Issue, Sources, Tracker, Unavailable};
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
 use std::sync::{Mutex, MutexGuard, PoisonError, mpsc};
@@ -331,6 +332,9 @@ fn run_moved(sandbox: &Sandbox, offered: Vec<support::Pkg>) -> LastRun {
         tracker: &mut tracker,
         archive: &mut recorded.archive,
         history: &mut recorded.history,
+        aur: &mut recorded.aur,
+        news: &mut recorded.news,
+        hardware: &mut recorded.hardware,
     };
     let record = update(sandbox, &rules).run(sources);
     assert_follows_schema(&record);
@@ -781,4 +785,329 @@ fn a_download_command_libalpm_cannot_run_is_refused() {
         record.errors
     );
     assert_follows_schema(&record);
+}
+
+// --- Updates from the AUR, built by makepkg as the build account.
+
+/// The build account, made in the container as the package's sysusers
+/// file makes it.
+fn build_account(sandbox: &Sandbox) {
+    let home = sandbox.target.state_dir.join("build");
+    let made = Command::new("useradd")
+        .args(["--system", "--shell", "/usr/bin/nologin", "--home-dir"])
+        .arg(&home)
+        .arg(&sandbox.target.build_account)
+        .status()
+        .unwrap();
+    // 9: it is there from an earlier test.
+    assert!(matches!(made.code(), Some(0 | 9)), "{made}");
+    // As in /var/lib, the account can reach its own directory.
+    for dir in [sandbox.dir.path(), &sandbox.target.state_dir] {
+        fs::create_dir_all(dir).unwrap();
+        fs::set_permissions(dir, PermissionsExt::from_mode(0o755)).unwrap();
+    }
+}
+
+/// An AUR of one git repository, `app`, whose .SRCINFO says `listed` and
+/// whose PKGBUILD builds `version` running `build`, which `sandbox` clones
+/// from.
+fn local_aur(sandbox: &mut Sandbox, listed: &str, version: &str, build: &str) -> tempfile::TempDir {
+    let aur = tempfile::tempdir().unwrap();
+    fs::set_permissions(aur.path(), PermissionsExt::from_mode(0o755)).unwrap();
+    let repo = aur.path().join("app.git");
+    fs::create_dir(&repo).unwrap();
+    let split = |version: &str| {
+        let (ver, rel) = version.rsplit_once('-').unwrap();
+        (ver.to_owned(), rel.to_owned())
+    };
+    let (pkgver, pkgrel) = split(version);
+    let (listed_ver, listed_rel) = split(listed);
+    fs::write(
+        repo.join("PKGBUILD"),
+        format!(
+            "pkgname=app\npkgver={pkgver}\npkgrel={pkgrel}\narch=(any)\nlicense=(MIT)\n\
+             build() {{\n  {build}\n}}\n\
+             package() {{\n  install -Dm0644 /dev/null \"$pkgdir/usr/share/app/{pkgver}\"\n}}\n"
+        ),
+    )
+    .unwrap();
+    fs::write(
+        repo.join(".SRCINFO"),
+        format!(
+            "pkgbase = app\n\tpkgver = {listed_ver}\n\tpkgrel = {listed_rel}\n\tarch = any\n\n\
+             pkgname = app\n"
+        ),
+    )
+    .unwrap();
+    let git = |args: &[&str]| {
+        let ran = Command::new("git")
+            .args([
+                "-c",
+                "user.name=AUR",
+                "-c",
+                "user.email=aur@localhost",
+                "-C",
+            ])
+            .arg(&repo)
+            .args(args)
+            .status()
+            .unwrap();
+        assert!(ran.success());
+    };
+    git(&["init", "--quiet"]);
+    git(&["add", "PKGBUILD", ".SRCINFO"]);
+    git(&["commit", "--quiet", "-m", "app"]);
+    // git serves a repository only to its owner unless told otherwise.
+    let owned = Command::new("chown")
+        .args(["-R", "saferupdate-build:"])
+        .arg(&repo)
+        .status()
+        .unwrap();
+    assert!(owned.success());
+    sandbox.target.aur_git = Some(format!("file://{}", aur.path().display()));
+    aur
+}
+
+/// The editor machine, with `app` 1-1 from the AUR installed, offered at
+/// 2-1 there.
+fn aur_sandbox() -> (Sandbox, Recorded) {
+    let sandbox = editor_machine()
+        .installed([pkg("app", "1-1")])
+        .sandbox(&[None], &[]);
+    build_account(&sandbox);
+    let recorded = Recorded::new().in_aur("app", "2-1", &[], &[]);
+    (sandbox, recorded)
+}
+
+#[test]
+#[ignore = "installs packages: root in a throwaway container only"]
+fn an_update_from_the_aur_builds_as_its_account_after_the_rest() {
+    let _serial = installing();
+    let (mut sandbox, mut recorded) = aur_sandbox();
+    let rules = Rules::default();
+    let _aur = local_aur(
+        &mut sandbox,
+        "2-1",
+        "2-1",
+        "test \"$(id -un)\" = saferupdate-build",
+    );
+
+    let record = update(&sandbox, &rules).run(recorded.sources());
+
+    assert_follows_schema(&record);
+    assert_eq!(record.outcome, Outcome::Installed, "{record:#?}");
+    assert_eq!(
+        record.installed,
+        [
+            installed("app", Some("1-1"), "2-1"),
+            installed("editor", Some("1-1"), "2-1"),
+            installed("libnew", None, "1-1"),
+        ]
+    );
+    let log = sandbox.alpm_log();
+    let at = |event: &str| log.iter().position(|line| line.starts_with(event));
+    assert!(at("upgraded editor") < at("upgraded app"), "{log:#?}");
+    assert!(sandbox.root().join("usr/share/app/2").exists());
+    let seen = saferupdate_core::sources::Maintainers::load(&sandbox.target.maintainers());
+    assert_eq!(
+        seen.packages["app"].version, "2-1",
+        "seen with what was built"
+    );
+    // What changed in the build is kept for a person to review.
+    assert_eq!(record.reviews.len(), 1, "{record:#?}");
+    assert_eq!(record.reviews[0].name, "app");
+    let changes = fs::read_to_string(&record.reviews[0].changes).unwrap();
+    assert!(changes.contains("+pkgver=2"), "{changes}");
+    assert!(!changes.contains(".SRCINFO"), "{changes}");
+}
+
+#[test]
+#[ignore = "installs packages: root in a throwaway container only"]
+fn a_build_of_another_version_than_its_srcinfo_says_waits() {
+    let _serial = installing();
+    let (mut sandbox, mut recorded) = aur_sandbox();
+    let rules = Rules::default();
+    let _aur = local_aur(&mut sandbox, "2-1", "3-1", "true");
+
+    let record = update(&sandbox, &rules).run(recorded.sources());
+
+    assert_eq!(record.outcome, Outcome::Installed, "{record:#?}");
+    let held = record.held.iter().find(|held| held.name == "app").unwrap();
+    assert_eq!(held.reason, HoldReason::SrcinfoDiffers);
+    assert_eq!(sandbox.installed("editor").as_deref(), Some("2-1"));
+    assert_eq!(sandbox.installed("app").as_deref(), Some("1-1"));
+}
+
+#[test]
+#[ignore = "installs packages: root in a throwaway container only"]
+fn a_build_cannot_forge_what_changed_in_it() {
+    let _serial = installing();
+    let (mut sandbox, mut recorded) = aur_sandbox();
+    let rules = Rules::default();
+    let aur = local_aur(
+        &mut sandbox,
+        "2-1",
+        "2-1",
+        "cd \"$startdir\" && git -c user.name=x -c user.email=x@x commit -q --amend --allow-empty -m forged",
+    );
+    // The repository is the build account's now.
+    let commit = Command::new("git")
+        .args(["-c", "safe.directory=*", "-C"])
+        .arg(aur.path().join("app.git"))
+        .args(["rev-parse", "HEAD"])
+        .output()
+        .unwrap();
+
+    let record = update(&sandbox, &rules).run(recorded.sources());
+
+    assert_eq!(record.outcome, Outcome::Installed, "{record:#?}");
+    let built = fs::read(sandbox.target.changes("app").join("built")).unwrap();
+    assert_eq!(
+        built, commit.stdout,
+        "the commit cloned, not the one the build made"
+    );
+    let changes = fs::read_to_string(&record.reviews[0].changes).unwrap();
+    assert!(changes.contains("+pkgver=2"), "{changes}");
+}
+
+#[test]
+#[ignore = "installs packages: root in a throwaway container only"]
+fn files_a_build_leaves_that_were_not_planned_are_not_read() {
+    let _serial = installing();
+    let (mut sandbox, mut recorded) = aur_sandbox();
+    let rules = Rules::default();
+    let _aur = local_aur(
+        &mut sandbox,
+        "2-1",
+        "2-1",
+        "echo junk > \"$PKGDEST/junk-1-1-any.pkg.tar.zst\"",
+    );
+
+    let record = update(&sandbox, &rules).run(recorded.sources());
+
+    assert_eq!(record.outcome, Outcome::Installed, "{record:#?}");
+    assert_eq!(sandbox.installed("app").as_deref(), Some("2-1"));
+    let said = fs::read_to_string(sandbox.target.build_log()).unwrap();
+    assert!(
+        said.contains("not planned: junk-1-1-any.pkg.tar.zst"),
+        "{said}"
+    );
+}
+
+#[test]
+#[ignore = "installs packages: root in a throwaway container only"]
+fn an_update_changed_in_the_aur_since_the_plan_waits() {
+    let _serial = installing();
+    let (mut sandbox, mut recorded) = aur_sandbox();
+    let rules = Rules::default();
+    let _aur = local_aur(&mut sandbox, "3-1", "3-1", "true");
+
+    let record = update(&sandbox, &rules).run(recorded.sources());
+
+    assert_eq!(record.outcome, Outcome::Installed, "{record:#?}");
+    let held = record.held.iter().find(|held| held.name == "app").unwrap();
+    assert!(
+        matches!(held.reason, HoldReason::ChangedInAur { .. }),
+        "{held:?}"
+    );
+    assert_eq!(sandbox.installed("app").as_deref(), Some("1-1"));
+}
+
+#[test]
+#[ignore = "installs packages: root in a throwaway container only"]
+fn a_build_that_fails_fails_the_run_and_keeps_what_installed() {
+    let _serial = installing();
+    let (mut sandbox, mut recorded) = aur_sandbox();
+    let rules = Rules::default();
+    let _aur = local_aur(&mut sandbox, "2-1", "2-1", "false");
+
+    let record = update(&sandbox, &rules).run(recorded.sources());
+
+    assert_eq!(record.outcome, Outcome::Failed, "{record:#?}");
+    assert!(record.errors[0].contains("aur.log"), "{:?}", record.errors);
+    assert_eq!(sandbox.installed("editor").as_deref(), Some("2-1"));
+    assert_eq!(sandbox.installed("app").as_deref(), Some("1-1"));
+}
+
+#[test]
+#[ignore = "installs packages: root in a throwaway container only"]
+fn a_build_cancelled_stops_and_keeps_what_installed() {
+    let _serial = installing();
+    let (mut sandbox, mut recorded) = aur_sandbox();
+    let rules = Rules::default();
+    let _aur = local_aur(&mut sandbox, "2-1", "2-1", "sleep 60");
+    let (sender, progress) = mpsc::channel();
+    let update = update(&sandbox, &rules).with_progress(sender);
+    let cancel = update.cancel();
+    let watcher = thread::spawn(move || {
+        for event in progress {
+            if matches!(event, Progress::Step(Step::Building)) {
+                thread::sleep(Duration::from_secs(2));
+                cancel.request();
+            }
+        }
+    });
+    let started = Instant::now();
+
+    let record = update.run(recorded.sources());
+    drop(update);
+    watcher.join().unwrap();
+
+    assert_eq!(record.outcome, Outcome::Cancelled, "{record:#?}");
+    assert!(
+        started.elapsed() < Duration::from_secs(40),
+        "the build stopped"
+    );
+    assert_eq!(sandbox.installed("editor").as_deref(), Some("2-1"));
+    assert_eq!(sandbox.installed("app").as_deref(), Some("1-1"));
+}
+
+#[test]
+#[ignore = "installs packages: root in a throwaway container only"]
+fn nothing_builds_after_the_rest_of_the_update_fails() {
+    let _serial = installing();
+    let (mut sandbox, mut recorded) = aur_sandbox();
+    let rules = Rules::default();
+    let _aur = local_aur(&mut sandbox, "2-1", "2-1", "true");
+    // A battery too low refuses the update before anything installs.
+    let battery = sandbox.target.power_supplies.join("BAT0");
+    fs::create_dir_all(&battery).unwrap();
+    fs::write(battery.join("type"), "Battery\n").unwrap();
+    fs::write(battery.join("capacity"), "12\n").unwrap();
+
+    let record = update(&sandbox, &rules).run(recorded.sources());
+
+    assert_eq!(record.outcome, Outcome::Refused, "{record:#?}");
+    assert!(!sandbox.target.build_log().exists(), "nothing built");
+    assert_eq!(sandbox.installed("app").as_deref(), Some("1-1"));
+}
+
+#[test]
+#[ignore = "installs packages: root in a throwaway container only"]
+fn news_acknowledged_holds_the_update_no_more() {
+    let _serial = installing();
+    let sandbox = editor_machine().sandbox(&[None], &[]);
+    let rules = Rules::default();
+    let item = saferupdate_core::sources::NewsItem {
+        id: "editor-3".to_owned(),
+        title: "editor >= 2 requires manual intervention".to_owned(),
+        link: "https://archlinux.org/news/editor-3/".to_owned(),
+        published: days_ago(1),
+        body: String::new(),
+    };
+    let recorded = || Recorded::new().feed("https://archlinux.org/feeds/news/", vec![item.clone()]);
+
+    let plan = update(&sandbox, &rules).plan(recorded().sources()).unwrap();
+
+    assert!(matches!(
+        support::holds(&plan, "editor"),
+        HoldReason::UnreadNews { .. }
+    ));
+    let mut acknowledged = saferupdate_core::sources::Acknowledged::default();
+    acknowledged.add([&item]);
+    acknowledged.save(&sandbox.target.acknowledged()).unwrap();
+
+    let plan = update(&sandbox, &rules).plan(recorded().sources()).unwrap();
+
+    assert_eq!(support::installs(&plan, "editor").version, "2-1");
 }

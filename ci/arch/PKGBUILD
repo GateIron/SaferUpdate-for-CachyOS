@@ -31,6 +31,8 @@ depends=(curl
          qt6-base
          qt6-declarative
          zstd)
+optdepends=('base-devel: to update packages from the AUR'
+            'git: to update packages from the AUR')
 makedepends=(cargo cmake extra-cmake-modules)
 # The service's tests run it on a bus of their own.
 checkdepends=(dbus)
@@ -87,5 +89,6 @@ package() {
   install -Dm0644 -t "$pkgdir/usr/share/dbus-1/system-services/" dbus/com.gateiron.SaferUpdate1.service
   install -Dm0644 -t "$pkgdir/usr/share/dbus-1/system.d/" dbus/com.gateiron.SaferUpdate1.conf
   install -Dm0644 -t "$pkgdir/usr/share/polkit-1/actions/" polkit/com.gateiron.saferupdate.policy
+  install -Dm0644 systemd/saferupdate.sysusers "$pkgdir/usr/lib/sysusers.d/saferupdate.conf"
   DESTDIR="$pkgdir" cmake --install build
 }

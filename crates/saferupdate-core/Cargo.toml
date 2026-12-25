@@ -18,6 +18,7 @@ curl.workspace = true
 jiff = { workspace = true, features = ["serde"] }
 object.workspace = true
 pacmanconf.workspace = true
+roxmltree.workspace = true
 rustix.workspace = true
 schemars.workspace = true
 serde.workspace = true
@@ -32,7 +33,6 @@ zstd.workspace = true
 [dev-dependencies]
 jsonschema.workspace = true
 pacmanconf.workspace = true
-roxmltree.workspace = true
 signal-hook = { workspace = true, features = ["iterator"] }
 zbus = { workspace = true, features = ["p2p"] }
 

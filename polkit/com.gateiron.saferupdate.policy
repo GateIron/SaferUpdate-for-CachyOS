@@ -98,4 +98,26 @@ SPDX-License-Identifier: GPL-3.0-or-later
     </defaults>
     <annotate key="org.freedesktop.policykit.imply">com.gateiron.saferupdate.cancel</annotate>
   </action>
+
+  <!-- Acknowledging the news lets an update go ahead that it held. -->
+  <action id="com.gateiron.saferupdate.acknowledge-news">
+    <description>Acknowledge the news that held updates back</description>
+    <message>Authentication is required to acknowledge the news.</message>
+    <defaults>
+      <allow_any>auth_admin_keep</allow_any>
+      <allow_inactive>auth_admin_keep</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+  </action>
+
+  <!-- Accepting a new maintainer lets their builds install from then on. -->
+  <action id="com.gateiron.saferupdate.accept-maintainers">
+    <description>Accept new maintainers of packages from the AUR</description>
+    <message>Authentication is required to accept new maintainers of packages from the AUR.</message>
+    <defaults>
+      <allow_any>auth_admin_keep</allow_any>
+      <allow_inactive>auth_admin_keep</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+  </action>
 </policyconfig>

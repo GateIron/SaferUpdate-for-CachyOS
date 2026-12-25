@@ -204,6 +204,16 @@ void MockService::SetSchedule(bool enabled, const QString &time)
     }
 }
 
+void MockService::AcknowledgeNews(const QStringList &ids)
+{
+    admit(u"AcknowledgeNews(%1)"_s.arg(ids.join(u", ")));
+}
+
+void MockService::AcceptMaintainers(const QStringList &names)
+{
+    admit(u"AcceptMaintainers(%1)"_s.arg(names.join(u", ")));
+}
+
 void MockService::Postpone()
 {
     admit(u"Postpone"_s);

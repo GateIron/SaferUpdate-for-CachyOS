@@ -242,6 +242,17 @@ impl<'a> Graph<'a> {
             && !self.satisfied_without(held, dependency, holds)
     }
 
+    /// Whether anything in the upgrade answers `dependency`: an installed
+    /// package it keeps, or either build of one it offers.
+    pub(crate) fn answers(&self, dependency: &Dep) -> bool {
+        self.kept
+            .iter()
+            .any(|(name, build)| build.satisfies(name, dependency))
+            || self.nodes.iter().any(|node| {
+                node.offered_satisfies(dependency) || node.installed_satisfies(dependency)
+            })
+    }
+
     /// Whether a package other than `held` satisfies `dependency` with what
     /// stays: an installed package the upgrade keeps, or the new build of
     /// an upgrade that does not wait.

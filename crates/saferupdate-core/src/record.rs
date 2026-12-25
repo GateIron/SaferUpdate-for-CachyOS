@@ -11,7 +11,7 @@ use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// The version of the record's format, which goes up only for a change
 /// that breaks readers, as the plan's does. A new `outcome` would.
@@ -46,6 +46,23 @@ pub struct LastRun {
     /// the running kernel's package, or a package the rules name as starting
     /// the machine, changed.
     pub restart: bool,
+    /// What changed in the build of each update from the AUR it installed,
+    /// for a person to review. A record from before these were listed has
+    /// none.
+    #[serde(default)]
+    pub reviews: Vec<Review>,
+}
+
+/// What changed in the build of an update from the AUR since the last one
+/// built, or in all of it when none was.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Review {
+    /// The package's name.
+    pub name: String,
+    /// The version built.
+    pub version: String,
+    /// The changes, as a diff.
+    pub changes: PathBuf,
 }
 
 fn format_version_schema(_: &mut SchemaGenerator) -> Schema {
@@ -60,7 +77,9 @@ pub enum Outcome {
     Installed,
     /// The plan installs nothing; anything held is listed.
     NothingToInstall,
-    /// It was asked to stop before anything installed, and nothing did.
+    /// It was asked to stop: before anything installed, and nothing did,
+    /// or while the updates from the AUR built, and what installed is
+    /// listed.
     Cancelled,
     /// A check refused it before anything installed, and nothing did.
     Refused,

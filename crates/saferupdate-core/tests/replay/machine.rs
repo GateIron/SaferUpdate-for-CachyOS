@@ -31,14 +31,16 @@ use saferupdate_core::plan::{
     ArchivedBuild, Change, HoldReason, Need, PendingUpgrade, Plan, Status,
 };
 use saferupdate_core::planner::{
-    self, Attempt, InstalledBuild, Kept, Offer, PackageManager, Pending, Relations, Replacement,
-    Satisfiers,
+    self, Attempt, InstalledBuild, Kept, Local, Offer, PackageManager, Pending, Relations,
+    Replacement, Satisfiers,
 };
 use saferupdate_core::rules::Rules;
 use saferupdate_core::sources::{
-    Archive, History, Issue, Published, Sources, Tracker, Unavailable,
+    Archive, Aur, AurPackage, Hardware, History, Issue, News, NewsItem, PciDevice, Published,
+    Sources, Tracker, Unavailable,
 };
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 use std::time::{Duration, SystemTime};
 
 /// The stand-in for every package the corpus leaves out.
@@ -152,6 +154,9 @@ where
         tracker: &mut tracker,
         archive: &mut archive,
         history: &mut history,
+        aur: &mut Nothing,
+        news: &mut Nothing,
+        hardware: &mut Nothing,
     };
     let created = SystemTime::UNIX_EPOCH
         + Duration::from_secs(at.as_second().try_into().expect("a moment after 1970"));
@@ -159,7 +164,7 @@ where
         &mut Offered { pending },
         rules,
         sources,
-        Vec::new(),
+        &mut Local::default(),
         created,
     )
     .expect("every night plans")
@@ -255,6 +260,7 @@ fn pending(packages: &[&Package], installed: &BTreeMap<&str, &Build>, at: Timest
             pending.kept.push(Kept {
                 name: package.name.clone(),
                 build: installed_build(current),
+                foreign: false,
             });
         } else {
             pending.offers.push(offer(package, offered, current));
@@ -302,6 +308,7 @@ impl PackageManager for Offered {
         held: &BTreeSet<String>,
         _: &BTreeMap<String, Need>,
         _: &[Replacement],
+        _: &BTreeSet<String>,
     ) -> Result<Attempt, Error> {
         Ok(Attempt::Accepted(
             self.pending
@@ -315,6 +322,44 @@ impl PackageManager for Offered {
 
     fn satisfiers(&self, _: &str) -> Satisfiers {
         Satisfiers::default()
+    }
+
+    fn links(&self, _: &str) -> BTreeSet<String> {
+        BTreeSet::new()
+    }
+
+    fn files(&self, _: &str) -> Vec<String> {
+        Vec::new()
+    }
+
+    fn libraries(&self) -> BTreeSet<String> {
+        BTreeSet::new()
+    }
+}
+
+/// The sources the corpus does not cover: no package is foreign, no news
+/// asks for steps, and the machine has no NVIDIA card.
+struct Nothing;
+
+impl Aur for Nothing {
+    fn info(&mut self, _: &[String]) -> Result<Vec<AurPackage>, Unavailable> {
+        Ok(Vec::new())
+    }
+}
+
+impl News for Nothing {
+    fn items(&mut self, _: &str) -> Result<Vec<NewsItem>, Unavailable> {
+        Ok(Vec::new())
+    }
+}
+
+impl Hardware for Nothing {
+    fn pci_devices(&mut self) -> Vec<PciDevice> {
+        Vec::new()
+    }
+
+    fn device_list(&mut self, _: &Path) -> Option<BTreeSet<u16>> {
+        None
     }
 }
 

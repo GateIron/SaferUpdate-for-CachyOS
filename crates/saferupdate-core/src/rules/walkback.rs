@@ -101,6 +101,7 @@ impl BootRules {
         Decisions {
             holds: decided,
             archived: Vec::new(),
+            warnings: Vec::new(),
         }
     }
 
@@ -112,9 +113,16 @@ impl BootRules {
         graph: &'g Graph<'a>,
         holds: &BTreeMap<String, HoldReason>,
     ) -> Vec<Vec<&'g Node<'a>>> {
+        // A driver that no longer supports the machine's card waits
+        // whatever its build.
         let mut leaders: Vec<&Node<'a>> = graph
             .nodes()
-            .filter(|node| self.starts_machine(node) && holds.contains_key(node.name()))
+            .filter(|node| {
+                self.starts_machine(node)
+                    && holds
+                        .get(node.name())
+                        .is_some_and(|reason| !matches!(reason, HoldReason::UnsupportedGpu { .. }))
+            })
             .collect();
         leaders.sort_by_key(|node| {
             self.packages
@@ -326,7 +334,11 @@ impl<E: Fn(&mut BTreeMap<String, HoldReason>, &Keeps<'_>)> Walk<'_, E> {
                 fits: fits.clone(),
             })
             .collect();
-        Some(Decisions { holds, archived })
+        Some(Decisions {
+            holds,
+            archived,
+            warnings: Vec::new(),
+        })
     }
 }
 

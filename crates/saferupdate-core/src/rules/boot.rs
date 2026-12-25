@@ -177,7 +177,7 @@ fn ends_clause(c: char) -> bool {
 }
 
 /// Whether `text` has `word` with no part of a word run into either end.
-fn has_word(text: &str, word: &str) -> bool {
+pub(super) fn has_word(text: &str, word: &str) -> bool {
     text.match_indices(word).any(|(start, _)| {
         let before = text[..start].chars().next_back();
         let after = text[start + word.len()..].chars().next();

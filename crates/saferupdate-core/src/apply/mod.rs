@@ -12,8 +12,12 @@
 //! hooks, scriptlets, signature checks and log stay in charge. Each
 //! transaction is checked against the plan before it commits. Until a
 //! package installs, a refusal, a failure or a request to stop leaves the
-//! system as it was. The run ends with its record.
+//! system as it was. Once the repositories' packages have installed, the
+//! updates from the AUR build, each as an account with no rights, and
+//! install through libalpm once checked against the plan. The run ends with
+//! its record.
 
+mod aur;
 mod cancel;
 mod handle;
 mod inhibit;
@@ -33,12 +37,15 @@ pub use verify::Difference;
 
 use crate::Error;
 use crate::pacman::{Pacman, cache_servers, configured_alpm, link_local_db};
-use crate::plan::{Change, Plan, PlanEntry, Status};
-use crate::planner;
-use crate::record::{self, Changes, Held, LastRun, Outcome};
+use crate::plan::{
+    Change, ForeignUpdate, HoldReason, Missing, Need, Plan, PlanEntry, Rebuild, Status,
+};
+use crate::planner::{self, Local};
+use crate::record::{self, Changes, Held, LastRun, Outcome, Review};
 use crate::rules::Rules;
-use crate::sources::Sources;
-use alpm::TransFlag;
+use crate::sources::{Acknowledged, Aur, AurPackage, Maintainers, Seen, Sources};
+use alpm::{Depend, TransFlag};
+use aur::Builder;
 use cancel::{Stopped, watch};
 use handle::{Handle, Shared, Transaction, lock};
 use inhibit::Inhibitor;
@@ -48,6 +55,7 @@ use preflight::Room;
 use progress::Reporter;
 use rustix::fs::{FlockOperation, flock};
 use rustix::process::{Pid, Signal, kill_process_group};
+use std::collections::BTreeSet;
 use std::fmt;
 use std::fs::{self, File};
 use std::io::{self, BufRead, Read, Seek, SeekFrom};
@@ -74,6 +82,14 @@ pub struct Target {
     pub mountinfo: PathBuf,
     /// The power supplies, as the kernel lists them.
     pub power_supplies: PathBuf,
+    /// The system account the updates from the AUR build as.
+    pub build_account: String,
+    /// Whether those builds run in a sandbox of systemd's. Only where there
+    /// is no systemd to ask, as in a container, do they not.
+    pub sandbox: bool,
+    /// Where those builds are cloned from in place of the rules' `[aur]
+    /// git`, which must be on the web: for tests, which clone from files.
+    pub aur_git: Option<String>,
 }
 
 impl Default for Target {
@@ -84,6 +100,9 @@ impl Default for Target {
             state_dir: PathBuf::from("/var/lib/saferupdate"),
             mountinfo: PathBuf::from("/proc/self/mountinfo"),
             power_supplies: PathBuf::from("/sys/class/power_supply"),
+            build_account: "saferupdate-build".to_owned(),
+            sandbox: true,
+            aur_git: None,
         }
     }
 }
@@ -106,6 +125,36 @@ impl Target {
     #[must_use]
     pub fn plan(&self) -> PathBuf {
         self.state_dir.join("plan.json")
+    }
+
+    /// Where the news items acknowledged are kept.
+    #[must_use]
+    pub fn acknowledged(&self) -> PathBuf {
+        self.state_dir.join("news.json")
+    }
+
+    /// Where who maintains each package from the AUR is kept.
+    #[must_use]
+    pub fn maintainers(&self) -> PathBuf {
+        self.state_dir.join("aur-maintainers.json")
+    }
+
+    /// Where what the last run's builds said is kept.
+    #[must_use]
+    pub fn build_log(&self) -> PathBuf {
+        self.state_dir.join("aur.log")
+    }
+
+    /// The build account's directory.
+    fn build_root(&self) -> PathBuf {
+        self.state_dir.join("build")
+    }
+
+    /// Where what changed in each source package's build is kept, by its
+    /// name: the commit last built, and what changed to each version.
+    #[must_use]
+    pub fn changes(&self, base: &str) -> PathBuf {
+        self.state_dir.join("aur").join(base)
     }
 
     fn config(&self) -> Result<Config, Error> {
@@ -437,6 +486,13 @@ struct Run<'u> {
     log: Option<(PathBuf, u64)>,
     /// The package the running kernel came from.
     running_kernel: Option<String>,
+    /// What builds the updates from the AUR, or what is missing for it.
+    builder: Result<Builder, Missing>,
+    /// The updates from the AUR that waited once the run found them changed
+    /// there, or one they need not built.
+    late_holds: Vec<Held>,
+    /// What changed in each build from the AUR.
+    reviews: Vec<Review>,
 }
 
 impl<'u> Run<'u> {
@@ -455,6 +511,9 @@ impl<'u> Run<'u> {
             plan: None,
             log: None,
             running_kernel: None,
+            builder: Err(Missing::Account),
+            late_holds: Vec::new(),
+            reviews: Vec::new(),
         }
     }
 
@@ -517,7 +576,30 @@ impl<'u> Run<'u> {
             }
         })?;
         let mut pacman = Pacman::open_fresh_copy(config, &databases)?;
-        let mut plan = planner::plan(&mut pacman, rules, sources, Vec::new(), SystemTime::now())?;
+        self.builder = Builder::find(
+            &target.build_account,
+            target.build_root(),
+            target.aur_git.as_deref().unwrap_or(rules.aur_git()),
+            rules.build_limits(),
+            target.sandbox,
+            self.cancel.clone(),
+        );
+        let mut local = Local {
+            maintainers: Maintainers::load(&target.maintainers()),
+            acknowledged: Acknowledged::load(&target.acknowledged()).ids(),
+            unbuildable: self
+                .builder
+                .as_ref()
+                .err()
+                .map(|&missing| HoldReason::NoBuilder { missing }),
+        };
+        let mut plan = planner::plan(&mut pacman, rules, sources, &mut local, SystemTime::now())?;
+        if let Err(error) = local.maintainers.save(&target.maintainers()) {
+            plan.warn(format!(
+                "cannot keep who maintains each package from the AUR in {}: {error}",
+                target.maintainers().display()
+            ));
+        }
         for (repository, server) in cache_servers(&target.pacman_conf) {
             plan.warn(format!(
                 "{repository} names the cache server {server}, which is not used: \
@@ -529,7 +611,7 @@ impl<'u> Run<'u> {
         Ok(plan)
     }
 
-    fn apply(&mut self, sources: Sources<'_>) -> Result<Outcome, Error> {
+    fn apply(&mut self, mut sources: Sources<'_>) -> Result<Outcome, Error> {
         let target = self.target;
         fs::create_dir_all(&target.state_dir).map_err(|source| Error::State {
             path: target.state_dir.clone(),
@@ -542,21 +624,292 @@ impl<'u> Run<'u> {
         self.log = Some((log, start));
         self.running_kernel = restart::running_kernel(Path::new(&config.root_dir));
         self.preflight(&config).map_err(Error::Refused)?;
-        let plan = self.plan(&config, sources)?;
+        let plan = self.plan(&config, sources.reborrow())?;
         let expected = Expected::of(&plan);
-        if expected.is_empty() {
+        let builds: Vec<String> = plan
+            .foreign_installs()
+            .map(|update| update.name.clone())
+            .collect();
+        if expected.is_empty() && builds.is_empty() {
             return Ok(Outcome::NothingToInstall);
         }
-        let downloads = self.download(&config, &plan, &expected)?;
-        self.stop_if_asked()?;
-        self.report(Progress::Step(Step::Checking));
-        let mismatches = qt::check(&downloads, Path::new(&config.root_dir))?;
-        if !mismatches.is_empty() {
-            return Err(Error::Refused(Refusal::Qt(mismatches)));
+        if !expected.is_empty() {
+            let downloads = self.download(&config, &plan, &expected)?;
+            self.stop_if_asked()?;
+            self.report(Progress::Step(Step::Checking));
+            let mismatches = qt::check(&downloads, Path::new(&config.root_dir))?;
+            if !mismatches.is_empty() {
+                return Err(Error::Refused(Refusal::Qt(mismatches)));
+            }
+            self.stop_if_asked()?;
+            self.install(&config, &plan, expected)?;
         }
-        self.stop_if_asked()?;
-        self.install(&config, &plan, expected)?;
+        // Once packages have installed, the builds start whatever was asked
+        // before: a library installed without the rebuilds it needs leaves
+        // them broken. A cancel stops a build, and a rebuild left undone is
+        // found again at the next check.
+        if !builds.is_empty() {
+            self.build_all(&config, &plan, sources.aur)?;
+        }
         Ok(Outcome::Installed)
+    }
+
+    /// Builds and installs the plan's updates from the AUR, each after those
+    /// it needs, then removes what only building them needed. One whose
+    /// build in the AUR is not the one planned, or that needs one not
+    /// built, waits.
+    fn build_all(&mut self, config: &Config, plan: &Plan, aur: &mut dyn Aur) -> Result<(), Error> {
+        let Ok(builder) = self.builder.clone() else {
+            return Ok(());
+        };
+        self.report(Progress::Step(Step::Building));
+        let log = self.target.build_log();
+        File::create(&log).map_err(|source| Error::Build {
+            log: log.clone(),
+            source,
+        })?;
+        let order = build_order(plan.foreign_installs().collect());
+        let mut errors = Vec::new();
+        let mut undone: Vec<&ForeignUpdate> = Vec::new();
+        let mut built: BTreeSet<&str> = BTreeSet::new();
+        for update in &order {
+            if self.cancel.is_requested() {
+                undone.push(update);
+                continue;
+            }
+            if built.contains(update.base.as_str()) {
+                continue;
+            }
+            let base: Vec<&ForeignUpdate> = order
+                .iter()
+                .copied()
+                .filter(|other| other.base == update.base)
+                .collect();
+            let needs_undone = base
+                .iter()
+                .flat_map(|update| update.needs())
+                .find_map(|need| {
+                    let name = Depend::new(need.as_str()).name().to_owned();
+                    undone
+                        .iter()
+                        .find(|undone| undone.name == name)
+                        .map(|undone| HoldReason::BuildNeedsHeld {
+                            waits_for: undone.name.clone(),
+                            dependency: need.clone(),
+                        })
+                });
+            let reason = needs_undone;
+            let result = match reason {
+                Some(reason) => Err(Some(reason)),
+                None => self
+                    .build_base(config, plan, &builder, &base, &log, &mut *aur)
+                    .map_err(|error| match error {
+                        BuildError::Held(reason) => Some(reason),
+                        BuildError::Failed(error) => {
+                            errors.push(error);
+                            None
+                        }
+                    }),
+            };
+            built.insert(&update.base);
+            if let Err(reason) = result {
+                undone.extend(base.iter().copied());
+                if let Some(reason) = reason {
+                    self.late_holds.extend(base.iter().map(|update| Held {
+                        name: update.name.clone(),
+                        version: update.version.clone(),
+                        reason: reason.clone(),
+                    }));
+                }
+            }
+        }
+        self.remove_build_only(config, plan, &undone);
+        if self.cancel.is_requested() {
+            return Err(Error::Cancelled);
+        }
+        let mut errors = errors.into_iter();
+        match errors.next() {
+            Some(first) => {
+                lock(&self.shared)
+                    .errors
+                    .extend(errors.map(|error| chain(&error)));
+                Err(first)
+            }
+            None => Ok(()),
+        }
+    }
+
+    /// Builds the updates from the source package `base` names, installs
+    /// them, and keeps what changed in their build.
+    fn build_base(
+        &mut self,
+        config: &Config,
+        plan: &Plan,
+        builder: &Builder,
+        base: &[&ForeignUpdate],
+        log: &Path,
+        aur: &mut dyn Aur,
+    ) -> Result<(), BuildError> {
+        let first = base[0];
+        let changes_dir = self.target.changes(&first.base);
+        let state = |source| {
+            BuildError::Failed(Error::State {
+                path: changes_dir.clone(),
+                source,
+            })
+        };
+        fs::create_dir_all(&changes_dir).map_err(state)?;
+        let last = fs::read_to_string(changes_dir.join("built")).ok();
+        let changes = changes_dir.join(format!("{}.diff", first.version));
+        let planned: Vec<(&str, &str)> = base
+            .iter()
+            .map(|update| (update.name.as_str(), update.version.as_str()))
+            .collect();
+        let names: Vec<String> = base.iter().map(|update| update.name.clone()).collect();
+        let mut recheck = || match aur.info(&names) {
+            Ok(now) => base.iter().find_map(|update| changed_in_aur(update, &now)),
+            Err(unavailable) => Some(HoldReason::ChangedInAur {
+                now: format!("the AUR could not be read again before building: {unavailable}"),
+            }),
+        };
+        let made = builder
+            .build(
+                first,
+                &planned,
+                last.as_deref().map(str::trim),
+                &changes,
+                log,
+                &mut recheck,
+            )
+            .map_err(BuildError::Failed)?;
+        let (packages, commit) = match made {
+            aur::Build::Made { packages, commit } => (packages, commit),
+            aur::Build::Held(reason) => return Err(BuildError::Held(reason)),
+        };
+        self.install_built(config, plan, base, &packages)
+            .map_err(BuildError::Failed)?;
+        fs::write(changes_dir.join("built"), format!("{commit}\n")).map_err(state)?;
+        let path = self.target.maintainers();
+        let mut maintainers = Maintainers::load(&path);
+        for update in base {
+            maintainers.packages.insert(
+                update.name.clone(),
+                Seen {
+                    maintainer: update.maintainer.clone(),
+                    comaintainers: update.comaintainers.clone(),
+                    version: update.version.clone(),
+                    rebuilt: update.rebuild.as_ref().map(Rebuild::cause),
+                },
+            );
+            self.reviews.push(Review {
+                name: update.name.clone(),
+                version: update.version.clone(),
+                changes: changes.clone(),
+            });
+        }
+        // Unkept, each is seen afresh at the next check, in its new version.
+        let _ = maintainers.save(&path);
+        Ok(())
+    }
+
+    /// Installs the packages built for `base` that the plan updates, each
+    /// checked to be the name and version planned.
+    fn install_built(
+        &self,
+        config: &Config,
+        plan: &Plan,
+        base: &[&ForeignUpdate],
+        packages: &[PathBuf],
+    ) -> Result<(), Error> {
+        let mut handle = Handle::open(config, Path::new(&config.db_path), &self.shared)?;
+        let expected = Expected::built(base.iter().copied());
+        let mut transaction = handle.begin(TransFlag::NONE, plan)?;
+        transaction.add_built(base.iter().map(|update| update.name.as_str()), packages)?;
+        // Refused here, the rest of the update has installed all the same.
+        transaction
+            .prepare(&expected)
+            .map_err(|error| match error {
+                Error::Refused(refusal) => Error::Build {
+                    log: self.target.build_log(),
+                    source: io::Error::other(format!(
+                        "what was built is not what was planned: {refusal}"
+                    )),
+                },
+                other => other,
+            })?;
+        transaction.commit().map_err(Error::Install)
+    }
+
+    /// Removes what the plan added only for building the updates from the
+    /// AUR, and what it added for those in turn, as makepkg's --rmdeps
+    /// would, unless an update left `undone` still needs it. What anything
+    /// installed has come to need stays.
+    fn remove_build_only(&self, config: &Config, plan: &Plan, undone: &[&ForeignUpdate]) {
+        let runtime: Vec<&String> = plan
+            .foreign_installs()
+            .flat_map(|update| &update.depends)
+            .collect();
+        let added: Vec<(&str, &Need)> = plan
+            .packages()
+            .iter()
+            .filter(|entry| entry.status == Status::Install)
+            .filter_map(|entry| match &entry.package.change {
+                Change::Dependency(need) => Some((entry.package.name.as_str(), need)),
+                _ => None,
+            })
+            .collect();
+        let mut names: BTreeSet<&str> = added
+            .iter()
+            .filter(|(_, need)| {
+                let for_building = plan.foreign_installs().any(|update| {
+                    update.name == need.needed_by && update.make_depends.contains(&need.dependency)
+                });
+                for_building
+                    && !runtime.contains(&&need.dependency)
+                    && !undone.iter().any(|update| update.name == need.needed_by)
+            })
+            .map(|(name, _)| *name)
+            .collect();
+        while let Some(&(name, _)) = added
+            .iter()
+            .find(|(name, need)| names.contains(need.needed_by.as_str()) && !names.contains(name))
+        {
+            names.insert(name);
+        }
+        if names.is_empty() {
+            return;
+        }
+        let removed = Handle::open(config, Path::new(&config.db_path), &self.shared).and_then(
+            |mut handle| {
+                let local = handle.alpm().localdb();
+                let required_elsewhere = |name: &str, names: &BTreeSet<&str>| {
+                    local.pkg(name).map_or(true, |package| {
+                        package.required_by().iter().any(|by| !names.contains(by))
+                    })
+                };
+                while let Some(kept) = names
+                    .iter()
+                    .copied()
+                    .find(|name| required_elsewhere(name, &names))
+                {
+                    names.remove(kept);
+                }
+                let names: Vec<String> = names.iter().map(|&name| name.to_owned()).collect();
+                if names.is_empty() {
+                    return Ok(());
+                }
+                let mut transaction = handle.begin(TransFlag::NONE, plan)?;
+                transaction.remove_named(&names)?;
+                transaction.prepare(&Expected::removing(&names))?;
+                transaction.commit().map_err(Error::Install)
+            },
+        );
+        if let Err(error) = removed {
+            self.report(Progress::Warning(format!(
+                "cannot remove what only building the updates from the AUR needed: {}",
+                chain(&error)
+            )));
+        }
     }
 
     /// Downloads what the plan installs into the cache, with libalpm on the
@@ -954,15 +1307,26 @@ impl<'u> Run<'u> {
         let held = self
             .plan
             .iter()
-            .flat_map(Plan::packages)
-            .filter_map(|entry| match &entry.status {
+            .flat_map(|plan| {
+                let packages = plan
+                    .packages()
+                    .iter()
+                    .map(|entry| (&entry.package.name, &entry.package.version, &entry.status));
+                let foreign = plan
+                    .foreign()
+                    .iter()
+                    .map(|entry| (&entry.update.name, &entry.update.version, &entry.status));
+                packages.chain(foreign)
+            })
+            .filter_map(|(name, version, status)| match status {
                 Status::Hold { reason } => Some(Held {
-                    name: entry.package.name.clone(),
-                    version: entry.package.version.clone(),
+                    name: name.clone(),
+                    version: version.clone(),
                     reason: reason.clone(),
                 }),
                 Status::Install => None,
             })
+            .chain(self.late_holds.iter().cloned())
             .collect();
         let archived = self
             .plan
@@ -991,8 +1355,58 @@ impl<'u> Run<'u> {
             archived,
             errors,
             restart,
+            reviews: self.reviews.clone(),
         }
     }
+}
+
+/// Why a build did not install.
+enum BuildError {
+    /// It waits.
+    Held(HoldReason),
+    Failed(Error),
+}
+
+/// The updates in an order that builds each after the others it needs.
+/// Where they need each other in a ring, the ring builds in plan order.
+fn build_order(mut left: Vec<&ForeignUpdate>) -> Vec<&ForeignUpdate> {
+    let mut order = Vec::with_capacity(left.len());
+    while !left.is_empty() {
+        let ready = left
+            .iter()
+            .position(|update| {
+                !update.needs().any(|need| {
+                    let name = Depend::new(need.as_str()).name().to_owned();
+                    left.iter()
+                        .any(|other| other.name == name && other.base != update.base)
+                })
+            })
+            .unwrap_or(0);
+        order.push(left.remove(ready));
+    }
+    order
+}
+
+/// Why `update` waits, given the AUR's answer `now`, when its build there
+/// is not the one planned: another version, a change since, or someone
+/// else to maintain it.
+fn changed_in_aur(update: &ForeignUpdate, now: &[AurPackage]) -> Option<HoldReason> {
+    let Some(answer) = now.iter().find(|answer| answer.name == update.name) else {
+        return Some(HoldReason::ChangedInAur {
+            now: "it is gone from the AUR".to_owned(),
+        });
+    };
+    let now = if answer.version != update.version {
+        format!("the AUR now has {}", answer.version)
+    } else if answer.last_modified != update.last_modified {
+        "it changed in the AUR since the plan".to_owned()
+    } else if answer.maintainer != update.maintainer || answer.comaintainers != update.comaintainers
+    {
+        "who maintains it changed since the plan".to_owned()
+    } else {
+        return None;
+    };
+    Some(HoldReason::ChangedInAur { now })
 }
 
 /// Moves the mirror at `chosen` first in every repository served by the
@@ -1083,4 +1497,52 @@ fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |since| since.as_secs())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::build_order;
+    use crate::plan::{Built, ForeignUpdate};
+
+    fn update(name: &str, depends: &[&str], make_depends: &[&str]) -> ForeignUpdate {
+        let list = |items: &[&str]| items.iter().map(|&item| item.to_owned()).collect();
+        ForeignUpdate {
+            name: name.to_owned(),
+            base: name.to_owned(),
+            version: "2-1".to_owned(),
+            from: "1-1".to_owned(),
+            origin: "aur".to_owned(),
+            built: Built::Here,
+            depends: list(depends),
+            make_depends: list(make_depends),
+            rebuild: None,
+            maintainer: None,
+            comaintainers: std::collections::BTreeSet::new(),
+            last_modified: 0,
+        }
+    }
+
+    fn names<'u>(order: &[&'u ForeignUpdate]) -> Vec<&'u str> {
+        order.iter().map(|update| update.name.as_str()).collect()
+    }
+
+    #[test]
+    fn each_update_builds_after_those_it_needs() {
+        let app = update("app", &["lib>=2"], &["tool"]);
+        let lib = update("lib", &[], &["tool"]);
+        let tool = update("tool", &[], &[]);
+
+        assert_eq!(
+            names(&build_order(vec![&app, &lib, &tool])),
+            ["tool", "lib", "app"]
+        );
+    }
+
+    #[test]
+    fn updates_that_need_each_other_build_in_plan_order() {
+        let one = update("one", &["two"], &[]);
+        let two = update("two", &["one"], &[]);
+
+        assert_eq!(names(&build_order(vec![&one, &two])), ["one", "two"]);
+    }
 }

@@ -113,7 +113,7 @@ ColumnLayout {
         onClicked: section.client.cancel()
 
         QQC2.ToolTip.text: section.progress.cancellable
-                           ? KI18n.i18nc("@info:tooltip", "Stop the update before anything installs")
+                           ? KI18n.i18nc("@info:tooltip", "Stop the update. Whatever has installed already stays.")
                            : KI18n.i18nc("@info:tooltip", "Packages are installing; the update will finish")
         QQC2.ToolTip.visible: hovered
         QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay

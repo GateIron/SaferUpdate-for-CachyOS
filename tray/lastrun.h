@@ -25,6 +25,9 @@ class LastRun : public QObject
     Q_PROPERTY(PackageList *held READ held CONSTANT)
     Q_PROPERTY(PackageList *delayed READ delayed CONSTANT)
     Q_PROPERTY(PackageList *reported READ reported CONSTANT)
+    // The builds from the AUR it installed, each with the file of what
+    // changed in it, for a person to review.
+    Q_PROPERTY(PackageList *reviews READ reviews CONSTANT)
     // Why it stopped, was refused or failed, for a person to read.
     Q_PROPERTY(QStringList errors READ errors NOTIFY changed)
 
@@ -50,6 +53,7 @@ public:
     PackageList *held() const;
     PackageList *delayed() const;
     PackageList *reported() const;
+    PackageList *reviews() const;
     QStringList errors() const;
 
     // Reads the record's JSON; anything else, an empty string included, is no record.
@@ -68,5 +72,6 @@ private:
     PackageList *m_held;
     PackageList *m_delayed;
     PackageList *m_reported;
+    PackageList *m_reviews;
     QStringList m_errors;
 };

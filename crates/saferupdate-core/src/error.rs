@@ -57,6 +57,15 @@ pub enum Error {
     /// libalpm could not install the update.
     #[error("cannot install the update")]
     Install(#[source] alpm::Error),
+    /// An update from the AUR could not be built or installed.
+    #[error("cannot build the updates from the AUR (the whole account of it is in {})", log.display())]
+    Build {
+        /// Where what the builds said is kept.
+        log: PathBuf,
+        /// What failed.
+        #[source]
+        source: io::Error,
+    },
     /// CachyOS's ranking of the mirrors failed.
     #[error("cannot rank the mirrors")]
     Ranking {

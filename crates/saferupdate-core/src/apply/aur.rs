@@ -1,0 +1,673 @@
+// SPDX-FileCopyrightText: 2026 GateIron, LLC
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Building the updates from the AUR with makepkg, as a system account of
+//! their own that signs nobody in and may do nothing as root.
+//!
+//! A PKGBUILD is a script anyone with the AUR package can change, so what
+//! it may reach is what matters. An administrator's account would give it
+//! the person's files and, through sudo, root; the build account has
+//! neither. Under systemd its build also runs with no view of /home, its
+//! own /tmp, the system read-only but for its own directory, and no way to
+//! gain privileges. Everything it needs from the repositories installs
+//! before, with the rest of the update, so it needs no rights to install;
+//! the service installs what it built, through libalpm, once each package
+//! is checked against the plan.
+//!
+//! devtools' clean chroot, which paru offers with `--chroot`, would also
+//! keep the build from what else is installed, so that it cannot pick up
+//! an undeclared dependency. It costs a second system to keep up to date,
+//! and does not protect anything this does not: the package it builds
+//! installs as root either way.
+
+use crate::Error;
+use crate::apply::Cancel;
+use crate::foreign::is_component;
+use crate::plan::{ForeignUpdate, HoldReason, Missing};
+use crate::rules::BuildLimits;
+use rustix::fs::{Mode, OFlags};
+use rustix::process::{Pid, Signal, kill_process_group};
+use std::ffi::{OsStr, OsString};
+use std::fs::{self, File};
+use std::io::{self, Read, Seek, Write};
+use std::os::unix::fs::{PermissionsExt, fchown};
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::thread;
+use std::time::{Duration, Instant};
+
+const GIT: &str = "/usr/bin/git";
+const GPG: &str = "/usr/bin/gpg";
+const MAKEPKG: &str = "/usr/bin/makepkg";
+/// What makepkg builds with as an account that is not root, from
+/// base-devel.
+const FAKEROOT: &str = "/usr/bin/fakeroot";
+const SYSTEMD_RUN: &str = "/usr/bin/systemd-run";
+const SYSTEMCTL: &str = "/usr/bin/systemctl";
+
+/// git's empty tree, which a first build's changes are shown against.
+const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+
+/// How often a build is looked in on, for an end, a cancel or its time.
+const POLL: Duration = Duration::from_millis(200);
+
+/// What the sandbox takes from a build besides its view of the system:
+/// the system bus, other processes, the kernel's settings, namespaces,
+/// unusual system calls and every capability.
+const SANDBOX: &[&str] = &[
+    "ProtectHome=yes",
+    "PrivateTmp=yes",
+    "PrivateDevices=yes",
+    "ProtectSystem=strict",
+    "NoNewPrivileges=yes",
+    "InaccessiblePaths=-/run/dbus/system_bus_socket",
+    "ProtectProc=invisible",
+    "ProtectKernelTunables=yes",
+    "ProtectKernelLogs=yes",
+    "ProtectKernelModules=yes",
+    "ProtectClock=yes",
+    "ProtectControlGroups=yes",
+    "RestrictNamespaces=yes",
+    "SystemCallFilter=@system-service",
+    "SystemCallErrorNumber=EPERM",
+    "CapabilityBoundingSet=",
+];
+
+/// What builds the updates from the AUR.
+#[derive(Clone, Debug)]
+pub(super) struct Builder {
+    account: Account,
+    /// The build account's directory, which holds a directory for each
+    /// build, made afresh.
+    root: PathBuf,
+    /// Where builds are cloned from: `<git>/<base>.git`.
+    git: String,
+    /// Whether builds run in a sandbox of systemd's, as they do but where
+    /// there is no systemd to ask.
+    sandbox: bool,
+    limits: BuildLimits,
+    /// When the run's builds must all have ended.
+    deadline: Instant,
+    cancel: Cancel,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Account {
+    name: String,
+    uid: u32,
+    gid: u32,
+}
+
+/// A build's directory: the clone, the account's home while it builds,
+/// and the packages built.
+struct Place {
+    dir: PathBuf,
+    repo: PathBuf,
+    home: PathBuf,
+    out: PathBuf,
+    /// When the build must have ended.
+    deadline: Instant,
+}
+
+/// What a build made.
+#[derive(Debug)]
+pub(super) enum Build {
+    /// The packages planned that it made, and the commit built.
+    Made {
+        packages: Vec<PathBuf>,
+        commit: String,
+    },
+    /// It did not build, and waits.
+    Held(HoldReason),
+}
+
+impl Builder {
+    /// The builder on this machine, building as `account` in `root`, or
+    /// what it lacks.
+    pub(super) fn find(
+        account: &str,
+        root: PathBuf,
+        git: &str,
+        limits: BuildLimits,
+        sandbox: bool,
+        cancel: Cancel,
+    ) -> Result<Self, Missing> {
+        let passwd = fs::read_to_string("/etc/passwd").unwrap_or_default();
+        let account = find_account(&passwd, account).ok_or(Missing::Account)?;
+        if !Path::new(GIT).is_file() {
+            return Err(Missing::Git);
+        }
+        if !Path::new(MAKEPKG).is_file() || !Path::new(FAKEROOT).is_file() {
+            return Err(Missing::BaseDevel);
+        }
+        Ok(Self {
+            account,
+            root,
+            git: git.trim_end_matches('/').to_owned(),
+            sandbox,
+            limits,
+            deadline: Instant::now() + limits.run,
+            cancel,
+        })
+    }
+
+    /// Fetches `update`'s build from the AUR and builds the packages
+    /// `planned`, by name and version, keeping what was said in `log`. What
+    /// changed since `last` was built, or since nothing was, goes to
+    /// `changes`, read from the clone before any of the build's own code
+    /// runs. Just after the clone, `recheck` says why it must wait, if the
+    /// AUR has changed since the plan.
+    pub(super) fn build(
+        &self,
+        update: &ForeignUpdate,
+        planned: &[(&str, &str)],
+        last: Option<&str>,
+        changes: &Path,
+        log: &Path,
+        recheck: &mut dyn FnMut() -> Option<HoldReason>,
+    ) -> Result<Build, Error> {
+        let failed = |source| Error::Build {
+            log: log.to_owned(),
+            source,
+        };
+        if !is_component(&update.base) || !is_component(&update.version) {
+            return Err(failed(io::Error::other(format!(
+                "{} {} is not a name a build can be kept under",
+                update.base, update.version
+            ))));
+        }
+        let mut output = File::options()
+            .create(true)
+            .append(true)
+            .open(log)
+            .map_err(failed)?;
+        let place = self.prepare(&update.base).map_err(failed)?;
+        let url = format!("{}/{}.git", self.git, update.base);
+        self.run(
+            &place,
+            &place.dir,
+            GIT,
+            &["clone", "--quiet", "--", &url, "repo"],
+            &output,
+        )
+        .map_err(failed)?;
+        let info = Srcinfo::read(&place.repo.join(".SRCINFO")).map_err(failed)?;
+        if info.version() != update.version {
+            return Ok(Build::Held(HoldReason::ChangedInAur {
+                now: format!("the AUR now builds {} {}", update.name, info.version()),
+            }));
+        }
+        if let Some(reason) = recheck() {
+            return Ok(Build::Held(reason));
+        }
+        let commit = self
+            .capture(&place, GIT, &["rev-parse", "HEAD"])
+            .map_err(failed)?;
+        let commit = commit.trim().to_owned();
+        let from = last.unwrap_or(EMPTY_TREE);
+        let diff = |from: &str| -> io::Result<()> {
+            let file = File::create(changes)?;
+            self.run(
+                &place,
+                &place.repo,
+                GIT,
+                &[
+                    "diff",
+                    "--no-color",
+                    from,
+                    "HEAD",
+                    "--",
+                    ".",
+                    ":(exclude).SRCINFO",
+                ],
+                &file,
+            )
+        };
+        // The commit last built is gone, as when the history was rewritten:
+        // the whole build is the change.
+        diff(from).or_else(|_| diff(EMPTY_TREE)).map_err(failed)?;
+        // From here on the build's own code runs, and its .SRCINFO is
+        // trusted only where the PKGBUILD agrees with it.
+        let printed = self
+            .capture(&place, MAKEPKG, &["--printsrcinfo"])
+            .map_err(failed)?;
+        let printed = Srcinfo::parse(&printed);
+        if printed.version() != info.version() || printed.keys != info.keys {
+            return Ok(Build::Held(HoldReason::SrcinfoDiffers));
+        }
+        for key in &info.keys {
+            self.fetch_key(&place, key, &output).map_err(failed)?;
+        }
+        self.run(
+            &place,
+            &place.repo,
+            MAKEPKG,
+            &["--noconfirm", "--nocolor", "--noprogressbar"],
+            &output,
+        )
+        .map_err(failed)?;
+        let mut packages = Vec::new();
+        for entry in fs::read_dir(&place.out).map_err(failed)? {
+            let entry = entry.map_err(failed)?;
+            let name = entry.file_name();
+            let wanted = entry.file_type().is_ok_and(|kind| kind.is_file())
+                && planned.iter().any(|planned| is_package(&name, *planned));
+            if wanted {
+                packages.push(entry.path());
+            } else {
+                // Not loaded: libalpm reads only what the plan installs.
+                writeln!(
+                    output,
+                    "not installed, not planned: {}",
+                    name.to_string_lossy()
+                )
+                .map_err(failed)?;
+            }
+        }
+        Ok(Build::Made { packages, commit })
+    }
+
+    /// The build account's directory, and a new one in it for `base`.
+    fn prepare(&self, base: &str) -> io::Result<Place> {
+        let builds = self.root.join("builds");
+        self.owned(&self.root)?;
+        self.owned(&builds)?;
+        let dir = builds.join(base);
+        match fs::remove_dir_all(&dir) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+            _ => {}
+        }
+        let place = Place {
+            repo: dir.join("repo"),
+            home: dir.join("home"),
+            out: dir.join("out"),
+            dir,
+            deadline: (Instant::now() + self.limits.build).min(self.deadline),
+        };
+        for dir in [&place.dir, &place.home, &place.out] {
+            self.owned(dir)?;
+        }
+        Ok(place)
+    }
+
+    /// Makes `dir` a directory the build account owns, in place of
+    /// whatever else is there. The account owns what is in its directory,
+    /// and a build could leave a link there to a file of root's, so it is
+    /// changed only through the directory opened, never by its path.
+    fn owned(&self, dir: &Path) -> io::Result<()> {
+        match fs::symlink_metadata(dir) {
+            Ok(found) if !found.is_dir() => fs::remove_file(dir)?,
+            _ => {}
+        }
+        match fs::create_dir(dir) {
+            Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err(error),
+            _ => {}
+        }
+        let opened = unfollowed(dir, OFlags::DIRECTORY)?;
+        opened.set_permissions(fs::Permissions::from_mode(0o700))?;
+        fchown(&opened, Some(self.account.uid), Some(self.account.gid))
+    }
+
+    /// Imports the key with fingerprint `key` into the build's own keyring,
+    /// from the keyservers as paru does. A fingerprint names one key, which
+    /// no keyserver can stand in for.
+    fn fetch_key(&self, place: &Place, key: &str, log: &File) -> io::Result<()> {
+        if key.len() != 40 || !key.chars().all(|c| c.is_ascii_hexdigit()) {
+            return Err(io::Error::other(format!(
+                "validpgpkeys names {key}, which is not a whole fingerprint"
+            )));
+        }
+        self.run(
+            place,
+            &place.home,
+            GPG,
+            &["--batch", "--recv-keys", key],
+            log,
+        )
+        .map_err(|error| io::Error::other(format!("cannot fetch the PGP key {key}: {error}")))
+    }
+
+    /// What `program` with `args` prints, run in the clone.
+    fn capture(&self, place: &Place, program: &str, args: &[&str]) -> io::Result<String> {
+        let mut file = tempfile::tempfile()?;
+        self.run(place, &place.repo, program, args, &file)?;
+        let mut text = String::new();
+        file.rewind()?;
+        file.read_to_string(&mut text)?;
+        Ok(text)
+    }
+
+    /// Runs `program` with `args` as the build account in `cwd`, its output
+    /// to `output`, until it ends, is cancelled or runs out of time.
+    fn run(
+        &self,
+        place: &Place,
+        cwd: &Path,
+        program: &str,
+        args: &[&str],
+        output: &File,
+    ) -> io::Result<()> {
+        static RUNS: AtomicU32 = AtomicU32::new(0);
+        let unit = format!(
+            "saferupdate-build-{}-{}",
+            std::process::id(),
+            RUNS.fetch_add(1, Ordering::Relaxed)
+        );
+        let gnupg = place.home.join(".gnupg");
+        let environment: [(&str, &OsStr); 8] = [
+            ("HOME", place.home.as_os_str()),
+            ("USER", OsStr::new(&self.account.name)),
+            ("LOGNAME", OsStr::new(&self.account.name)),
+            ("PATH", OsStr::new("/usr/local/bin:/usr/bin")),
+            ("LANG", OsStr::new("C.UTF-8")),
+            ("GNUPGHOME", gnupg.as_os_str()),
+            ("PKGDEST", place.out.as_os_str()),
+            ("GIT_TERMINAL_PROMPT", OsStr::new("0")),
+        ];
+        let left = place.deadline.saturating_duration_since(Instant::now());
+        let mut command = if self.sandbox {
+            let mut command = Command::new(SYSTEMD_RUN);
+            command
+                .args([
+                    "--quiet",
+                    "--wait",
+                    "--pipe",
+                    "--collect",
+                    "--service-type=exec",
+                ])
+                .arg(format!("--unit={unit}"))
+                .arg(format!("--uid={}", self.account.name))
+                .arg(format!("--gid={}", self.account.gid))
+                .arg("--working-directory")
+                .arg(cwd);
+            let limits = [
+                format!("ReadWritePaths={}", place.dir.display()),
+                format!("RuntimeMaxSec={}", left.as_secs().max(1)),
+                format!("MemoryMax={}M", self.limits.memory_mib),
+                format!("TasksMax={}", self.limits.tasks),
+            ];
+            for property in SANDBOX
+                .iter()
+                .map(|&property| property.to_owned())
+                .chain(limits)
+            {
+                command.arg("-p").arg(property);
+            }
+            for (name, value) in environment {
+                let mut setting = OsString::from(format!("--setenv={name}="));
+                setting.push(value);
+                command.arg(setting);
+            }
+            command.arg("--").arg(program);
+            command
+        } else {
+            let mut command = Command::new(program);
+            command
+                .uid(self.account.uid)
+                .gid(self.account.gid)
+                .process_group(0)
+                .env_clear()
+                .envs(environment)
+                .current_dir(cwd);
+            command
+        };
+        let child = command
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(output.try_clone()?)
+            .stderr(output.try_clone()?)
+            .spawn()?;
+        let status = self.wait(child, &unit, place.deadline)?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err(io::Error::other(format!("{program} ended with {status}")))
+        }
+    }
+
+    /// Waits for `child`, stopping it when the run is cancelled or
+    /// `deadline` passes.
+    fn wait(&self, mut child: Child, unit: &str, deadline: Instant) -> io::Result<ExitStatus> {
+        loop {
+            if let Some(status) = child.try_wait()? {
+                return Ok(status);
+            }
+            let late = Instant::now() > deadline;
+            if late || self.cancel.is_requested() {
+                if self.sandbox {
+                    let _ = Command::new(SYSTEMCTL)
+                        .args(["stop", &format!("{unit}.service")])
+                        .status();
+                } else if let Some(group) = i32::try_from(child.id()).ok().and_then(Pid::from_raw) {
+                    let _ = kill_process_group(group, Signal::KILL);
+                }
+                let _ = child.kill();
+                child.wait()?;
+                return Err(io::Error::other(if late {
+                    "the build ran past its time limit"
+                } else {
+                    "the build was cancelled"
+                }));
+            }
+            thread::sleep(POLL);
+        }
+    }
+}
+
+/// Whether the file `name` is the package `planned`, by name and version:
+/// `<name>-<version>-<arch>.pkg.tar.<compression>`.
+fn is_package(name: &OsStr, (package, version): (&str, &str)) -> bool {
+    let name = name.to_string_lossy();
+    name.strip_prefix(&format!("{package}-{version}-"))
+        .and_then(|rest| rest.split_once(".pkg.tar"))
+        .is_some_and(|(arch, compression)| {
+            let compression = compression.strip_prefix('.').unwrap_or(compression);
+            !arch.is_empty()
+                && !arch.contains('-')
+                && compression.chars().all(|c| c.is_ascii_alphanumeric())
+        })
+}
+
+/// The file at `path` opened to read, refusing a link.
+fn unfollowed(path: &Path, flags: OFlags) -> io::Result<File> {
+    let flags = flags | OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    Ok(File::from(rustix::fs::open(path, flags, Mode::empty())?))
+}
+
+/// The account `name` in `passwd`.
+fn find_account(passwd: &str, name: &str) -> Option<Account> {
+    passwd.lines().find_map(|line| {
+        let fields: Vec<&str> = line.split(':').collect();
+        let [account, _, uid, gid, ..] = fields[..] else {
+            return None;
+        };
+        (account == name).then(|| {
+            Some(Account {
+                name: name.to_owned(),
+                uid: uid.parse().ok()?,
+                gid: gid.parse().ok()?,
+            })
+        })?
+    })
+}
+
+/// What a build's `.SRCINFO` says, as far as it matters here.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Srcinfo {
+    epoch: Option<String>,
+    pkgver: String,
+    pkgrel: String,
+    /// The fingerprints of the keys its sources are signed with.
+    keys: Vec<String>,
+}
+
+impl Srcinfo {
+    /// Reads the file at `path`, which must not be a link: the build's
+    /// files are anyone's who can change it in the AUR.
+    fn read(path: &Path) -> io::Result<Self> {
+        let mut text = String::new();
+        unfollowed(path, OFlags::empty())?.read_to_string(&mut text)?;
+        Ok(Self::parse(&text))
+    }
+
+    fn parse(text: &str) -> Self {
+        let mut info = Self::default();
+        for line in text.lines() {
+            let Some((key, value)) = line.trim().split_once(" = ") else {
+                continue;
+            };
+            match key {
+                "epoch" => info.epoch = Some(value.to_owned()),
+                "pkgver" => value.clone_into(&mut info.pkgver),
+                "pkgrel" => value.clone_into(&mut info.pkgrel),
+                "validpgpkeys" => info.keys.push(value.to_owned()),
+                _ => {}
+            }
+        }
+        info
+    }
+
+    fn version(&self) -> String {
+        match &self.epoch {
+            Some(epoch) if epoch != "0" => format!("{epoch}:{}-{}", self.pkgver, self.pkgrel),
+            _ => format!("{}-{}", self.pkgver, self.pkgrel),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Account, Builder, Place, Srcinfo, find_account, is_package};
+    use crate::apply::Cancel;
+    use crate::foreign::is_component;
+    use crate::rules::BuildLimits;
+    use std::ffi::OsStr;
+    use std::fs::File;
+    use std::time::{Duration, Instant};
+
+    /// A long build. It ignores SIGINT, which the tests of stopping a
+    /// download send to this process's children.
+    const SLEEP: &str = "trap '' INT; exec sleep 30";
+
+    /// A builder that runs as this process's own account, outside systemd,
+    /// and a build's place in `dir`.
+    fn builder(dir: &tempfile::TempDir, timeout: Duration, cancel: Cancel) -> (Builder, Place) {
+        let builder = Builder {
+            account: Account {
+                name: "test".to_owned(),
+                uid: rustix::process::getuid().as_raw(),
+                gid: rustix::process::getgid().as_raw(),
+            },
+            root: dir.path().to_owned(),
+            git: String::new(),
+            sandbox: false,
+            limits: BuildLimits {
+                build: timeout,
+                run: timeout,
+                memory_mib: 1024,
+                tasks: 64,
+            },
+            deadline: Instant::now() + timeout,
+            cancel,
+        };
+        let place = builder.prepare("app").unwrap();
+        (builder, place)
+    }
+
+    #[test]
+    fn a_build_past_its_time_is_stopped() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = File::create(dir.path().join("log")).unwrap();
+        let (builder, place) = builder(&dir, Duration::from_secs(1), Cancel::new());
+        let started = Instant::now();
+
+        let ran = builder.run(&place, dir.path(), "/bin/sh", &["-c", SLEEP], &log);
+
+        let error = ran.unwrap_err().to_string();
+        assert!(error.contains("time limit"), "{error}");
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    #[test]
+    fn a_build_cancelled_is_stopped() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = File::create(dir.path().join("log")).unwrap();
+        let cancel = Cancel::new();
+        cancel.request();
+        let (builder, place) = builder(&dir, Duration::from_secs(60), cancel);
+        let started = Instant::now();
+
+        let ran = builder.run(&place, dir.path(), "/bin/sh", &["-c", SLEEP], &log);
+
+        assert!(ran.unwrap_err().to_string().contains("cancelled"));
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    #[test]
+    fn a_link_left_in_the_build_s_directory_is_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let (builder, _) = builder(&dir, Duration::from_secs(60), Cancel::new());
+        let builds = dir.path().join("builds");
+        std::fs::remove_dir_all(&builds).unwrap();
+        std::os::unix::fs::symlink(elsewhere.path(), &builds).unwrap();
+
+        builder.prepare("app").unwrap();
+
+        assert!(std::fs::symlink_metadata(&builds).unwrap().is_dir());
+        assert_eq!(std::fs::read_dir(elsewhere.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn only_the_planned_packages_are_taken() {
+        let planned = ("app", "1:2.0-1");
+        let is = |name: &str| is_package(OsStr::new(name), planned);
+
+        assert!(is("app-1:2.0-1-x86_64.pkg.tar.zst"));
+        assert!(is("app-1:2.0-1-any.pkg.tar.xz"));
+        assert!(!is("app-debug-1:2.0-1-x86_64.pkg.tar.zst"));
+        assert!(!is("app-1:2.0-1-x86_64.pkg.tar.zst.sig"));
+        assert!(!is("app-1:2.0-2-x86_64.pkg.tar.zst"));
+        assert!(!is("junk.pkg.tar.zst"));
+    }
+
+    #[test]
+    fn names_that_leave_their_directory_are_not_components() {
+        for name in ["../victim", "..", ".", ".hidden", "a/b", ""] {
+            assert!(!is_component(name), "{name}");
+        }
+        for name in ["app", "lib32-app", "app@git", "1:2.0_rc+1~b-3"] {
+            assert!(is_component(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn the_build_account_is_found_by_name() {
+        let passwd = "root:x:0:0::/root:/bin/bash\n\
+                      saferupdate-build:x:968:968:SaferUpdate builds:/var/lib/saferupdate/build:/usr/bin/nologin\n";
+
+        assert_eq!(
+            find_account(passwd, "saferupdate-build"),
+            Some(Account {
+                name: "saferupdate-build".to_owned(),
+                uid: 968,
+                gid: 968,
+            })
+        );
+        assert_eq!(find_account(passwd, "nobody"), None);
+    }
+
+    #[test]
+    fn srcinfo_gives_the_version_and_the_keys() {
+        let info = Srcinfo::parse(
+            "pkgbase = tool\n\tpkgver = 2.1\n\tpkgrel = 3\n\tepoch = 1\n\
+             \tvalidpgpkeys = 0123456789ABCDEF0123456789ABCDEF01234567\n\npkgname = tool\n",
+        );
+
+        assert_eq!(info.version(), "1:2.1-3");
+        assert_eq!(info.keys, ["0123456789ABCDEF0123456789ABCDEF01234567"]);
+        assert_eq!(Srcinfo::parse("pkgver = 2\npkgrel = 1\n").version(), "2-1");
+    }
+}

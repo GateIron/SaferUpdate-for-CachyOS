@@ -64,6 +64,14 @@ mod client {
         #[zbus(allow_interactive_auth)]
         fn test_mirrors(&self) -> zbus::Result<()>;
 
+        /// Acknowledges the news items with these ids.
+        #[zbus(allow_interactive_auth)]
+        fn acknowledge_news(&self, ids: &[&str]) -> zbus::Result<()>;
+
+        /// Accepts the new maintainers of the packages with these names.
+        #[zbus(allow_interactive_auth)]
+        fn accept_maintainers(&self, names: &[&str]) -> zbus::Result<()>;
+
         /// What runs.
         #[zbus(property)]
         fn state(&self) -> zbus::Result<String>;

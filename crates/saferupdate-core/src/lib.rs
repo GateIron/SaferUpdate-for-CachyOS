@@ -7,7 +7,10 @@
 pub mod apply;
 pub mod atomic;
 pub mod bus;
+mod elf;
 mod error;
+mod foreign;
+pub mod hardware;
 pub mod pacman;
 pub mod plan;
 pub mod planner;

@@ -14,6 +14,8 @@ use rustix::process::{Pid, Signal, kill_process};
 use saferupdate_core::bus::{INTERFACE, NAME, PATH, SaferUpdate};
 use saferupdate_core::plan::Plan;
 use saferupdate_core::record::{LastRun, Outcome};
+use saferupdate_core::sources::{Acknowledged, Maintainers};
+use std::collections::BTreeSet;
 use std::fs;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -51,7 +53,9 @@ impl Running {
         let config = dir.path().join("saferupdate.conf");
         fs::write(
             &config,
-            format!("[schedule]\ncountdown_seconds = {countdown_seconds}\n"),
+            // The news is read from no feed, so that nothing here is read
+            // from the web.
+            format!("[schedule]\ncountdown_seconds = {countdown_seconds}\n[news]\nfeeds = []\n"),
         )
         .unwrap();
         let target = &sandbox.target;
@@ -270,6 +274,18 @@ fn a_restart_is_needed_only_for_what_installed_since_boot() {
 }
 
 #[test]
+fn a_boot_package_installed_since_boot_needs_a_restart() {
+    let now = i64::try_from(now()).unwrap();
+    let sandbox = Machine::new()
+        .installed([pkg("nvidia-utils", "620.85.02-1").installed_on(now)])
+        .mirror("core", [pkg("nvidia-utils", "620.85.02-1")])
+        .sandbox(&[None], &[]);
+    let running = Running::updating(&sandbox, 60, &[]);
+
+    assert!(running.service().restart_needed().unwrap());
+}
+
+#[test]
 fn the_service_exits_once_idle() {
     let dir = tempfile::tempdir().unwrap();
     let paths = Paths::idle(dir.path());
@@ -297,6 +313,8 @@ fn every_method_asks_polkit_for_its_own_action_about_the_caller() {
     assert_eq!(error_name(service.run_schedule()), denied);
     assert_eq!(error_name(service.rank_mirrors()), denied);
     assert_eq!(error_name(service.test_mirrors()), denied);
+    assert_eq!(error_name(service.acknowledge_news(&["id"])), denied);
+    assert_eq!(error_name(service.accept_maintainers(&["tool"])), denied);
 
     let asked = running.system.asked();
     let actions: Vec<&str> = asked.iter().map(|asked| asked.action.as_str()).collect();
@@ -311,6 +329,8 @@ fn every_method_asks_polkit_for_its_own_action_about_the_caller() {
             "com.gateiron.saferupdate.run-schedule",
             "com.gateiron.saferupdate.rank-mirrors",
             "com.gateiron.saferupdate.test-mirrors",
+            "com.gateiron.saferupdate.acknowledge-news",
+            "com.gateiron.saferupdate.accept-maintainers",
         ]
     );
     let me = running.client.unique_name().unwrap().as_str().to_owned();
@@ -352,6 +372,63 @@ fn a_password_prompt_closed_cancels_the_call_rather_than_refuse_it() {
 }
 
 // --- Operations.
+
+/// The window's plan in `name`, as the service keeps it for `sandbox`,
+/// its news published `published`.
+fn keep_plan(sandbox: &Sandbox, name: &str, published: u64) {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../autotests/data")
+        .join(name);
+    let mut plan: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    let news = plan
+        .get_mut("news")
+        .and_then(serde_json::Value::as_array_mut);
+    for item in news.into_iter().flatten() {
+        item["published"] = published.into();
+    }
+    fs::create_dir_all(&sandbox.target.state_dir).unwrap();
+    fs::write(sandbox.target.plan(), plan.to_string()).unwrap();
+}
+
+#[test]
+fn only_the_plan_s_news_is_acknowledged_and_old_news_is_forgotten() {
+    let sandbox = editor_sandbox();
+    let running = Running::updating(&sandbox, 30, &[]);
+    let path = sandbox.target.acknowledged();
+    let id = "https://archlinux.org/news/example-20-requires-manual-intervention/";
+    keep_plan(&sandbox, "news.plan.json", now() - 100 * 86_400);
+    running.service().acknowledge_news(&[id]).unwrap();
+    keep_plan(&sandbox, "news.plan.json", now());
+
+    running
+        .service()
+        .acknowledge_news(&[id, "not-in-the-plan"])
+        .unwrap();
+
+    assert_eq!(
+        Acknowledged::load(&path).ids(),
+        BTreeSet::from([id.to_owned()]),
+        "the item past its window is forgotten, and one not in the plan never kept"
+    );
+}
+
+#[test]
+fn only_the_plan_s_new_maintainers_are_accepted() {
+    let sandbox = editor_sandbox();
+    let running = Running::updating(&sandbox, 30, &[]);
+    keep_plan(&sandbox, "held.plan.json", now());
+
+    running
+        .service()
+        .accept_maintainers(&["example-helper", "example-tool"])
+        .unwrap();
+
+    let seen = Maintainers::load(&sandbox.target.maintainers());
+    assert_eq!(seen.packages.keys().collect::<Vec<_>>(), ["example-helper"]);
+    let helper = &seen.packages["example-helper"];
+    assert_eq!(helper.maintainer.as_deref(), Some("newcomer"));
+    assert_eq!(helper.version, "1.0-1", "the version installed");
+}
 
 #[test]
 fn check_keeps_the_plan_and_reports_its_steps() {

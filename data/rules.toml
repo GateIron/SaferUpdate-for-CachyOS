@@ -115,3 +115,21 @@ mesa = { series = 2 }
 glibc = { series = 2, holds = "everything" }
 systemd = { series = 1, holds = "everything" }
 mkinitcpio = { series = 1, holds = "everything" }
+
+# Checked before an update downloads anything. On batteries, it does not
+# start below min_battery percent. The root keeps spare_root_mib free beyond
+# what the update adds, for snapshots and hooks. When kernels install, /boot
+# needs room for boot_room_percent of their boot images there now, since the
+# new ones are written beside the old. A btrfs filesystem written to keeps
+# btrfs_unallocated_mib left to allocate: a full one fails writes while it
+# shows free space.
+[checks]
+min_battery = 40
+spare_root_mib = 2048
+boot_room_percent = 150
+btrfs_unallocated_mib = 1024
+
+# The packages of pacman's signing keys. They install first, on their own,
+# so that packages signed with a key they bring check.
+[install]
+keyrings = ["archlinux-keyring", "cachyos-keyring"]

@@ -1,0 +1,780 @@
+// SPDX-FileCopyrightText: 2026 GateIron, LLC
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Applying a plan to a machine made up for each test, with packages built
+//! for it and served over HTTP, through the real libalpm and pacman's own
+//! sandboxed downloader.
+//!
+//! Installing takes root, and these tests are only ever run as root in a
+//! throwaway container, never on a working machine, so they are ignored
+//! unless asked for, and fail outside one. CI runs them in its Arch Linux
+//! container. To run them by hand, from the repository:
+//!
+//! ```sh
+//! podman run --rm -v "$PWD":/src:ro,Z -w /src -e CARGO_TARGET_DIR=/tmp/target \
+//!     archlinux:latest sh -c 'pacman -Syu --noconfirm --needed base-devel rust \
+//!     && cargo test --locked --test apply -- --include-ignored'
+//! ```
+
+mod support;
+
+use saferupdate_core::apply::{self, Cancel, Progress, Update};
+use saferupdate_core::plan::HoldReason;
+use saferupdate_core::record::{Installed, LastRun, Outcome};
+use saferupdate_core::rules::Rules;
+use saferupdate_core::sources::{Issue, Sources, Tracker, Unavailable};
+use std::fs;
+use std::path::Path;
+use std::process::Command;
+use std::sync::{Mutex, MutexGuard, PoisonError, mpsc};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use support::{Machine, Recorded, Sandbox, pass_signals, pkg, write_repo};
+
+const LAST_RUN_SCHEMA: &str = include_str!("../../../schema/last-run.schema.json");
+
+/// One run at a time: a run stops downloads by interrupting the process's
+/// download child, and the process's SIGINT goes to one run.
+static SERIAL: Mutex<()> = Mutex::new(());
+
+fn serially() -> MutexGuard<'static, ()> {
+    SERIAL.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Whether this is a throwaway container, run as root.
+fn in_container() -> bool {
+    let container = Path::new("/.dockerenv").exists() || Path::new("/run/.containerenv").exists();
+    container && rustix::process::geteuid().is_root()
+}
+
+/// Takes the lock for a test that installs, which runs only as root in a
+/// throwaway container.
+fn installing() -> MutexGuard<'static, ()> {
+    assert!(
+        in_container(),
+        "this test installs packages, as root in a throwaway container only"
+    );
+    serially()
+}
+
+/// An update of the sandbox, which this process's SIGINT goes to.
+fn update<'a>(sandbox: &Sandbox, rules: &'a Rules) -> Update<'a> {
+    let update = Update::new(sandbox.target.clone(), rules);
+    pass_signals(update.cancel());
+    update
+}
+
+fn days_ago(days: i64) -> i64 {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    i64::try_from(now).unwrap() - days * 86_400
+}
+
+fn run(sandbox: &Sandbox, recorded: &mut Recorded) -> LastRun {
+    let rules = Rules::default();
+    let record = update(sandbox, &rules).run(recorded.sources());
+    assert_follows_schema(&record);
+    record
+}
+
+fn assert_follows_schema(record: &LastRun) {
+    let schema: serde_json::Value = serde_json::from_str(LAST_RUN_SCHEMA).unwrap();
+    let validator = jsonschema::validator_for(&schema).unwrap();
+    let record = serde_json::to_value(record).unwrap();
+    if let Err(error) = validator.validate(&record) {
+        panic!("the record does not follow its schema: {error}\n{record:#}");
+    }
+}
+
+fn installed(name: &str, from: Option<&str>, version: &str) -> Installed {
+    Installed {
+        name: name.to_owned(),
+        from: from.map(str::to_owned),
+        version: version.to_owned(),
+    }
+}
+
+/// An editor that gains a library and a spell checker that pacman's
+/// configuration ignores.
+fn editor_machine() -> Machine {
+    Machine::new()
+        .installed([
+            pkg("editor", "1-1"),
+            pkg("spellcheck", "1-1"),
+            pkg("tool", "1-1"),
+        ])
+        .repo(
+            "core",
+            [
+                pkg("editor", "1-1"),
+                pkg("spellcheck", "1-1"),
+                pkg("tool", "1-1"),
+            ],
+        )
+        .mirror(
+            "core",
+            [
+                pkg("editor", "2-1").depends("libnew"),
+                pkg("libnew", "1-1"),
+                pkg("spellcheck", "2-1"),
+                pkg("tool", "1-1"),
+            ],
+        )
+        .ignoring("spellcheck")
+}
+
+#[test]
+#[ignore = "installs packages: root in a throwaway container only"]
+fn the_plan_installs_and_its_record_says_so() {
+    let _serial = installing();
+    let sandbox = editor_machine().sandbox(&[None], &[]);
+
+    let record = run(&sandbox, &mut Recorded::new());
+
+    assert_eq!(record.outcome, Outcome::Installed, "{record:#?}");
+    assert_eq!(
+        record.installed,
+        [
+            installed("editor", Some("1-1"), "2-1"),
+            installed("libnew", None, "1-1"),
+        ]
+    );
+    assert_eq!(record.held.len(), 1);
+    assert_eq!(record.held[0].name, "spellcheck");
+    assert_eq!(record.held[0].reason, HoldReason::Ignored);
+    assert!(record.errors.is_empty(), "{:?}", record.errors);
+    assert!(!record.restart);
+
+    assert_eq!(sandbox.installed("editor").as_deref(), Some("2-1"));
+    assert_eq!(sandbox.installed("spellcheck").as_deref(), Some("1-1"));
+    assert_eq!(
+        fs::read_to_string(sandbox.root().join("usr/share/editor/version")).unwrap(),
+        "2-1"
+    );
+    assert!(sandbox.installed_as_dependency("libnew"));
+    assert!(!sandbox.installed_as_dependency("editor"));
+    assert_eq!(
+        fs::read(sandbox.db().join("sync/core.db")).unwrap(),
+        fs::read(sandbox.target.databases().join("sync/core.db")).unwrap(),
+        "the plan's databases are the system's"
+    );
+    assert_eq!(sandbox.locks_left(), Vec::<std::path::PathBuf>::new());
+    let kept: serde_json::Value =
+        serde_json::from_slice(&fs::read(sandbox.target.last_run()).unwrap()).unwrap();
+    assert_eq!(kept, serde_json::to_value(&record).unwrap());
+}
+
+/// pacman's keyring installs first, on its own; a package merely named like
+/// one does not.
+#[test]
+#[ignore = "installs packages: root in a throwaway container only"]
+fn keyrings_install_first_on_their_own() {
+    let _serial = installing();
+    let installed = [
+        pkg("editor", "1-1"),
+        pkg("archlinux-keyring", "1-1"),
+        pkg("foo-keyring", "1-1"),
+    ];
+    let sandbox = Machine::new()
+        .installed(installed.clone())
+        .repo("core", installed)
+        .mirror(
+            "core",
+            [
+                pkg("editor", "2-1"),
+                pkg("archlinux-keyring", "2-1"),
+                pkg("foo-keyring", "2-1"),
+            ],
+        )
+        .sandbox(&[None], &[]);
+
+    let record = run(&sandbox, &mut Recorded::new());
+
+    assert_eq!(record.outcome, Outcome::Installed, "{record:#?}");
+    assert_eq!(
+        sandbox.alpm_log(),
+        [
+            "transaction started",
+            "upgraded archlinux-keyring (1-1 -> 2-1)",
+            "transaction completed",
+            "transaction started",
+            "upgraded editor (1-1 -> 2-1)",
+            "upgraded foo-keyring (1-1 -> 2-1)",
+            "transaction completed",
+        ]
+    );
+    let log = fs::read_to_string(sandbox.path("pacman.log")).unwrap();
+    assert_eq!(
+        log.matches("[SAFERUPDATE] Running 'saferupdate update'")
+            .count(),
+        1
+    );
+}
+
+/// libalpm takes a database it finds missing as missing for good, so the
+/// plan's is put there first.
+#[test]
+#[ignore = "installs packages: root in a throwaway container only"]
+fn a_repository_pacman_never_downloaded_installs() {
+    let _serial = installing();
+    let sandbox = Machine::new()
+        .installed([pkg("editor", "1-1")])
+        .mirror("core", [pkg("editor", "2-1")])
+        .sandbox(&[None], &[]);
+
+    let record = run(&sandbox, &mut Recorded::new());
+
+    assert_eq!(record.outcome, Outcome::Installed, "{record:#?}");
+    assert_eq!(sandbox.installed("editor").as_deref(), Some("2-1"));
+    assert!(sandbox.db().join("sync/core.db").exists());
+}
+
+/// A commit that fails before a package installs, here on a file nothing
+/// owns, puts back the system's databases: the one it had and the one it
+/// lacked.
+#[test]
+#[ignore = "installs packages: root in a throwaway container only"]
+fn a_failed_install_puts_the_databases_back() {
+    let _serial = installing();
+    let sandbox = Machine::new()
+        .installed([pkg("editor", "1-1"), pkg("tool", "1-1")])
+        .repo("extra", [pkg("tool", "1-1")])
+        .mirror(
+            "core",
+            [pkg("editor", "2-1").file("usr/share/stray", Vec::new())],
+        )
+        .mirror("extra", [pkg("tool", "2-1")])
+        .sandbox(&[None], &[]);
+    fs::create_dir_all(sandbox.root().join("usr/share")).unwrap();
+    fs::write(sandbox.root().join("usr/share/stray"), "nobody's").unwrap();
+    let system_sync = sandbox.system_sync();
+
+    let record = run(&sandbox, &mut Recorded::new());
+
+    assert_eq!(record.outcome, Outcome::Failed, "{record:#?}");
+    assert_eq!(sandbox.installed("editor").as_deref(), Some("1-1"));
+    assert_eq!(sandbox.installed("tool").as_deref(), Some("1-1"));
+    assert_eq!(sandbox.system_sync(), system_sync);
+    assert!(!sandbox.db().join("sync/core.db").exists());
+    assert_eq!(sandbox.locks_left(), Vec::<std::path::PathBuf>::new());
+}
+
+/// pacman itself, upgrading from the databases the run installed from and
+/// ignoring what it held, installs the same packages, at the same versions
+/// and for the same reasons, and logs the same.
+#[test]
+#[ignore = "installs packages: root in a throwaway container only"]
+fn the_run_installs_as_pacman_does() {
+    let _serial = installing();
+    let ours = editor_machine().sandbox(&[None], &[]);
+    let pacmans = editor_machine().sandbox(&[None], &[]);
+
+    let record = run(&ours, &mut Recorded::new());
+    fs::copy(
+        ours.db().join("sync/core.db"),
+        pacmans.db().join("sync/core.db"),
+    )
+    .unwrap();
+    let mut pacman = Command::new("pacman");
+    pacman
+        .arg("--config")
+        .arg(&pacmans.target.pacman_conf)
+        .args(["-Su", "--noconfirm"]);
+    for held in &record.held {
+        pacman.args(["--ignore", &held.name]);
+    }
+    let status = pacman.status().unwrap();
+
+    assert_eq!(record.outcome, Outcome::Installed, "{record:#?}");
+    assert!(status.success());
+    assert_eq!(ours.local_packages(), pacmans.local_packages());
+    assert_eq!(ours.alpm_log(), pacmans.alpm_log());
+}
+
+/// The tracker, asked once planning has refreshed the private copy, which
+/// then changes the private copy's database: the mirrors moving under the
+/// plan.
+struct MovingTracker<'a> {
+    sandbox: &'a Sandbox,
+    offered: Vec<support::Pkg>,
+}
+
+impl Tracker for MovingTracker<'_> {
+    fn open_issues(&mut self) -> Result<Vec<Issue>, Unavailable> {
+        let moved = self.sandbox.path("moved");
+        write_repo(&moved, "core", &self.offered);
+        fs::copy(
+            moved.join("core.db"),
+            self.sandbox.target.databases().join("sync/core.db"),
+        )
+        .unwrap();
+        Ok(Vec::new())
+    }
+}
+
+/// A kernel that installs, so that planning asks the tracker.
+fn with_kernel(machine: Machine, offered: &mut Vec<support::Pkg>) -> Machine {
+    offered.push(pkg("linux-test", "2-1").kernel());
+    machine.installed([pkg("linux-test", "1-1").kernel()])
+}
+
+fn run_moved(sandbox: &Sandbox, offered: Vec<support::Pkg>) -> LastRun {
+    let rules = Rules::default();
+    let mut recorded = Recorded::new();
+    let mut tracker = MovingTracker { sandbox, offered };
+    let sources = Sources {
+        tracker: &mut tracker,
+        archive: &mut recorded.archive,
+        history: &mut recorded.history,
+    };
+    let record = update(sandbox, &rules).run(sources);
+    assert_follows_schema(&record);
+    record
+}
+
+#[test]
+#[ignore = "installs packages: root in a throwaway container only"]
+fn a_plan_the_mirrors_moved_from_is_refused() {
+    let _serial = installing();
+    let mut offered = vec![pkg("editor", "2-1")];
+    let machine = with_kernel(
+        Machine::new().installed([pkg("editor", "1-1")]),
+        &mut offered,
+    );
+    let sandbox = machine
+        .mirror("core", offered.clone())
+        .sandbox(&[None], &[]);
+    let system_sync = sandbox.system_sync();
+    offered[0] = pkg("editor", "2-2");
+
+    let record = run_moved(&sandbox, offered);
+
+    assert_eq!(record.outcome, Outcome::Refused, "{record:#?}");
+    assert!(
+        record.errors[0].contains("editor would install at 2-2 from core, not 2-1 from core"),
+        "{:?}",
+        record.errors
+    );
+    assert_eq!(record.installed, []);
+    assert_eq!(sandbox.installed("editor").as_deref(), Some("1-1"));
+    assert_eq!(sandbox.system_sync(), system_sync);
+    assert_eq!(sandbox.locks_left(), Vec::<std::path::PathBuf>::new());
+}
+
+/// pacman's --noconfirm would install the spell checker it ignores once the
+/// new editor needs it; the plan holds it, and so does the run.
+#[test]
+#[ignore = "installs packages: root in a throwaway container only"]
+fn a_held_package_is_not_pulled_in() {
+    let _serial = installing();
+    let mut offered = vec![pkg("editor", "2-1"), pkg("spellcheck", "2-1")];
+    let machine = with_kernel(
+        Machine::new()
+            .installed([pkg("editor", "1-1"), pkg("spellcheck", "1-1")])
+            .ignoring("spellcheck"),
+        &mut offered,
+    );
+    let sandbox = machine
+        .mirror("core", offered.clone())
+        .sandbox(&[None], &[]);
+    offered[0] = pkg("editor", "2-1").depends("spellcheck>=2");
+
+    let record = run_moved(&sandbox, offered);
+
+    assert_eq!(record.outcome, Outcome::Refused, "{record:#?}");
+    assert!(
+        record.errors[0].contains("spellcheck"),
+        "{:?}",
+        record.errors
+    );
+    assert_eq!(sandbox.installed("spellcheck").as_deref(), Some("1-1"));
+    assert_eq!(sandbox.installed("editor").as_deref(), Some("1-1"));
+    assert_eq!(sandbox.locks_left(), Vec::<std::path::PathBuf>::new());
+}
+
+#[test]
+#[ignore = "installs packages: root in a throwaway container only"]
+fn a_download_stopped_midway_leaves_the_system_as_it_was() {
+    let _serial = installing();
+    let sandbox = Machine::new()
+        .installed([pkg("big", "1-1")])
+        .repo("core", [pkg("big", "1-1")])
+        .mirror("core", [pkg("big", "2-1").payload(8_000_000)])
+        .sandbox(&[Some(400_000)], &[]);
+    let system_sync = sandbox.system_sync();
+    let rules = Rules::default();
+    let (sender, progress) = mpsc::channel();
+    let update = update(&sandbox, &rules).with_progress(sender);
+    let cancel = update.cancel();
+    let watcher = thread::spawn(move || {
+        for event in progress {
+            if matches!(event, Progress::Download(downloaded) if downloaded.bytes > 0) {
+                cancel.request();
+            }
+        }
+    });
+    let started = Instant::now();
+
+    let record = update.run(Recorded::new().sources());
+    drop(update);
+    watcher.join().unwrap();
+
+    assert_eq!(record.outcome, Outcome::Cancelled, "{record:#?}");
+    assert!(
+        started.elapsed() < Duration::from_secs(15),
+        "the download stopped at once, not when it finished"
+    );
+    assert_eq!(sandbox.installed("big").as_deref(), Some("1-1"));
+    assert_eq!(sandbox.system_sync(), system_sync);
+    assert_eq!(sandbox.locks_left(), Vec::<std::path::PathBuf>::new());
+    assert!(!sandbox.root().join("usr/share/big").exists());
+}
+
+/// A kernel installed at 1-1 and offered at 3-1, built yesterday, with 2-1
+/// in the archive since twenty days ago.
+fn walkback(options: &[&str]) -> (Sandbox, Recorded) {
+    let archived = pkg("linux-test", "2-1").kernel();
+    let sandbox = Machine::new()
+        .installed([pkg("linux-test", "1-1").kernel()])
+        .repo("cachyos-v3", [pkg("linux-test", "1-1").kernel()])
+        .mirror(
+            "cachyos-v3",
+            [pkg("linux-test", "3-1").kernel().built(days_ago(1))],
+        )
+        .sandbox(&[None], options);
+    write_repo(
+        &sandbox.path("mirror/archive"),
+        "archive",
+        std::slice::from_ref(&archived),
+    );
+    let url = format!(
+        "{}/archive/{}",
+        sandbox.servers[0].url(),
+        archived.file_name()
+    );
+    let recorded = Recorded::new().archived_at(&url, "cachyos-v3", &archived, days_ago(20));
+    (sandbox, recorded)
+}
+
+#[test]
+#[ignore = "installs packages: root in a throwaway container only"]
+fn an_archived_build_installs_in_place_of_one_that_waits() {
+    let _serial = installing();
+    let (sandbox, mut recorded) = walkback(&[]);
+
+    let record = run(&sandbox, &mut recorded);
+
+    assert_eq!(record.outcome, Outcome::Installed, "{record:#?}");
+    assert_eq!(
+        record.installed,
+        [installed("linux-test", Some("1-1"), "2-1")]
+    );
+    assert_eq!(record.archived.len(), 1);
+    assert_eq!(record.archived[0].version, "2-1");
+    assert!(matches!(
+        record.held[0].reason,
+        HoldReason::NewBootBuild { .. }
+    ));
+    assert_eq!(sandbox.installed("linux-test").as_deref(), Some("2-1"));
+}
+
+/// The signature level for files from elsewhere falls back to the one for
+/// everything, as pacman has it, and here that requires a signature.
+#[test]
+#[ignore = "installs packages: root in a throwaway container only"]
+fn an_archived_build_without_its_signature_does_not_install() {
+    let _serial = installing();
+    let (sandbox, mut recorded) = walkback(&["SigLevel = PackageRequired"]);
+
+    let record = run(&sandbox, &mut recorded);
+
+    assert_eq!(record.outcome, Outcome::Failed, "{record:#?}");
+    assert_eq!(record.installed, []);
+    assert_eq!(sandbox.installed("linux-test").as_deref(), Some("1-1"));
+    assert_eq!(sandbox.locks_left(), Vec::<std::path::PathBuf>::new());
+}
+
+#[test]
+#[ignore = "installs packages: root in a throwaway container only"]
+fn an_archived_build_signed_by_a_trusted_key_installs() {
+    let _serial = installing();
+    let (sandbox, mut recorded) = walkback(&["SigLevel = PackageRequired"]);
+    let archived = sandbox.path("mirror/archive/linux-test-2-1-any.pkg.tar.zst");
+    sign(&sandbox, &archived);
+
+    let record = run(&sandbox, &mut recorded);
+
+    assert_eq!(record.outcome, Outcome::Installed, "{record:#?}");
+    assert_eq!(sandbox.installed("linux-test").as_deref(), Some("2-1"));
+}
+
+/// Signs `file` with a key made here, which pacman's keyring in the sandbox
+/// trusts.
+fn sign(sandbox: &Sandbox, file: &Path) {
+    let keyring = sandbox.path("gnupg");
+    let home = sandbox.path("signer");
+    fs::create_dir_all(&home).unwrap();
+    fs::set_permissions(&home, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    let uid = "SaferUpdate Tests <tests@saferupdate.invalid>";
+    let gpg = |args: &[&str]| {
+        let status = Command::new("gpg")
+            .arg("--homedir")
+            .arg(&home)
+            .args(["--batch", "--pinentry-mode", "loopback", "--passphrase", ""])
+            .args(args)
+            .status()
+            .unwrap();
+        assert!(status.success(), "gpg {args:?}");
+    };
+    let pacman_key = |args: &[&str]| {
+        let status = Command::new("pacman-key")
+            .arg("--gpgdir")
+            .arg(&keyring)
+            .args(args)
+            .status()
+            .unwrap();
+        assert!(status.success(), "pacman-key {args:?}");
+    };
+    gpg(&["--quick-gen-key", uid, "ed25519", "sign", "never"]);
+    let key = sandbox.path("signer.asc");
+    gpg(&[
+        "--armor",
+        "--output",
+        key.to_str().unwrap(),
+        "--export",
+        uid,
+    ]);
+    let signature = format!("{}.sig", file.display());
+    gpg(&[
+        "--detach-sign",
+        "--output",
+        &signature,
+        file.to_str().unwrap(),
+    ]);
+    pacman_key(&["--init"]);
+    pacman_key(&["--add", key.to_str().unwrap()]);
+    pacman_key(&["--lsign-key", "tests@saferupdate.invalid"]);
+    for home in [&home, &keyring] {
+        let _ = Command::new("gpgconf")
+            .arg("--homedir")
+            .arg(home)
+            .args(["--kill", "all"])
+            .status();
+    }
+}
+
+#[test]
+#[ignore = "installs packages: root in a throwaway container only"]
+fn a_program_built_on_a_newer_qt_than_installs_is_refused() {
+    let _serial = installing();
+    let built = tempfile::tempdir().unwrap();
+    let (old_qt, new_qt, viewer) = build_qt(built.path());
+    let sandbox = Machine::new()
+        .installed([pkg("qt6-base", "1-1"), pkg("viewer", "1-1")])
+        .mirror(
+            "core",
+            [
+                pkg("qt6-base", "2-1").file("usr/lib/libQt6Core.so.6", new_qt),
+                pkg("viewer", "2-1")
+                    .depends("qt6-base")
+                    .file("usr/bin/viewer", viewer),
+            ],
+        )
+        .ignoring("qt6-base")
+        .sandbox(&[None], &[]);
+    fs::create_dir_all(sandbox.root().join("usr/lib")).unwrap();
+    fs::write(sandbox.root().join("usr/lib/libQt6Core.so.6"), old_qt).unwrap();
+
+    let record = run(&sandbox, &mut Recorded::new());
+
+    assert_eq!(record.outcome, Outcome::Refused, "{record:#?}");
+    assert!(record.errors[0].contains("Qt_6.9"), "{:?}", record.errors);
+    assert_eq!(sandbox.installed("viewer").as_deref(), Some("1-1"));
+}
+
+/// Builds a Qt library as installed, the newer one it waits for, and a
+/// program built on the newer one.
+fn build_qt(dir: &Path) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+    let cc = |args: &[&str]| {
+        let status = Command::new("cc")
+            .args(args)
+            .current_dir(dir)
+            .status()
+            .unwrap();
+        assert!(status.success(), "cc {args:?}");
+    };
+    fs::write(dir.join("old.c"), "int qt_old(void){return 1;}").unwrap();
+    fs::write(dir.join("old.map"), "Qt_6.8 { qt_old; };").unwrap();
+    fs::write(
+        dir.join("new.c"),
+        "int qt_old(void){return 1;} int qt_new(void){return 2;}",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("new.map"),
+        "Qt_6.8 { qt_old; }; Qt_6.9 { qt_new; } Qt_6.8;",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("viewer.c"),
+        "int qt_new(void); int main(void){return qt_new();}",
+    )
+    .unwrap();
+    for build in ["old", "new"] {
+        fs::create_dir_all(dir.join(build)).unwrap();
+        cc(&[
+            "-shared",
+            "-fPIC",
+            "-Wl,-soname,libQt6Core.so.6",
+            &format!("-Wl,--version-script={build}.map"),
+            "-o",
+            &format!("{build}/libQt6Core.so.6"),
+            &format!("{build}.c"),
+        ]);
+    }
+    cc(&["-o", "viewer", "viewer.c", "-Lnew", "-l:libQt6Core.so.6"]);
+    let read = |path: &str| fs::read(dir.join(path)).unwrap();
+    (
+        read("old/libQt6Core.so.6"),
+        read("new/libQt6Core.so.6"),
+        read("viewer"),
+    )
+}
+
+#[test]
+#[ignore = "installs packages: root in a throwaway container only"]
+fn an_update_with_no_room_is_refused() {
+    let _serial = installing();
+    let sandbox = Machine::new()
+        .installed([pkg("huge", "1-1")])
+        .mirror("core", [pkg("huge", "2-1").claiming(1 << 60)])
+        .sandbox(&[None], &[]);
+
+    let record = run(&sandbox, &mut Recorded::new());
+
+    assert_eq!(record.outcome, Outcome::Refused, "{record:#?}");
+    assert!(record.errors[0].contains("free"), "{:?}", record.errors);
+    assert_eq!(sandbox.installed("huge").as_deref(), Some("1-1"));
+    assert!(
+        fs::read_dir(sandbox.path("cache"))
+            .unwrap()
+            .next()
+            .is_none(),
+        "nothing was downloaded"
+    );
+}
+
+#[test]
+#[ignore = "installs packages: root in a throwaway container only"]
+fn a_dry_run_downloads_and_changes_nothing() {
+    let _serial = installing();
+    let sandbox = editor_machine().sandbox(&[None], &[]);
+    let system_sync = sandbox.system_sync();
+    let rules = Rules::default();
+
+    let plan = update(&sandbox, &rules)
+        .check(Recorded::new().sources())
+        .unwrap();
+
+    assert_eq!(support::installs(&plan, "editor").version, "2-1");
+    assert_eq!(sandbox.system_sync(), system_sync);
+    assert!(
+        fs::read_dir(sandbox.path("cache"))
+            .unwrap()
+            .next()
+            .is_none()
+    );
+    assert!(!sandbox.target.last_run().exists());
+}
+
+#[test]
+#[ignore = "installs packages: root in a throwaway container only"]
+fn the_mirror_test_finds_the_faster_mirror() {
+    let _serial = installing();
+    let packages: Vec<support::Pkg> = (1..=4)
+        .map(|n| pkg(&format!("data{n}"), "2-1").payload(2_200_000))
+        .collect();
+    let sandbox = Machine::new()
+        .installed((1..=4).map(|n| pkg(&format!("data{n}"), "1-1")))
+        .mirror("core", packages)
+        .sandbox(&[Some(500_000), None], &[]);
+    let rules = Rules::default();
+    let plan = update(&sandbox, &rules)
+        .check(Recorded::new().sources())
+        .unwrap();
+
+    let cancel = Cancel::new();
+    pass_signals(cancel.clone());
+
+    let report = apply::test_mirrors(&sandbox.target, &rules, &plan, &cancel).unwrap();
+
+    let slow = format!("{}/core", sandbox.servers[0].url());
+    let fast = format!("{}/core", sandbox.servers[1].url());
+    let servers: Vec<&str> = report
+        .tests
+        .iter()
+        .map(|(server, _)| server.as_str())
+        .collect();
+    assert_eq!(servers, [slow.as_str(), fast.as_str(), slow.as_str()]);
+    assert!(report.tests[1].1 > 2 * report.tests[0].1, "{report:?}");
+    assert_eq!(report.chosen.as_deref(), Some(fast.as_str()));
+    assert!(sandbox.path("state/download-speeds.json").exists());
+}
+
+#[test]
+fn a_snapshot_started_from_the_boot_menu_is_refused() {
+    let _serial = serially();
+    let sandbox = editor_machine().sandbox(&[], &[]);
+    fs::write(
+        &sandbox.target.mountinfo,
+        "25 1 0:25 /@/.snapshots/12/snapshot / ro shared:1 - btrfs /dev/vda2 ro\n",
+    )
+    .unwrap();
+    let rules = Rules::default();
+
+    let record = update(&sandbox, &rules).run(Recorded::new().sources());
+
+    assert_eq!(record.outcome, Outcome::Refused);
+    assert!(
+        record.errors[0].contains("snapshot 12")
+            && record.errors[0].contains("limine-snapper-restore"),
+        "{:?}",
+        record.errors
+    );
+    assert_follows_schema(&record);
+}
+
+#[test]
+fn a_battery_below_the_minimum_is_refused() {
+    let _serial = serially();
+    let sandbox = editor_machine().sandbox(&[], &[]);
+    let battery = sandbox.target.power_supplies.join("BAT0");
+    fs::create_dir_all(&battery).unwrap();
+    fs::write(battery.join("type"), "Battery\n").unwrap();
+    fs::write(battery.join("capacity"), "12\n").unwrap();
+    let rules = Rules::default();
+
+    let record = update(&sandbox, &rules).run(Recorded::new().sources());
+
+    assert_eq!(record.outcome, Outcome::Refused);
+    assert!(record.errors[0].contains("12%"), "{:?}", record.errors);
+}
+
+#[test]
+fn a_download_command_libalpm_cannot_run_is_refused() {
+    let _serial = serially();
+    let sandbox = editor_machine().sandbox(&[], &["XferCommand = /usr/bin/curl -o %o %u"]);
+    let rules = Rules::default();
+
+    let record = update(&sandbox, &rules).run(Recorded::new().sources());
+
+    assert_eq!(record.outcome, Outcome::Refused);
+    assert!(
+        record.errors[0].contains("XferCommand"),
+        "{:?}",
+        record.errors
+    );
+    assert_follows_schema(&record);
+}

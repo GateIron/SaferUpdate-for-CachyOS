@@ -39,6 +39,35 @@ impl Deref for DirectoryUrl {
     }
 }
 
+/// A package's name, as pacman allows it: letters in lower case, digits and
+/// `@._+-`, not starting with a hyphen or a dot.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "String")]
+pub(super) struct PackageName(String);
+
+impl TryFrom<String> for PackageName {
+    type Error = String;
+
+    fn try_from(name: String) -> Result<Self, String> {
+        let allowed = name.chars().all(|c| {
+            c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '@' | '.' | '_' | '+' | '-')
+        });
+        if allowed && !name.is_empty() && !name.starts_with(['-', '.']) {
+            Ok(Self(name))
+        } else {
+            Err(format!("{name:?} is not a package name"))
+        }
+    }
+}
+
+impl Deref for PackageName {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
 /// A repository on GitHub, as `owner/name`.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(try_from = "String")]

@@ -1,0 +1,572 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "SaferUpdate last run",
+  "description": "What the last run did.",
+  "type": "object",
+  "properties": {
+    "archived": {
+      "description": "The older builds from CachyOS's archive that it installed.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/ArchivedBuild"
+      }
+    },
+    "errors": {
+      "description": "Why it stopped, refused or failed, for a person to read.",
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "finished": {
+      "description": "When it finished, in seconds since the Unix epoch.",
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
+    "format_version": {
+      "description": "The version of this format, which changes only when a reader would misread it.",
+      "const": 1
+    },
+    "held": {
+      "description": "What waited, by name, and why.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Held"
+      }
+    },
+    "installed": {
+      "description": "What it installed, by name, as pacman's log records it.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Installed"
+      }
+    },
+    "outcome": {
+      "description": "How it ended.",
+      "$ref": "#/$defs/Outcome"
+    },
+    "removed": {
+      "description": "What it removed, by name, as pacman's log records it: packages replaced by others, or that conflicted with what installed.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Removed"
+      }
+    },
+    "restart": {
+      "description": "Whether the machine must restart for what installed to take effect: the running kernel's package, or a package the rules name as starting the machine, changed.",
+      "type": "boolean"
+    },
+    "started": {
+      "description": "When the run started, in seconds since the Unix epoch.",
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    }
+  },
+  "required": [
+    "format_version",
+    "started",
+    "finished",
+    "outcome",
+    "installed",
+    "removed",
+    "held",
+    "archived",
+    "errors",
+    "restart"
+  ],
+  "$defs": {
+    "ArchivedBuild": {
+      "description": "An older build of a package, kept in CachyOS's archive.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "description": "The package's name.",
+          "type": "string"
+        },
+        "published": {
+          "description": "When the archive received it, in seconds since the Unix epoch.",
+          "type": "integer",
+          "format": "int64"
+        },
+        "repository": {
+          "description": "The repository it was built for.",
+          "type": "string"
+        },
+        "url": {
+          "description": "Where the archive keeps it.",
+          "type": "string"
+        },
+        "version": {
+          "description": "The build's version.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "version",
+        "repository",
+        "url",
+        "published"
+      ]
+    },
+    "Held": {
+      "description": "A package that waited.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "description": "Its name.",
+          "type": "string"
+        },
+        "reason": {
+          "description": "Why, and what it waits on.",
+          "$ref": "#/$defs/HoldReason"
+        },
+        "version": {
+          "description": "The version that waited.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "version",
+        "reason"
+      ]
+    },
+    "HoldReason": {
+      "description": "Why a package waits.",
+      "oneOf": [
+        {
+          "description": "pacman's own configuration ignores it, or a package it replaces (`IgnorePkg` or `IgnoreGroup`).",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "ignored"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "description": "No repository offers something it needs.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "missing_dependency"
+            }
+          },
+          "$ref": "#/$defs/Need",
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "description": "More than one package could satisfy something it needs, and none of them has the dependency's exact name.",
+          "type": "object",
+          "properties": {
+            "dependency": {
+              "description": "The dependency as the package states it, such as `libffi=3.8.2`.",
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "ambiguous_dependency"
+            },
+            "needed_by": {
+              "description": "The package that has it.",
+              "type": "string"
+            },
+            "providers": {
+              "description": "The packages that could satisfy it.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "kind",
+            "dependency",
+            "needed_by",
+            "providers"
+          ]
+        },
+        {
+          "description": "Only packages that wait themselves could satisfy something it needs.",
+          "type": "object",
+          "properties": {
+            "dependency": {
+              "description": "The dependency as the package states it, such as `libffi=3.8.2`.",
+              "type": "string"
+            },
+            "held": {
+              "description": "The waiting packages that could satisfy it.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "kind": {
+              "type": "string",
+              "const": "held_dependency"
+            },
+            "needed_by": {
+              "description": "The package that has it.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "dependency",
+            "needed_by",
+            "held"
+          ]
+        },
+        {
+          "description": "It conflicts with another package, which pacman would not remove.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "conflict"
+            },
+            "package": {
+              "description": "The package that conflicts: this one, or one it brings in.",
+              "type": "string"
+            },
+            "with": {
+              "description": "The package it conflicts with.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "package",
+            "with"
+          ]
+        },
+        {
+          "description": "It starts the machine, and this build has not been out long enough for reports of it failing to boot to come in.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "new_boot_build"
+            },
+            "qualifies": {
+              "description": "When it may install, in seconds since the Unix epoch.",
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          "required": [
+            "kind",
+            "qualifies"
+          ]
+        },
+        {
+          "description": "It starts the machine, and CachyOS's kernel tracker has open reports that this build does not boot.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "reported_boot_build"
+            },
+            "reports": {
+              "description": "The tracker's numbers for those reports.",
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "format": "uint64",
+                "minimum": 0
+              }
+            }
+          },
+          "required": [
+            "kind",
+            "reports"
+          ]
+        },
+        {
+          "description": "It starts the machine, and CachyOS's kernel tracker could not be read to check this build for reports of failing to boot.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "unchecked_boot_build"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "description": "It begins a new series of a release, which has not been out long enough.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "new_series"
+            },
+            "qualifies": {
+              "description": "When it may install, in seconds since the Unix epoch.",
+              "type": "integer",
+              "format": "int64"
+            },
+            "series": {
+              "description": "The series, such as `6.33`.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "series",
+            "qualifies"
+          ]
+        },
+        {
+          "description": "This build of a release has not been out long enough.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "new_build"
+            },
+            "qualifies": {
+              "description": "When it may install, in seconds since the Unix epoch.",
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          "required": [
+            "kind",
+            "qualifies"
+          ]
+        },
+        {
+          "description": "It is built from the same source as a package that waits.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "same_source"
+            },
+            "waits_for": {
+              "description": "The package it waits for.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "waits_for"
+          ]
+        },
+        {
+          "description": "It is released together with a package that waits.",
+          "type": "object",
+          "properties": {
+            "group": {
+              "description": "The group they are released in.",
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "same_group"
+            },
+            "waits_for": {
+              "description": "The package it waits for.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "waits_for",
+            "group"
+          ]
+        },
+        {
+          "description": "Its new build depends on a package that waits, and was built against that package's new build.",
+          "type": "object",
+          "properties": {
+            "dependency": {
+              "description": "The dependency, as its new build states it.",
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "depends_on_held"
+            },
+            "waits_for": {
+              "description": "The package it waits for.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "waits_for",
+            "dependency"
+          ]
+        },
+        {
+          "description": "A package that waits keeps a build, its installed one or an older one from CachyOS's archive, which needs a version of this one that the upgrade would replace.",
+          "type": "object",
+          "properties": {
+            "dependency": {
+              "description": "The dependency, as the build it keeps states it.",
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "needed_by_held"
+            },
+            "waits_for": {
+              "description": "The package it waits for.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "waits_for",
+            "dependency"
+          ]
+        },
+        {
+          "description": "Every other package is built on one that waits.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "everything_waits"
+            },
+            "waits_for": {
+              "description": "The package it waits for.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "waits_for"
+          ]
+        },
+        {
+          "description": "Building it here needs the new version of a package that waits.",
+          "type": "object",
+          "properties": {
+            "dependency": {
+              "description": "The build dependency.",
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "build_needs_held"
+            },
+            "waits_for": {
+              "description": "The package it waits for.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "waits_for",
+            "dependency"
+          ]
+        }
+      ]
+    },
+    "Installed": {
+      "description": "A package a run installed, upgraded or downgraded.",
+      "type": "object",
+      "properties": {
+        "from": {
+          "description": "The version it had before, unless it was new to the machine.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "description": "Its name.",
+          "type": "string"
+        },
+        "version": {
+          "description": "The version it has now.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "version"
+      ]
+    },
+    "Need": {
+      "description": "A dependency, and the package that has it.",
+      "type": "object",
+      "properties": {
+        "dependency": {
+          "description": "The dependency as the package states it, such as `libffi=3.8.2`.",
+          "type": "string"
+        },
+        "needed_by": {
+          "description": "The package that has it.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "dependency",
+        "needed_by"
+      ]
+    },
+    "Outcome": {
+      "description": "How a run ended.",
+      "oneOf": [
+        {
+          "description": "It installed what the plan installs.",
+          "type": "string",
+          "const": "installed"
+        },
+        {
+          "description": "The plan installs nothing; anything held is listed.",
+          "type": "string",
+          "const": "nothing_to_install"
+        },
+        {
+          "description": "It was asked to stop before anything installed, and nothing did.",
+          "type": "string",
+          "const": "cancelled"
+        },
+        {
+          "description": "A check refused it before anything installed, and nothing did.",
+          "type": "string",
+          "const": "refused"
+        },
+        {
+          "description": "It failed. What installed before it failed is listed.",
+          "type": "string",
+          "const": "failed"
+        }
+      ]
+    },
+    "Removed": {
+      "description": "A package a run removed.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "description": "Its name.",
+          "type": "string"
+        },
+        "version": {
+          "description": "The version it had.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "version"
+      ]
+    }
+  }
+}

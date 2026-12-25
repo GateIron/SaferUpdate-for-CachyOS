@@ -14,8 +14,10 @@ publish.workspace = true
 [dependencies]
 anyhow.workspace = true
 clap.workspace = true
+rustix.workspace = true
 saferupdate-core.workspace = true
 serde_json.workspace = true
+signal-hook = { workspace = true, features = ["iterator"] }
 
 [lints]
 workspace = true

@@ -45,6 +45,36 @@ pub enum Error {
     /// why.
     #[error("libalpm does not account for {0} in the upgrade")]
     Unaccounted(String),
+    /// A check refused the update before anything changed.
+    #[error("the update is refused: {0}")]
+    Refused(crate::apply::Refusal),
+    /// The update was asked to stop, and stopped before anything installed.
+    #[error("the update was stopped")]
+    Cancelled,
+    /// libalpm could not download the update.
+    #[error("cannot download the update")]
+    Download(#[source] alpm::Error),
+    /// libalpm could not install the update.
+    #[error("cannot install the update")]
+    Install(#[source] alpm::Error),
+    /// A file could not be read.
+    #[error("cannot read {}", path.display())]
+    Unreadable {
+        /// The file.
+        path: PathBuf,
+        /// What failed.
+        #[source]
+        source: io::Error,
+    },
+    /// What SaferUpdate keeps, or what it changes, could not be written.
+    #[error("cannot write {}", path.display())]
+    State {
+        /// Where.
+        path: PathBuf,
+        /// What failed.
+        #[source]
+        source: io::Error,
+    },
     /// A file of rules could not be read.
     #[error("cannot read the rules in {}", path.display())]
     RulesUnreadable {

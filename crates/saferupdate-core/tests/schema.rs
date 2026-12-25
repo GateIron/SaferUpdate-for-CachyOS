@@ -1,34 +1,41 @@
 // SPDX-FileCopyrightText: 2026 GateIron, LLC
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The plan's schema in the repository is the one its types generate. After
-//! changing them, regenerate it with
+//! The schemas in the repository, the plan's and the last run's, are the
+//! ones their types generate. After changing them, regenerate them with
 //! `SAFERUPDATE_WRITE_SCHEMA=1 cargo test --test schema`.
 
 use saferupdate_core::plan::Plan;
-use schemars::Schema;
+use saferupdate_core::record::LastRun;
 use schemars::generate::SchemaSettings;
 use schemars::transform::RecursiveTransform;
+use schemars::{JsonSchema, Schema};
 use std::{env, fs};
 
 const COMMITTED: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../schema/plan.schema.json");
 
 #[test]
-fn committed_schema_is_the_generated_one() {
+fn committed_schemas_are_the_generated_ones() {
+    assert_generated::<Plan>("plan.schema.json");
+    assert_generated::<LastRun>("last-run.schema.json");
+}
+
+fn assert_generated<T: JsonSchema>(file: &str) {
+    let path = format!("{}/../../schema/{file}", env!("CARGO_MANIFEST_DIR"));
     let schema = SchemaSettings::draft2020_12()
         .with_transform(RecursiveTransform(unwrap_description))
         .into_generator()
-        .into_root_schema_for::<Plan>();
+        .into_root_schema_for::<T>();
     let mut generated = serde_json::to_string_pretty(&schema).expect("the schema serializes");
     generated.push('\n');
 
     if env::var_os("SAFERUPDATE_WRITE_SCHEMA").is_some() {
-        fs::write(COMMITTED, &generated).expect("the schema is written");
+        fs::write(&path, &generated).expect("the schema is written");
     }
-    let committed = fs::read_to_string(COMMITTED).unwrap_or_default();
+    let committed = fs::read_to_string(&path).unwrap_or_default();
     assert!(
         committed == generated,
-        "schema/plan.schema.json is out of date: regenerate it with \
+        "schema/{file} is out of date: regenerate it with \
          SAFERUPDATE_WRITE_SCHEMA=1 cargo test --test schema"
     );
 }

@@ -3,8 +3,9 @@
 #
 # The rules with the eight packages the blocked-nights count watches, each
 # holding the whole update: a new series of any of them, or a new build. The
-# boot section is the shipped one, copied: an override can add to
-# [releases.packages] but not take the shipped packages out of it.
+# boot, checks and install sections are the shipped ones, copied: an
+# override can add to [releases.packages] but not take the shipped packages
+# out of it.
 
 [boot]
 wait_days = 14
@@ -54,3 +55,12 @@ mesa = { series = 2, holds = "everything" }
 glibc = { series = 2, holds = "everything" }
 systemd = { series = 1, holds = "everything" }
 mkinitcpio = { series = 1, holds = "everything" }
+
+[checks]
+min_battery = 40
+spare_root_mib = 2048
+boot_room_percent = 150
+btrfs_unallocated_mib = 1024
+
+[install]
+keyrings = ["archlinux-keyring", "cachyos-keyring"]

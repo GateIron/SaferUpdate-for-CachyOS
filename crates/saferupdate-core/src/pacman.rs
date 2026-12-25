@@ -9,7 +9,9 @@ use crate::planner::{
     Attempt, InstalledBuild, Kept, Offer, PackageManager, Pending, Problem, Relations, Replacement,
     Satisfiers,
 };
-use alpm::{Alpm, AlpmList, Db, Dep, Depend, Package, PrepareData, Question, TransFlag, Usage};
+use alpm::{
+    Alpm, AlpmList, Db, Dep, Depend, Package, PrepareData, Question, SigLevel, TransFlag, Usage,
+};
 use pacmanconf::Config;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::{Deref, DerefMut};
@@ -88,8 +90,9 @@ impl Pacman {
     }
 }
 
-/// A libalpm handle on the databases in `db_path`, set up as `config` says.
-fn configured_alpm(config: &Config, db_path: &Path) -> Result<Alpm, Error> {
+/// A libalpm handle on the databases in `db_path`, set up as `config` says,
+/// as pacman sets itself up.
+pub(crate) fn configured_alpm(config: &Config, db_path: &Path) -> Result<Alpm, Error> {
     let mut alpm = Alpm::new(config.root_dir.as_bytes(), db_path.as_os_str().as_bytes())
         .map_err(Error::Open)?;
     alpm_utils::configure_alpm(&mut alpm, config).map_err(Error::Open)?;
@@ -97,14 +100,34 @@ fn configured_alpm(config: &Config, db_path: &Path) -> Result<Alpm, Error> {
     Ignored::configured(config)
         .apply(&mut alpm)
         .map_err(Error::Open)?;
-    // Replacements are accepted, as `pacman -Su --noconfirm` accepts them.
-    // Every other question keeps libalpm's answer, which declines. Where
-    // pacman's --noconfirm would install a package it ignores, the planner
-    // deliberately does not.
-    alpm.set_question_cb((), |question, ()| {
-        if let Question::Replace(replace) = question.question() {
-            replace.set_replace(true);
-        }
+    // It also replaces libalpm's own hook directory with the configured
+    // ones, where pacman adds them to it: the hooks that packages install,
+    // which rebuild the initramfs and deploy the kernel, would never run.
+    let hook_dirs: Vec<String> =
+        std::iter::once(format!("{}usr/share/libalpm/hooks/", alpm.root()))
+            .chain(config.hook_dir.iter().cloned())
+            .collect();
+    alpm.set_hookdirs(hook_dirs.iter()).map_err(Error::Open)?;
+    // And it takes a file signature level left unset as checking nothing,
+    // where pacman takes it as the default level.
+    if config.local_file_sig_level.is_empty() {
+        alpm.set_local_file_siglevel(SigLevel::USE_DEFAULT)
+            .map_err(Error::Open)?;
+    }
+    if config.remote_file_sig_level.is_empty() {
+        alpm.set_remote_file_siglevel(SigLevel::USE_DEFAULT)
+            .map_err(Error::Open)?;
+    }
+    // Replacements are accepted, as `pacman -Su --noconfirm` accepts them,
+    // and so are a corrupt download deleted and a missing key imported.
+    // Every other question keeps libalpm's answer, which declines: above
+    // all, a package the plan holds back is not installed when something
+    // needs it, which pacman's --noconfirm would answer yes.
+    alpm.set_question_cb((), |question, ()| match question.question() {
+        Question::Replace(replace) => replace.set_replace(true),
+        Question::Corrupted(mut corrupted) => corrupted.set_remove(true),
+        Question::ImportKey(mut import) => import.set_import(true),
+        _ => {}
     });
     Ok(alpm)
 }
@@ -256,7 +279,7 @@ fn held_by_config(alpm: &Alpm) -> BTreeSet<String> {
 
 /// Links the system's local database into `dir`, which becomes the database
 /// path of the private copy, as `checkupdates` does.
-fn link_local_db(system_db_path: &Path, dir: &Path) -> io::Result<()> {
+pub(crate) fn link_local_db(system_db_path: &Path, dir: &Path) -> io::Result<()> {
     fs::create_dir_all(dir)?;
     let link = dir.join("local");
     let target = system_db_path.join("local");
@@ -498,7 +521,7 @@ fn installed_build(package: &Package) -> InstalledBuild {
 }
 
 /// Whether an installed package installs a kernel.
-fn installs_kernel(package: &Package) -> bool {
+pub(crate) fn installs_kernel(package: &Package) -> bool {
     package
         .files()
         .files()
@@ -596,9 +619,134 @@ fn need_on<'a>(alpm: &Alpm, dependent: &'a Package, package: &str) -> Option<&'a
 
 #[cfg(test)]
 mod tests {
-    use super::{link_local_db, names_kernel_package};
+    use super::{configured_alpm, link_local_db, names_kernel_package};
+    use alpm::{SigLevel, Usage};
+    use pacmanconf::Config;
     use std::fs;
     use std::os::unix::fs::symlink;
+    use std::path::Path;
+
+    /// libalpm, set up from a pacman.conf using most of what it can say,
+    /// holds what pacman would give it. pacman-conf merges a repository's
+    /// signature level with the global one, as pacman does, and prints
+    /// nothing for a level left unset, which libalpm reads as the global.
+    #[test]
+    fn libalpm_is_set_up_as_pacman_sets_itself_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str| format!("{}/{name}", dir.path().display());
+        for name in [
+            "root", "db", "cache1", "cache2", "hooks1", "hooks2", "gnupg",
+        ] {
+            fs::create_dir_all(at(name)).unwrap();
+        }
+        let conf = format!(
+            "[options]\nRootDir = {root}/\nDBPath = {db}/\nCacheDir = {c1}/\nCacheDir = {c2}/\n\
+             HookDir = {h1}/\nHookDir = {h2}/\nGPGDir = {gpg}/\nLogFile = {log}\n\
+             IgnorePkg = editor spellcheck\nIgnoreGroup = gnome\nArchitecture = x86_64 x86_64_v3\n\
+             NoUpgrade = etc/fstab\nNoExtract = usr/share/doc/*\nSigLevel = Required DatabaseOptional\n\
+             RemoteFileSigLevel = Optional TrustAll\nUseSyslog\nCheckSpace\n\
+             DisableDownloadTimeout\nDownloadUser = alpm\nDisableSandboxFilesystem\n\
+             [core]\nSigLevel = PackageTrustAll\nServer = https://one.example/core\n\
+             Server = https://two.example/core\n\
+             [extra]\nUsage = Sync Search\nServer = https://one.example/extra\n\
+             [own]\nSigLevel = Never\nServer = file:///srv/local\n",
+            root = at("root"),
+            db = at("db"),
+            c1 = at("cache1"),
+            c2 = at("cache2"),
+            h1 = at("hooks1"),
+            h2 = at("hooks2"),
+            gpg = at("gnupg"),
+            log = at("pacman.log"),
+        );
+        let path = at("pacman.conf");
+        fs::write(&path, conf).unwrap();
+        let config = Config::with_opts(None, Some(&path), None).unwrap();
+
+        let alpm = configured_alpm(&config, Path::new(&at("db"))).unwrap();
+
+        let list = |items: alpm::AlpmList<'_, &str>| -> Vec<String> {
+            items.iter().map(str::to_owned).collect()
+        };
+        assert_eq!(alpm.root(), at("root/"));
+        assert_eq!(alpm.dbpath(), at("db/"));
+        assert_eq!(list(alpm.cachedirs()), [at("cache1/"), at("cache2/")]);
+        assert_eq!(
+            list(alpm.hookdirs()),
+            [
+                at("root/usr/share/libalpm/hooks/"),
+                at("hooks1/"),
+                at("hooks2/")
+            ],
+            "the configured hook directories are added to libalpm's own"
+        );
+        assert_eq!(alpm.gpgdir(), Some(at("gnupg/").as_str()));
+        assert_eq!(alpm.logfile(), Some(at("pacman.log").as_str()));
+        assert_eq!(list(alpm.ignorepkgs()), ["editor", "spellcheck"]);
+        assert_eq!(list(alpm.ignoregroups()), ["gnome"]);
+        assert_eq!(list(alpm.architectures()), ["x86_64", "x86_64_v3"]);
+        assert_eq!(list(alpm.noupgrades()), ["etc/fstab"]);
+        assert_eq!(list(alpm.noextracts()), ["usr/share/doc/*"]);
+        let required = SigLevel::PACKAGE | SigLevel::DATABASE | SigLevel::DATABASE_OPTIONAL;
+        assert_eq!(alpm.default_siglevel(), required);
+        assert_eq!(
+            alpm.local_file_siglevel(),
+            required,
+            "a file level left unset is the default, not checking nothing"
+        );
+        assert_eq!(
+            alpm.remote_file_siglevel(),
+            SigLevel::PACKAGE
+                | SigLevel::PACKAGE_OPTIONAL
+                | SigLevel::PACKAGE_MARGINAL_OK
+                | SigLevel::PACKAGE_UNKNOWN_OK
+        );
+        assert!(alpm.use_syslog());
+        assert!(alpm.check_space());
+        assert!(alpm.dl_timeout_disabled());
+        assert_eq!(alpm.sandbox_user(), Some("alpm"));
+        assert!(alpm.sandbox_filesystem_disabled());
+        assert!(!alpm.sandbox_syscalls_disabled());
+
+        let repos: Vec<(String, SigLevel, Vec<String>, Usage)> = alpm
+            .syncdbs()
+            .iter()
+            .map(|db| {
+                (
+                    db.name().to_owned(),
+                    db.siglevel(),
+                    list(db.servers()),
+                    db.usage().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            repos,
+            [
+                (
+                    "core".to_owned(),
+                    required | SigLevel::PACKAGE_MARGINAL_OK | SigLevel::PACKAGE_UNKNOWN_OK,
+                    vec![
+                        "https://one.example/core".to_owned(),
+                        "https://two.example/core".to_owned()
+                    ],
+                    Usage::ALL,
+                ),
+                (
+                    "extra".to_owned(),
+                    required,
+                    vec!["https://one.example/extra".to_owned()],
+                    Usage::SYNC | Usage::SEARCH,
+                ),
+                (
+                    "own".to_owned(),
+                    SigLevel::NONE,
+                    vec!["file:///srv/local".to_owned()],
+                    Usage::ALL,
+                ),
+            ]
+        );
+    }
 
     #[test]
     fn links_the_local_db_and_repairs_a_stale_link() {

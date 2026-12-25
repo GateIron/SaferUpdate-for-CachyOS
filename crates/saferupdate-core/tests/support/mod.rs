@@ -10,6 +10,7 @@
 #![allow(dead_code)]
 
 use pacmanconf::{Config, Repository};
+use saferupdate_core::apply::{Cancel, Target};
 use saferupdate_core::pacman::Pacman;
 use saferupdate_core::plan::{
     ArchivedBuild, ForeignUpdate, HoldReason, PendingUpgrade, Plan, PlanEntry, Status,
@@ -19,10 +20,18 @@ use saferupdate_core::rules::Rules;
 use saferupdate_core::sources::{
     Archive, History, Issue, Published, Sources, Tracker, Unavailable,
 };
+use signal_hook::consts::SIGINT;
+use signal_hook::iterator::Signals;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs;
+use std::io::{self, BufRead, BufReader, Write as _};
+use std::net::{TcpListener, TcpStream};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::thread;
 use std::time::{Duration, SystemTime};
 
 /// When every package here was built, unless it says otherwise.
@@ -54,6 +63,8 @@ pub struct Pkg {
     base: Option<String>,
     build_date: i64,
     files: Vec<String>,
+    contents: Vec<(String, Vec<u8>)>,
+    claimed_size: Option<u64>,
 }
 
 /// A package with no relations to any other.
@@ -69,6 +80,8 @@ pub fn pkg(name: &str, version: &str) -> Pkg {
         base: None,
         build_date: BUILD_DATE,
         files: Vec::new(),
+        contents: Vec::new(),
+        claimed_size: None,
     }
 }
 
@@ -134,6 +147,111 @@ impl Pkg {
         self
     }
 
+    /// A file it installs, besides a file naming its version in
+    /// `usr/share/<name>/version`.
+    pub fn file(mut self, path: &str, contents: Vec<u8>) -> Self {
+        self.contents.push((path.to_owned(), contents));
+        self
+    }
+
+    /// A file of `bytes` that no compression makes smaller, so that its
+    /// download takes time.
+    pub fn payload(self, bytes: usize) -> Self {
+        let mut state = u32::try_from(bytes % 0xffff_ffff).unwrap() ^ 0x9e37_79b9;
+        let noise = (0..bytes)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                state.to_le_bytes()[0]
+            })
+            .collect();
+        let path = format!("usr/share/{}/payload", self.name);
+        self.file(&path, noise)
+    }
+
+    /// Says it installs `bytes`, whatever it holds.
+    pub fn claiming(mut self, bytes: u64) -> Self {
+        self.claimed_size = Some(bytes);
+        self
+    }
+
+    pub fn version(&self) -> &str {
+        &self.version
+    }
+
+    /// Its file, as a repository serves it.
+    pub fn file_name(&self) -> String {
+        format!("{}-any.pkg.tar.zst", self.entry())
+    }
+
+    /// The files it installs, with their contents.
+    fn contents(&self) -> Vec<(String, Vec<u8>)> {
+        let mut files: Vec<(String, Vec<u8>)> = self
+            .files
+            .iter()
+            .filter(|path| !path.ends_with('/'))
+            .map(|path| (path.clone(), self.name.clone().into_bytes()))
+            .collect();
+        files.push((
+            format!("usr/share/{}/version", self.name),
+            self.version.clone().into_bytes(),
+        ));
+        files.extend(self.contents.iter().cloned());
+        files
+    }
+
+    /// What it says it installs: what its files hold, unless it claims more.
+    fn installed_size(&self) -> u64 {
+        self.claimed_size.unwrap_or_else(|| {
+            self.contents()
+                .iter()
+                .map(|(_, contents)| contents.len() as u64)
+                .sum()
+        })
+    }
+
+    /// The package file, as makepkg builds it: `.PKGINFO`, then its files.
+    pub fn build(&self) -> Vec<u8> {
+        let files = self.contents();
+        let size = self.installed_size();
+        let mut pkginfo = format!(
+            "pkgname = {}\npkgbase = {}\npkgver = {}\npkgdesc = a test package\n\
+             builddate = {}\npackager = SaferUpdate tests\nsize = {size}\narch = any\n",
+            self.name,
+            self.base.as_deref().unwrap_or(&self.name),
+            self.version,
+            self.build_date,
+        );
+        for (key, values) in [
+            ("group", &self.groups),
+            ("depend", &self.depends),
+            ("provides", &self.provides),
+            ("conflict", &self.conflicts),
+            ("replaces", &self.replaces),
+        ] {
+            for value in values {
+                writeln!(pkginfo, "{key} = {value}").unwrap();
+            }
+        }
+        let encoder = zstd::Encoder::new(Vec::new(), 3).unwrap();
+        let mut archive = tar::Builder::new(encoder);
+        let mut append = |path: &str, contents: &[u8], mode: u32| {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(contents.len() as u64);
+            header.set_mode(mode);
+            header.set_mtime(u64::try_from(self.build_date).unwrap());
+            header.set_cksum();
+            archive.append_data(&mut header, path, contents).unwrap();
+        };
+        append(".PKGINFO", pkginfo.as_bytes(), 0o644);
+        for (path, contents) in &files {
+            let executable = path.starts_with("usr/bin/") || path.starts_with("usr/lib/");
+            append(path, contents, if executable { 0o755 } else { 0o644 });
+        }
+        archive.into_inner().unwrap().finish().unwrap()
+    }
+
     fn entry(&self) -> String {
         format!("{}-{}", self.name, self.version)
     }
@@ -141,15 +259,24 @@ impl Pkg {
     /// Its `desc` file, in a sync database when `in_repo` and in the local
     /// one otherwise.
     fn desc(&self, in_repo: bool) -> String {
+        self.desc_with(in_repo.then_some((DOWNLOAD_SIZE, self.claimed_size.unwrap_or(0))))
+    }
+
+    /// Its `desc` file, in a sync database that gives its download and
+    /// installed sizes when `repo` has them, and in the local one otherwise.
+    fn desc_with(&self, repo: Option<(u64, u64)>) -> String {
         let mut desc = String::new();
         let mut field = |key: &str, values: &[String]| {
             if !values.is_empty() {
                 writeln!(desc, "%{key}%\n{}\n", values.join("\n")).unwrap();
             }
         };
-        if in_repo {
-            field("FILENAME", &[format!("{}-any.pkg.tar.zst", self.entry())]);
-            field("CSIZE", &[DOWNLOAD_SIZE.to_string()]);
+        if let Some((download, installed)) = repo {
+            field("FILENAME", &[self.file_name()]);
+            field("CSIZE", &[download.to_string()]);
+            if installed > 0 {
+                field("ISIZE", &[installed.to_string()]);
+            }
         }
         field("NAME", std::slice::from_ref(&self.name));
         field("BASE", self.base.as_slice());
@@ -325,6 +452,285 @@ impl Machine {
     }
 }
 
+/// A machine made up in a temporary directory, as pacman's configuration
+/// describes it, with its mirrors served over HTTP from the same directory.
+pub struct Sandbox {
+    pub dir: tempfile::TempDir,
+    pub target: Target,
+    pub servers: Vec<Server>,
+}
+
+impl Sandbox {
+    pub fn path(&self, path: &str) -> PathBuf {
+        self.dir.path().join(path)
+    }
+
+    /// The root packages install into.
+    pub fn root(&self) -> PathBuf {
+        self.path("root")
+    }
+
+    /// The machine's database path.
+    pub fn db(&self) -> PathBuf {
+        self.path("db")
+    }
+
+    /// The version installed of a package, from the local database.
+    pub fn installed(&self, name: &str) -> Option<String> {
+        fs::read_dir(self.db().join("local"))
+            .unwrap()
+            .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+            .find_map(|entry| {
+                let version = entry.strip_prefix(name)?.strip_prefix('-')?;
+                (version.matches('-').count() == 1).then(|| version.to_owned())
+            })
+    }
+
+    /// Whether the local database says a package was installed as a
+    /// dependency.
+    pub fn installed_as_dependency(&self, name: &str) -> bool {
+        let version = self.installed(name).expect("it is installed");
+        fs::read_to_string(
+            self.db()
+                .join("local")
+                .join(format!("{name}-{version}/desc")),
+        )
+        .unwrap()
+        .contains("%REASON%\n1\n")
+    }
+
+    /// Every file in the machine's sync directory, with its contents.
+    pub fn system_sync(&self) -> BTreeMap<PathBuf, Vec<u8>> {
+        read_dir(&self.db().join("sync"))
+    }
+
+    /// Each installed package's name, version and install reason, from the
+    /// local database.
+    pub fn local_packages(&self) -> Vec<(String, String, String)> {
+        let mut packages: Vec<(String, String, String)> = fs::read_dir(self.db().join("local"))
+            .unwrap()
+            .filter_map(|entry| fs::read_to_string(entry.ok()?.path().join("desc")).ok())
+            .map(|desc| {
+                let field = |key: &str| {
+                    desc.split(&format!("%{key}%\n"))
+                        .nth(1)
+                        .and_then(|rest| rest.lines().next())
+                        .unwrap_or("0")
+                        .to_owned()
+                };
+                (field("NAME"), field("VERSION"), field("REASON"))
+            })
+            .collect();
+        packages.sort();
+        packages
+    }
+
+    /// What libalpm wrote to pacman's log, each line without its time.
+    pub fn alpm_log(&self) -> Vec<String> {
+        fs::read_to_string(self.path("pacman.log"))
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| line.split_once("] [ALPM] "))
+            .map(|(_, event)| event.to_owned())
+            .collect()
+    }
+
+    /// Every libalpm lock left, in the machine's database path or the
+    /// private copy's.
+    pub fn locks_left(&self) -> Vec<PathBuf> {
+        [
+            self.db().join("db.lck"),
+            self.target.databases().join("db.lck"),
+        ]
+        .into_iter()
+        .filter(|lock| lock.exists())
+        .collect()
+    }
+}
+
+impl Machine {
+    /// This machine in a sandbox: its installed packages and its own sync
+    /// databases written as pacman keeps them, and what its mirrors offer
+    /// built as package files and served by `servers`, each a server with
+    /// the speed it is held to, if any. `options` go in pacman.conf's
+    /// [options].
+    pub fn sandbox(&self, servers: &[Option<u64>], options: &[&str]) -> Sandbox {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        // libalpm downloads as pacman's DownloadUser, which must reach the
+        // cache and the private copy.
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o755)).unwrap();
+        let path = |name: &str| dir.path().join(name);
+        self.write_local_db(&path("db"));
+        write_sync_dbs(&path("db/sync"), &self.repos);
+        for dir in ["root", "cache", "gnupg", "hooks", "state", "power"] {
+            fs::create_dir_all(path(dir)).unwrap();
+        }
+        fs::write(
+            path("mountinfo"),
+            "25 1 0:25 / / rw,relatime shared:1 - ext4 /dev/root rw\n",
+        )
+        .unwrap();
+        for (repo, packages) in &self.mirrors {
+            write_repo(&path("mirror").join(repo), repo, packages);
+        }
+        let servers: Vec<Server> = servers
+            .iter()
+            .map(|&speed| Server::start(&path("mirror"), speed))
+            .collect();
+        let mut conf = format!(
+            "[options]\nRootDir = {root}\nDBPath = {db}/\nCacheDir = {cache}/\n\
+             LogFile = {log}\nGPGDir = {gnupg}/\nHookDir = {hooks}/\nArchitecture = x86_64\n\
+             SigLevel = Never\nDownloadUser = alpm\nDisableSandboxFilesystem\n",
+            root = path("root").display(),
+            db = path("db").display(),
+            cache = path("cache").display(),
+            log = path("pacman.log").display(),
+            gnupg = path("gnupg").display(),
+            hooks = path("hooks").display(),
+        );
+        for package in &self.ignored {
+            writeln!(conf, "IgnorePkg = {package}").unwrap();
+        }
+        for option in options {
+            writeln!(conf, "{option}").unwrap();
+        }
+        for (repo, _) in &self.mirrors {
+            writeln!(conf, "\n[{repo}]").unwrap();
+            for server in &servers {
+                writeln!(conf, "Server = {}/{repo}", server.url()).unwrap();
+            }
+        }
+        fs::write(path("pacman.conf"), conf).unwrap();
+        let target = Target {
+            pacman_conf: path("pacman.conf"),
+            state_dir: path("state"),
+            mountinfo: path("mountinfo"),
+            power_supplies: path("power"),
+        };
+        Sandbox {
+            dir,
+            target,
+            servers,
+        }
+    }
+}
+
+/// Builds each package into `dir` and writes the repository's sync
+/// database, `<name>.db`, beside them, giving each file's real size.
+pub fn write_repo(dir: &Path, name: &str, packages: &[Pkg]) {
+    fs::create_dir_all(dir).unwrap();
+    let file = fs::File::create(dir.join(format!("{name}.db"))).unwrap();
+    let mut archive = tar::Builder::new(file);
+    for package in packages {
+        let built = package.build();
+        fs::write(dir.join(package.file_name()), &built).unwrap();
+        let desc = package.desc_with(Some((built.len() as u64, package.installed_size())));
+        let mut header = tar::Header::new_ustar();
+        header.set_size(desc.len() as u64);
+        header.set_mode(0o644);
+        header.set_cksum();
+        archive
+            .append_data(
+                &mut header,
+                format!("{}/desc", package.entry()),
+                desc.as_bytes(),
+            )
+            .unwrap();
+    }
+    archive.finish().unwrap();
+}
+
+/// Passes this process's SIGINT to the run `cancel` stops, as a program
+/// running updates must: libalpm raises SIGINT in the process when it
+/// loses the download child the run interrupts.
+pub fn pass_signals(cancel: Cancel) {
+    static CURRENT: Mutex<Option<Cancel>> = Mutex::new(None);
+    static LISTENING: OnceLock<()> = OnceLock::new();
+    *CURRENT.lock().unwrap_or_else(PoisonError::into_inner) = Some(cancel);
+    LISTENING.get_or_init(|| {
+        let mut signals = Signals::new([SIGINT]).unwrap();
+        thread::spawn(move || {
+            for _ in signals.forever() {
+                if let Some(cancel) = &*CURRENT.lock().unwrap_or_else(PoisonError::into_inner) {
+                    cancel.interrupted();
+                }
+            }
+        });
+    });
+}
+
+/// A web server for the files in one directory, on this machine, that
+/// sends no faster than its speed, in bytes a second, while it has one.
+pub struct Server {
+    port: u16,
+    speed: Arc<AtomicU64>,
+    /// How many files it has sent, whole or in part.
+    pub sent: Arc<AtomicU64>,
+}
+
+impl Server {
+    pub fn start(dir: &Path, speed: Option<u64>) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let speed = Arc::new(AtomicU64::new(speed.unwrap_or(0)));
+        let sent = Arc::new(AtomicU64::new(0));
+        let (dir, limit, count) = (dir.to_owned(), Arc::clone(&speed), Arc::clone(&sent));
+        thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let (dir, limit, count) = (dir.clone(), Arc::clone(&limit), Arc::clone(&count));
+                thread::spawn(move || {
+                    let _ = serve(stream, &dir, &limit, &count);
+                });
+            }
+        });
+        Self { port, speed, sent }
+    }
+
+    pub fn url(&self) -> String {
+        format!("http://127.0.0.1:{}", self.port)
+    }
+
+    /// Holds it to `speed` bytes a second from now on, or to none.
+    pub fn limit(&self, speed: Option<u64>) {
+        self.speed.store(speed.unwrap_or(0), Ordering::Relaxed);
+    }
+}
+
+fn serve(mut stream: TcpStream, dir: &Path, speed: &AtomicU64, sent: &AtomicU64) -> io::Result<()> {
+    let mut reader = BufReader::new(stream.try_clone()?);
+    let mut request = String::new();
+    reader.read_line(&mut request)?;
+    loop {
+        let mut header = String::new();
+        if reader.read_line(&mut header)? == 0 || header.trim().is_empty() {
+            break;
+        }
+    }
+    let path = request.split_whitespace().nth(1).unwrap_or("/");
+    let file = (!path.contains(".."))
+        .then(|| fs::read(dir.join(path.trim_start_matches('/'))).ok())
+        .flatten();
+    let Some(body) = file else {
+        return stream.write_all(
+            b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        );
+    };
+    sent.fetch_add(1, Ordering::Relaxed);
+    write!(
+        stream,
+        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    )?;
+    for chunk in body.chunks(16 * 1024) {
+        stream.write_all(chunk)?;
+        let micros = (chunk.len() as u64 * 1_000_000).checked_div(speed.load(Ordering::Relaxed));
+        if let Some(micros) = micros {
+            thread::sleep(Duration::from_micros(micros));
+        }
+    }
+    Ok(())
+}
+
 /// Writes each repository as a sync database in `dir`.
 fn write_sync_dbs(dir: &Path, repos: &[(String, Vec<Pkg>)]) {
     fs::create_dir_all(dir).unwrap();
@@ -454,6 +860,28 @@ impl Recorded {
         let depends = depends.iter().map(|&depend| depend.to_owned()).collect();
         self.archive.builds.push((build, depends));
         self
+    }
+
+    /// A build the archive keeps at `url`, published at `date`.
+    pub fn archived_at(mut self, url: &str, repository: &str, package: &Pkg, date: i64) -> Self {
+        let build = ArchivedBuild {
+            name: package.name.clone(),
+            version: package.version.clone(),
+            repository: repository.to_owned(),
+            url: url.to_owned(),
+            published: date,
+        };
+        self.archive.builds.push((build, package.depends.clone()));
+        self
+    }
+
+    /// The sources as the planner reads them.
+    pub fn sources(&mut self) -> Sources<'_> {
+        Sources {
+            tracker: &mut self.tracker,
+            archive: &mut self.archive,
+            history: &mut self.history,
+        }
     }
 
     /// A version Arch published at `date`.

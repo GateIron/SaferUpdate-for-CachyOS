@@ -50,7 +50,8 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
       - name: cargo test
-        run: cargo test --workspace --locked
+        # The install tests are ignored outside a throwaway container, which this is
+        run: cargo test --workspace --locked -- --include-ignored
 
       - name: cargo deny
         run: cargo deny --locked check

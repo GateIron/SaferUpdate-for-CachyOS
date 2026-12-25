@@ -1,0 +1,244 @@
+// SPDX-FileCopyrightText: 2026 GateIron, LLC
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The record of the last run: what installed, what waited and why, and how
+//! it ended. It is written as JSON, which `schema/last-run.schema.json`
+//! describes, for the update window to show.
+
+use crate::atomic;
+use crate::plan::{ArchivedBuild, HoldReason};
+use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
+use serde::Serialize;
+use std::collections::BTreeMap;
+use std::io;
+use std::path::Path;
+
+/// The version of the record's format, which goes up only for a change
+/// that breaks readers, as the plan's does. A new `outcome` would.
+pub const FORMAT_VERSION: u32 = 1;
+
+/// What the last run did.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[schemars(title = "SaferUpdate last run")]
+pub struct LastRun {
+    /// The version of this format, which changes only when a reader would
+    /// misread it.
+    #[schemars(schema_with = "format_version_schema")]
+    pub format_version: u32,
+    /// When the run started, in seconds since the Unix epoch.
+    pub started: u64,
+    /// When it finished, in seconds since the Unix epoch.
+    pub finished: u64,
+    /// How it ended.
+    pub outcome: Outcome,
+    /// What it installed, by name, as pacman's log records it.
+    pub installed: Vec<Installed>,
+    /// What it removed, by name, as pacman's log records it: packages
+    /// replaced by others, or that conflicted with what installed.
+    pub removed: Vec<Removed>,
+    /// What waited, by name, and why.
+    pub held: Vec<Held>,
+    /// The older builds from CachyOS's archive that it installed.
+    pub archived: Vec<ArchivedBuild>,
+    /// Why it stopped, refused or failed, for a person to read.
+    pub errors: Vec<String>,
+    /// Whether the machine must restart for what installed to take effect:
+    /// the running kernel's package, or a package the rules name as starting
+    /// the machine, changed.
+    pub restart: bool,
+}
+
+fn format_version_schema(_: &mut SchemaGenerator) -> Schema {
+    json_schema!({ "const": FORMAT_VERSION })
+}
+
+/// How a run ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Outcome {
+    /// It installed what the plan installs.
+    Installed,
+    /// The plan installs nothing; anything held is listed.
+    NothingToInstall,
+    /// It was asked to stop before anything installed, and nothing did.
+    Cancelled,
+    /// A check refused it before anything installed, and nothing did.
+    Refused,
+    /// It failed. What installed before it failed is listed.
+    Failed,
+}
+
+/// A package a run installed, upgraded or downgraded.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct Installed {
+    /// Its name.
+    pub name: String,
+    /// The version it had before, unless it was new to the machine.
+    pub from: Option<String>,
+    /// The version it has now.
+    pub version: String,
+}
+
+/// A package a run removed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct Removed {
+    /// Its name.
+    pub name: String,
+    /// The version it had.
+    pub version: String,
+}
+
+/// A package that waited.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct Held {
+    /// Its name.
+    pub name: String,
+    /// The version that waited.
+    pub version: String,
+    /// Why, and what it waits on.
+    pub reason: HoldReason,
+}
+
+impl LastRun {
+    /// Writes the record to `path`, whole or not at all.
+    ///
+    /// # Errors
+    ///
+    /// When it cannot be written.
+    pub fn write(&self, path: &Path) -> io::Result<()> {
+        let mut json = serde_json::to_vec_pretty(self).map_err(io::Error::other)?;
+        json.push(b'\n');
+        atomic::write(path, &json, 0o644)
+    }
+}
+
+/// What pacman's log says a run changed.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Changes {
+    pub(crate) installed: Vec<Installed>,
+    pub(crate) removed: Vec<Removed>,
+}
+
+impl Changes {
+    /// The changes in these lines of pacman's log, in order: each package
+    /// from the first version it had before to the last it was given.
+    pub(crate) fn from_log(log: &str) -> Self {
+        let mut installed: BTreeMap<String, Installed> = BTreeMap::new();
+        let mut removed: BTreeMap<String, Removed> = BTreeMap::new();
+        for line in log.lines() {
+            match change(line) {
+                Some(Change::Removed { name, version }) => {
+                    removed.entry(name.to_owned()).or_insert_with(|| Removed {
+                        name: name.to_owned(),
+                        version: version.to_owned(),
+                    });
+                }
+                Some(Change::Installed {
+                    name,
+                    from,
+                    version,
+                }) => {
+                    installed
+                        .entry(name.to_owned())
+                        .and_modify(|entry| version.clone_into(&mut entry.version))
+                        .or_insert_with(|| Installed {
+                            name: name.to_owned(),
+                            from: from.map(str::to_owned),
+                            version: version.to_owned(),
+                        });
+                }
+                None => {}
+            }
+        }
+        Self {
+            installed: installed.into_values().collect(),
+            removed: removed.into_values().collect(),
+        }
+    }
+}
+
+/// A package change in one line of pacman's log.
+enum Change<'a> {
+    Installed {
+        name: &'a str,
+        from: Option<&'a str>,
+        version: &'a str,
+    },
+    Removed {
+        name: &'a str,
+        version: &'a str,
+    },
+}
+
+/// The change in a line of libalpm's own, `[time] [ALPM] upgraded name (old
+/// -> new)`, `installed name (version)` or `removed name (version)`, and
+/// not in what a scriptlet printed.
+fn change(line: &str) -> Option<Change<'_>> {
+    let (_, rest) = line.strip_prefix('[')?.split_once("] ")?;
+    let action = rest.strip_prefix("[ALPM] ")?;
+    let (verb, rest) = action.split_once(' ')?;
+    let (name, versions) = rest.split_once(" (")?;
+    let versions = versions.strip_suffix(')')?;
+    match verb {
+        "installed" => Some(Change::Installed {
+            name,
+            from: None,
+            version: versions,
+        }),
+        "removed" => Some(Change::Removed {
+            name,
+            version: versions,
+        }),
+        "upgraded" | "downgraded" | "reinstalled" => {
+            let (from, version) = versions.split_once(" -> ").unwrap_or((versions, versions));
+            Some(Change::Installed {
+                name,
+                from: Some(from),
+                version,
+            })
+        }
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Changes, Installed, Removed};
+
+    #[test]
+    fn each_package_goes_from_its_first_old_version_to_its_last_new_one() {
+        let log = "\
+[2026-12-25T03:00:01+0000] [ALPM] transaction started
+[2026-12-25T03:00:02+0000] [ALPM] upgraded archlinux-keyring (20261101-1 -> 20261201-1)
+[2026-12-25T03:00:03+0000] [ALPM] installed libnew (1.0-1)
+[2026-12-25T03:00:04+0000] [ALPM] upgraded editor (1.0-1 -> 2.0-1)
+[2026-12-25T03:00:05+0000] [ALPM] removed libold (0.9-1)
+[2026-12-25T03:00:06+0000] [ALPM-SCRIPTLET] upgraded nothing (a -> b)
+[2026-12-25T03:00:06+0000] [ALPM-SCRIPTLET] echo ] [ALPM] upgraded fake (a -> b)
+[2026-12-25T03:00:07+0000] [ALPM] downgraded linux-cachyos (7.3.8-1 -> 7.3.6-1)
+[2026-12-25T03:00:08+0000] [ALPM] upgraded editor (2.0-1 -> 2.0-2)
+";
+        let changes = Changes::from_log(log);
+        let entry = |name: &str, from: Option<&str>, version: &str| Installed {
+            name: name.to_owned(),
+            from: from.map(str::to_owned),
+            version: version.to_owned(),
+        };
+        assert_eq!(
+            changes.removed,
+            [Removed {
+                name: "libold".to_owned(),
+                version: "0.9-1".to_owned()
+            }]
+        );
+        assert_eq!(
+            changes.installed,
+            [
+                entry("archlinux-keyring", Some("20261101-1"), "20261201-1"),
+                entry("editor", Some("1.0-1"), "2.0-2"),
+                entry("libnew", None, "1.0-1"),
+                entry("linux-cachyos", Some("7.3.8-1"), "7.3.6-1"),
+            ]
+        );
+    }
+}

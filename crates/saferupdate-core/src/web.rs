@@ -399,45 +399,59 @@ impl PkgInfoReader {
     /// `.PKGINFO` within [`Self::CAP`].
     pub fn feed(&mut self, bytes: &[u8]) -> io::Result<Option<PkgInfo>> {
         use zstd::stream::raw::{InBuffer, Operation, OutBuffer};
-        self.read += bytes.len();
+        self.read = self.read.saturating_add(bytes.len());
         let mut input = InBuffer::around(bytes);
         let mut scratch = vec![0; 64 * 1024];
         loop {
-            let mut output = OutBuffer::around(&mut scratch[..]);
+            // The output is capped as it is produced: a small file can
+            // decompress to far more than the cap.
+            let room = (Self::CAP + 1 - self.archive.len()).min(scratch.len());
+            let mut output = OutBuffer::around(&mut scratch[..room]);
             self.decoder.run(&mut input, &mut output)?;
             let written = output.pos();
             self.archive.extend_from_slice(&scratch[..written]);
-            if input.pos == bytes.len() && written < scratch.len() {
-                break;
+            if let Some(pkginfo) = self.entries()? {
+                return Ok(Some(pkginfo));
+            }
+            if self.archive.len() > Self::CAP {
+                return Err(missing());
+            }
+            if input.pos == bytes.len() && written < room {
+                return if self.read > Self::CAP {
+                    Err(missing())
+                } else {
+                    Ok(None)
+                };
             }
         }
-        if let Some(pkginfo) = self.entries()? {
-            return Ok(Some(pkginfo));
-        }
-        if self.read > Self::CAP || self.archive.len() > Self::CAP {
-            return Err(missing());
-        }
-        Ok(None)
     }
 
-    /// Walks the entries whose headers have arrived, to `.PKGINFO`.
+    /// Walks the entries whose headers have arrived, to `.PKGINFO`. Their
+    /// sizes come from the file, so no sum of them may overflow.
     fn entries(&mut self) -> io::Result<Option<PkgInfo>> {
-        while let Some(block) = self.archive.get(self.next..self.next + Self::BLOCK) {
+        loop {
+            let end = self.next.checked_add(Self::BLOCK).ok_or_else(missing)?;
+            let Some(block) = self.archive.get(self.next..end) else {
+                return Ok(None);
+            };
             if block.iter().all(|&byte| byte == 0) {
                 return Err(missing());
             }
             let header = tar::Header::from_byte_slice(block);
             let size = usize::try_from(header.entry_size()?).map_err(|_| missing())?;
-            let start = self.next + Self::BLOCK;
             if header.path()? == Path::new(".PKGINFO") {
-                let Some(text) = self.archive.get(start..start + size) else {
+                let text_end = end.checked_add(size).ok_or_else(missing)?;
+                let Some(text) = self.archive.get(end..text_end) else {
                     return Ok(None);
                 };
                 return Ok(Some(PkgInfo::parse(&String::from_utf8_lossy(text))));
             }
-            self.next = start + size.div_ceil(Self::BLOCK) * Self::BLOCK;
+            let padded = size
+                .div_ceil(Self::BLOCK)
+                .checked_mul(Self::BLOCK)
+                .ok_or_else(missing)?;
+            self.next = end.checked_add(padded).ok_or_else(missing)?;
         }
-        Ok(None)
     }
 }
 
@@ -657,7 +671,7 @@ mod tests {
     };
     use crate::planner::Relations;
     use crate::sources::Issue;
-    use std::io;
+    use std::io::{self, Read as _};
 
     const FANCY: &str = include_str!("../tests/fixtures/archive-cachyos-v3.html");
     const AUTOINDEX: &str = include_str!("../tests/fixtures/archlinux-kcoreaddons.html");
@@ -876,6 +890,39 @@ mod tests {
 
         assert!(read.is_err());
         assert!(taken <= PkgInfoReader::CAP + 16 * 1024);
+    }
+
+    /// A few KiB of zstd can decompress to gigabytes.
+    #[test]
+    fn decompression_stops_at_the_cap() {
+        let mut archive = tar::Builder::new(Vec::new());
+        let mut header = tar::Header::new_gnu();
+        let size = 64 * 1024 * 1024;
+        header.set_size(size);
+        header.set_cksum();
+        archive
+            .append_data(&mut header, ".MTREE", io::repeat(0).take(size))
+            .unwrap();
+        let file = zstd::stream::encode_all(&archive.into_inner().unwrap()[..], 19).unwrap();
+        assert!(file.len() < PkgInfoReader::CAP);
+
+        let mut reader = PkgInfoReader::new().unwrap();
+        let result = reader.feed(&file);
+
+        assert!(result.is_err());
+        assert!(reader.archive.len() <= PkgInfoReader::CAP + 1);
+    }
+
+    /// An entry's size is whatever the file says.
+    #[test]
+    fn an_entry_too_big_to_skip_is_an_error() {
+        let mut header = tar::Header::new_gnu();
+        header.set_path(".MTREE").unwrap();
+        header.set_size(u64::MAX - 100);
+        header.set_cksum();
+        let file = zstd::stream::encode_all(header.as_bytes().as_slice(), 1).unwrap();
+
+        assert!(PkgInfoReader::new().unwrap().feed(&file).is_err());
     }
 
     /// Refused before anything is sent.

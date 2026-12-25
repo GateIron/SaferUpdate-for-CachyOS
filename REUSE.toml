@@ -10,8 +10,8 @@ SPDX-FileCopyrightText = "2026 GateIron, LLC"
 SPDX-License-Identifier = "GPL-3.0-or-later"
 
 [[annotations]]
-# Generated from the plan's types, and JSON has no comments.
-path = "schema/plan.schema.json"
+# Generated from the plan's and the record's types, and JSON has no comments.
+path = ["schema/plan.schema.json", "schema/last-run.schema.json"]
 SPDX-FileCopyrightText = "2026 GateIron, LLC"
 SPDX-License-Identifier = "GPL-3.0-or-later"
 

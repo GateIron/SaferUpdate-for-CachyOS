@@ -47,6 +47,31 @@ const BUILT_IN: &str = include_str!("../../../../data/rules.toml");
 pub struct Rules {
     boot: BootRules,
     releases: ReleaseRules,
+    checks: Checks,
+    install: Install,
+}
+
+/// What is checked before an update installs.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Checks {
+    /// On batteries, the least charge an update starts with, in percent.
+    min_battery: u8,
+    /// Room the root keeps beyond what an update adds, in MiB.
+    spare_root_mib: u64,
+    /// Room `/boot` needs when kernels install, as a share of their boot
+    /// images there now, in percent.
+    boot_room_percent: u16,
+    /// On btrfs, the least space left to allocate, in MiB.
+    btrfs_unallocated_mib: u64,
+}
+
+/// How an update installs.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Install {
+    /// The packages of pacman's signing keys, which install first.
+    keyrings: Vec<values::PackageName>,
 }
 
 /// What the rules decide for an upgrade.
@@ -107,6 +132,44 @@ impl Rules {
     #[must_use]
     pub fn boot_wait_days(&self) -> u32 {
         self.boot.wait_days
+    }
+
+    /// What starts the machine besides the kernels.
+    #[must_use]
+    pub fn boot_packages(&self) -> &[String] {
+        &self.boot.packages
+    }
+
+    /// On batteries, the least charge an update starts with, in percent.
+    pub(crate) fn min_battery(&self) -> u8 {
+        self.checks.min_battery
+    }
+
+    /// Bytes the root keeps free beyond what an update adds.
+    pub(crate) fn spare_root(&self) -> u64 {
+        self.checks.spare_root_mib.saturating_mul(1024 * 1024)
+    }
+
+    /// Room `/boot` needs when kernels install, as a share of their boot
+    /// images there now, in percent.
+    pub(crate) fn boot_room_percent(&self) -> u16 {
+        self.checks.boot_room_percent
+    }
+
+    /// On btrfs, the least space a filesystem keeps left to allocate, in
+    /// bytes.
+    pub(crate) fn btrfs_unallocated(&self) -> u64 {
+        self.checks
+            .btrfs_unallocated_mib
+            .saturating_mul(1024 * 1024)
+    }
+
+    /// Whether a package holds pacman's signing keys, and so installs first.
+    pub(crate) fn is_keyring(&self, name: &str) -> bool {
+        self.install
+            .keyrings
+            .iter()
+            .any(|keyring| &**keyring == name)
     }
 
     /// Where CachyOS's kernel tracker is on GitHub, as `owner/name`.
@@ -397,6 +460,20 @@ mod tests {
             rejected_path(rules_from(Some(&defaults), None)),
             "rules.toml"
         );
+    }
+
+    #[test]
+    fn a_keyring_that_is_no_package_name_is_rejected() {
+        let overrides = "[install]\nkeyrings = [\"archlinux-keyring\", \"Bad Keyring\"]\n";
+
+        assert_eq!(
+            rejected_path(rules_from(None, Some(overrides))),
+            "saferupdate.conf"
+        );
+        let rules = rules_from(None, Some("[install]\nkeyrings = [\"my-keyring\"]\n")).unwrap();
+        assert!(rules.is_keyring("my-keyring"));
+        assert!(!rules.is_keyring("archlinux-keyring"));
+        assert!(!Rules::default().is_keyring("gnome-keyring"));
     }
 
     #[test]

@@ -26,6 +26,7 @@ toml.workspace = true
 zstd.workspace = true
 
 [dev-dependencies]
+jiff = { workspace = true, features = ["serde"] }
 jsonschema.workspace = true
 pacmanconf.workspace = true
 roxmltree.workspace = true

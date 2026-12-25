@@ -1,0 +1,46 @@
+# SPDX-FileCopyrightText: 2026 GateIron, LLC
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# The rules with the eight packages the blocked-nights count watches, each
+# holding the whole update: a new series of any of them, or a new build. The
+# boot section is the shipped one, copied: an override can add to
+# [releases.packages] but not take the shipped packages out of it.
+
+[boot]
+wait_days = 14
+packages = ["nvidia-utils"]
+
+[boot.tracker]
+repository = "CachyOS/linux-cachyos"
+phrases = [
+    "boot",
+    "boots",
+    "booting",
+    "unbootable",
+    "black screen",
+    "kernel panic",
+    "won't start",
+    "won’t start",
+    "wont start",
+]
+excluded_phrases = ["secure boot", "boot-time"]
+
+[boot.archive]
+url = "https://archive.cachyos.org/archive/"
+repositories = ["cachyos", "cachyos-v3", "cachyos-v4"]
+
+[releases]
+series_wait_days = 7
+build_wait_days = 1
+history = "https://archive.archlinux.org/packages/"
+groups = []
+
+[releases.packages]
+qt6-base = { series = 2, holds = "everything" }
+kconfig = { series = 2, holds = "everything" }
+plasma-workspace = { series = 2, holds = "everything" }
+kwin = { series = 2, holds = "everything" }
+mesa = { series = 2, holds = "everything" }
+glibc = { series = 2, holds = "everything" }
+systemd = { series = 1, holds = "everything" }
+mkinitcpio = { series = 1, holds = "everything" }

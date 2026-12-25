@@ -14,8 +14,9 @@ use jiff::civil::DateTime;
 use jiff::tz::TimeZone;
 use serde::Deserialize;
 use serde::de::IgnoredAny;
+use std::cell::Cell;
 use std::collections::HashMap;
-use std::io::{self, Read};
+use std::io;
 use std::path::Path;
 use std::time::Duration;
 
@@ -24,10 +25,6 @@ const USER_AGENT: &str = concat!("saferupdate/", env!("CARGO_PKG_VERSION"));
 /// The most pages of open issues read. Stopping short could miss a report,
 /// so a tracker with more counts as unreadable.
 const MAX_ISSUE_PAGES: usize = 10;
-
-/// How much of a package file holds its `.PKGINFO`, which makepkg writes
-/// first.
-const PKGINFO_BYTES: usize = 64 * 1024;
 
 /// The most read of any other answer; the largest, a page of 100 issues,
 /// is well under 1 MiB. The answers are read as root.
@@ -184,11 +181,9 @@ impl Archive for CachyArchive {
         relations
             .entry(build.url.clone())
             .or_insert_with(|| {
-                let response = http
-                    .get_start(&build.url, PKGINFO_BYTES)
-                    .map_err(|failure| failure.at(&build.url))?;
-                pkginfo_relations(&response.body)
-                    .map_err(|error| Unavailable::new(&build.url, error))
+                http.pkginfo(&build.url)
+                    .map(|pkginfo| pkginfo.relations)
+                    .map_err(|failure| failure.at(&build.url))
             })
             .clone()
     }
@@ -332,33 +327,119 @@ fn parse_issues(body: &[u8]) -> Result<Vec<Issue>, serde_json::Error> {
         .collect())
 }
 
-/// How a package relates to others, from the start of its file, which
-/// begins with its `.PKGINFO`.
-fn pkginfo_relations(start: &[u8]) -> io::Result<Relations> {
-    let mut archive = tar::Archive::new(zstd::stream::read::Decoder::new(start)?);
-    for entry in archive.entries()? {
-        let mut entry = entry?;
-        if entry.path()? == Path::new(".PKGINFO") {
-            let mut pkginfo = String::new();
-            entry.read_to_string(&mut pkginfo)?;
-            let mut relations = Relations::default();
-            for (key, value) in pkginfo.lines().filter_map(|line| line.split_once(" = ")) {
-                let value = value.to_owned();
-                match key {
-                    "pkgbase" => relations.base = value,
-                    "group" => relations.groups.push(value),
-                    "depend" => relations.depends.push(value),
-                    "provides" => relations.provides.push(value),
-                    _ => {}
-                }
+/// What a package file's `.PKGINFO` says that the rules read.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct PkgInfo {
+    /// When it was built, in seconds since the Unix epoch.
+    pub built: i64,
+    /// How it relates to other packages.
+    pub relations: Relations,
+}
+
+impl PkgInfo {
+    fn parse(text: &str) -> Self {
+        let mut pkginfo = Self::default();
+        let relations = &mut pkginfo.relations;
+        for (key, value) in text.lines().filter_map(|line| line.split_once(" = ")) {
+            let value = value.to_owned();
+            match key {
+                "builddate" => pkginfo.built = value.parse().unwrap_or_default(),
+                "pkgbase" => relations.base = value,
+                "group" => relations.groups.push(value),
+                "depend" => relations.depends.push(value),
+                "provides" => relations.provides.push(value),
+                _ => {}
             }
-            return Ok(relations);
         }
+        pkginfo
     }
-    Err(io::Error::new(
-        io::ErrorKind::InvalidData,
-        "no .PKGINFO at the start of the package",
-    ))
+}
+
+/// Reads a package file's `.PKGINFO` from its bytes as they arrive, so that
+/// no more of the file is fetched than comes before it. makepkg puts it
+/// after `.BUILDINFO` and `.MTREE`, and a kernel's `.MTREE`, gzipped
+/// already, is over 350 KiB that zstd cannot make smaller.
+pub struct PkgInfoReader {
+    decoder: zstd::stream::raw::Decoder<'static>,
+    read: usize,
+    /// The tar archive, decompressed so far.
+    archive: Vec<u8>,
+    /// Where the next entry's header begins in it.
+    next: usize,
+}
+
+impl PkgInfoReader {
+    /// The most of a package file read, and of the archive it decompresses
+    /// to, before `.PKGINFO` counts as missing.
+    pub const CAP: usize = 4 * 1024 * 1024;
+
+    const BLOCK: usize = 512;
+
+    /// # Errors
+    ///
+    /// When zstd cannot make a decoder.
+    pub fn new() -> io::Result<Self> {
+        Ok(Self {
+            decoder: zstd::stream::raw::Decoder::new()?,
+            read: 0,
+            archive: Vec::new(),
+            next: 0,
+        })
+    }
+
+    /// Takes the next bytes of the file: what `.PKGINFO` says once it is
+    /// all read, until then none.
+    ///
+    /// # Errors
+    ///
+    /// When the file is not a zstd-compressed tar archive, or has no
+    /// `.PKGINFO` within [`Self::CAP`].
+    pub fn feed(&mut self, bytes: &[u8]) -> io::Result<Option<PkgInfo>> {
+        use zstd::stream::raw::{InBuffer, Operation, OutBuffer};
+        self.read += bytes.len();
+        let mut input = InBuffer::around(bytes);
+        let mut scratch = vec![0; 64 * 1024];
+        loop {
+            let mut output = OutBuffer::around(&mut scratch[..]);
+            self.decoder.run(&mut input, &mut output)?;
+            let written = output.pos();
+            self.archive.extend_from_slice(&scratch[..written]);
+            if input.pos == bytes.len() && written < scratch.len() {
+                break;
+            }
+        }
+        if let Some(pkginfo) = self.entries()? {
+            return Ok(Some(pkginfo));
+        }
+        if self.read > Self::CAP || self.archive.len() > Self::CAP {
+            return Err(missing());
+        }
+        Ok(None)
+    }
+
+    /// Walks the entries whose headers have arrived, to `.PKGINFO`.
+    fn entries(&mut self) -> io::Result<Option<PkgInfo>> {
+        while let Some(block) = self.archive.get(self.next..self.next + Self::BLOCK) {
+            if block.iter().all(|&byte| byte == 0) {
+                return Err(missing());
+            }
+            let header = tar::Header::from_byte_slice(block);
+            let size = usize::try_from(header.entry_size()?).map_err(|_| missing())?;
+            let start = self.next + Self::BLOCK;
+            if header.path()? == Path::new(".PKGINFO") {
+                let Some(text) = self.archive.get(start..start + size) else {
+                    return Ok(None);
+                };
+                return Ok(Some(PkgInfo::parse(&String::from_utf8_lossy(text))));
+            }
+            self.next = start + size.div_ceil(Self::BLOCK) * Self::BLOCK;
+        }
+        Ok(None)
+    }
+}
+
+fn missing() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, "no .PKGINFO in the package")
 }
 
 /// The next page's address from a `Link` header line, as GitHub paginates.
@@ -394,7 +475,8 @@ struct Response {
 
 /// What one request returned.
 enum Fetched {
-    Response(Response),
+    /// The answer, given to the sink, and the next page's address.
+    Response { next: Option<String> },
     /// Another address to ask.
     Redirect(String),
 }
@@ -422,29 +504,63 @@ impl Failure {
 
 impl Http {
     fn get(&mut self, url: &str, headers: &[&str]) -> Result<Response, Failure> {
-        self.request(url, headers, None)
+        let mut body = Vec::new();
+        let next = self.request(url, headers, None, &mut |data| {
+            body.extend_from_slice(data);
+            body.len() <= MAX_BODY_BYTES
+        })?;
+        if body.len() > MAX_BODY_BYTES {
+            return Err(Failure::unavailable(url, "the answer is too large"));
+        }
+        Ok(Response { body, next })
     }
 
-    /// The first `bytes` of what is at `url`.
-    fn get_start(&mut self, url: &str, bytes: usize) -> Result<Response, Failure> {
-        self.request(url, &[], Some(bytes))
+    /// The `.PKGINFO` of the package file at `url`, reading no further.
+    fn pkginfo(&mut self, url: &str) -> Result<PkgInfo, Failure> {
+        let mut reader = PkgInfoReader::new().map_err(|error| Failure::unavailable(url, error))?;
+        let mut read = None;
+        self.request(
+            url,
+            &[],
+            Some(PkgInfoReader::CAP),
+            &mut |data| match reader.feed(data) {
+                Ok(None) => true,
+                Ok(Some(pkginfo)) => {
+                    read = Some(Ok(pkginfo));
+                    false
+                }
+                Err(error) => {
+                    read = Some(Err(error));
+                    false
+                }
+            },
+        )?;
+        match read {
+            Some(Ok(pkginfo)) => Ok(pkginfo),
+            Some(Err(error)) => Err(Failure::unavailable(url, error)),
+            None => Err(Failure::unavailable(url, missing())),
+        }
     }
 
-    /// What is at `url`, following redirects to HTTPS addresses only.
-    /// libcurl's own following would allow any protocol it was built with.
+    /// Hands what is at `url` to `sink` as it arrives, until `sink` answers
+    /// false, and gives the next page's address. With `range`, only that
+    /// many bytes from the start are asked for. Redirects are followed to
+    /// HTTPS addresses only: libcurl's own following would allow any
+    /// protocol it was built with.
     fn request(
         &mut self,
         url: &str,
         headers: &[&str],
-        limit: Option<usize>,
-    ) -> Result<Response, Failure> {
+        range: Option<usize>,
+        sink: &mut dyn FnMut(&[u8]) -> bool,
+    ) -> Result<Option<String>, Failure> {
         let mut url = url.to_owned();
         for _ in 0..=MAX_REDIRECTS {
             if !url.starts_with("https://") {
                 return Err(Failure::unavailable(&url, "not an HTTPS address"));
             }
-            match self.fetch(&url, headers, limit)? {
-                Fetched::Response(response) => return Ok(response),
+            match self.fetch(&url, headers, range, sink)? {
+                Fetched::Response { next } => return Ok(next),
                 Fetched::Redirect(to) => url = to,
             }
         }
@@ -455,7 +571,8 @@ impl Http {
         &mut self,
         url: &str,
         headers: &[&str],
-        limit: Option<usize>,
+        range: Option<usize>,
+        sink: &mut dyn FnMut(&[u8]) -> bool,
     ) -> Result<Fetched, Failure> {
         let unavailable = |error: curl::Error| Failure::unavailable(url, error);
         let easy = &mut self.0;
@@ -470,26 +587,38 @@ impl Http {
             list.append(header).map_err(unavailable)?;
         }
         easy.http_headers(list).map_err(unavailable)?;
-        if let Some(limit) = limit {
-            easy.range(&format!("0-{}", limit - 1))
+        if let Some(range) = range {
+            easy.range(&format!("0-{}", range - 1))
                 .map_err(unavailable)?;
         }
-        let cap = limit.unwrap_or(MAX_BODY_BYTES);
-        let mut body = Vec::new();
+        // The status of the response being read: a redirect's body is not
+        // the answer, so it does not reach the sink.
+        let status = Cell::new(0);
+        let mut stopped = false;
         let mut next = None;
         let performed = {
             let mut transfer = easy.transfer();
             transfer
                 .write_function(|data| {
-                    body.extend_from_slice(data);
-                    // A short count makes libcurl stop: at the end of a
-                    // range the server ignored, or at the cap.
-                    Ok(if body.len() >= cap { 0 } else { data.len() })
+                    if !(200..300).contains(&status.get()) {
+                        return Ok(data.len());
+                    }
+                    // A short count makes libcurl stop.
+                    stopped = !sink(data);
+                    Ok(if stopped { 0 } else { data.len() })
                 })
                 .map_err(unavailable)?;
             transfer
                 .header_function(|line| {
-                    if let Some(link) = std::str::from_utf8(line).ok().and_then(next_link) {
+                    let line = std::str::from_utf8(line).unwrap_or_default();
+                    if let Some(code) = line.strip_prefix("HTTP/") {
+                        status.set(
+                            code.split_whitespace()
+                                .nth(1)
+                                .and_then(|code| code.parse().ok())
+                                .unwrap_or_default(),
+                        );
+                    } else if let Some(link) = next_link(line) {
                         next = Some(link);
                     }
                     true
@@ -499,15 +628,11 @@ impl Http {
         };
         match performed {
             Ok(()) => {}
-            Err(error) if error.is_write_error() && body.len() >= cap => {
-                if limit.is_none() {
-                    return Err(Failure::unavailable(url, "the answer is too large"));
-                }
-            }
+            Err(error) if error.is_write_error() && stopped => {}
             Err(error) => return Err(unavailable(error)),
         }
         match easy.response_code().map_err(unavailable)? {
-            200..=299 => Ok(Fetched::Response(Response { body, next })),
+            200..=299 => Ok(Fetched::Response { next }),
             300..=399 => match easy.redirect_url().map_err(unavailable)? {
                 Some(to) => Ok(Fetched::Redirect(to.to_owned())),
                 None => Err(Failure::unavailable(url, "a redirect with no address")),
@@ -524,12 +649,12 @@ impl Http {
 #[cfg(test)]
 mod tests {
     use super::{
-        Failure, Http, Listed, autoindex_listing, fancy_listing, next_link, parse_issues,
-        percent_decode, pkginfo_relations, version_of,
+        Failure, Http, Listed, PkgInfo, PkgInfoReader, autoindex_listing, fancy_listing, next_link,
+        parse_issues, percent_decode, version_of,
     };
     use crate::planner::Relations;
     use crate::sources::Issue;
-    use std::io::Write;
+    use std::io;
 
     const FANCY: &str = include_str!("../tests/fixtures/archive-cachyos-v3.html");
     const AUTOINDEX: &str = include_str!("../tests/fixtures/archlinux-kcoreaddons.html");
@@ -634,55 +759,118 @@ mod tests {
         assert_eq!(next_link("etag: W/\"1\"\r\n"), None);
     }
 
-    /// The start of a package file: a zstd stream of a tar archive that
-    /// begins with `.PKGINFO`, cut off where a range request would end.
-    fn package_start(pkginfo: &str) -> Vec<u8> {
+    /// Bytes that zstd cannot make smaller, as gzipped data is.
+    fn noise(length: usize) -> Vec<u8> {
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        (0..length)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                state.to_le_bytes()[0]
+            })
+            .collect()
+    }
+
+    /// A package file as makepkg writes it: `.BUILDINFO`, then `.MTREE`, as
+    /// large as a kernel's, then `.PKGINFO`.
+    fn package(pkginfo: &str) -> Vec<u8> {
+        let (mtree, modules) = (noise(400 * 1024), noise(1024 * 1024));
+        let entries: [(&str, &[u8]); 4] = [
+            (".BUILDINFO", b"format = 2\n"),
+            (".MTREE", &mtree),
+            (".PKGINFO", pkginfo.as_bytes()),
+            ("usr/lib/modules/blob", &modules),
+        ];
+        tar_zst(&entries)
+    }
+
+    fn tar_zst(entries: &[(&str, &[u8])]) -> Vec<u8> {
         let mut archive = tar::Builder::new(Vec::new());
-        for (name, contents) in [(".PKGINFO", pkginfo), (".BUILDINFO", "format = 2\n")] {
+        for (name, contents) in entries {
             let mut header = tar::Header::new_gnu();
             header.set_size(contents.len() as u64);
             header.set_mode(0o644);
             header.set_cksum();
-            archive
-                .append_data(&mut header, name, contents.as_bytes())
-                .unwrap();
+            archive.append_data(&mut header, name, *contents).unwrap();
         }
-        let filler = vec![7u8; 256 * 1024];
-        let mut header = tar::Header::new_gnu();
-        header.set_size(filler.len() as u64);
-        header.set_cksum();
-        archive
-            .append_data(&mut header, "usr/lib/modules/blob", &filler[..])
-            .unwrap();
-        let mut encoder = zstd::stream::write::Encoder::new(Vec::new(), 3).unwrap();
-        encoder.write_all(&archive.into_inner().unwrap()).unwrap();
-        let mut compressed = encoder.finish().unwrap();
-        compressed.truncate(4096);
-        compressed
+        zstd::stream::encode_all(&archive.into_inner().unwrap()[..], 3).unwrap()
+    }
+
+    /// Feeds `file` to a reader as a download would, in pieces: what it
+    /// read, and how much of the file it took.
+    fn read(file: &[u8]) -> (io::Result<Option<PkgInfo>>, usize) {
+        let mut reader = PkgInfoReader::new().unwrap();
+        let mut taken = 0;
+        for piece in file.chunks(16 * 1024) {
+            taken += piece.len();
+            match reader.feed(piece) {
+                Ok(None) => {}
+                done => return (done, taken),
+            }
+        }
+        (Ok(None), taken)
     }
 
     #[test]
-    fn a_package_s_relations_come_from_the_start_of_its_file() {
-        let start = package_start(
+    fn a_package_s_relations_come_from_its_pkginfo_after_its_mtree() {
+        let file = package(
             "pkgname = linux-cachyos-nvidia-open\npkgbase = linux-cachyos\n\
-             pkgver = 7.3.9-1\ngroup = cachyos-kernels\n\
+             pkgver = 7.3.9-1\nbuilddate = 1797000000\ngroup = cachyos-kernels\n\
              provides = NVIDIA-MODULE\ndepend = linux-cachyos=7.3.9-1\n\
              depend = nvidia-utils=620.85.02\ndepend = libglvnd\nmakedepend = bc\n",
         );
 
+        let (read, taken) = read(&file);
+
         assert_eq!(
-            pkginfo_relations(&start).unwrap(),
-            Relations {
-                base: "linux-cachyos".to_owned(),
-                groups: vec!["cachyos-kernels".to_owned()],
-                depends: vec![
-                    "linux-cachyos=7.3.9-1".to_owned(),
-                    "nvidia-utils=620.85.02".to_owned(),
-                    "libglvnd".to_owned(),
-                ],
-                provides: vec!["NVIDIA-MODULE".to_owned()],
-            }
+            read.unwrap(),
+            Some(PkgInfo {
+                built: 1_797_000_000,
+                relations: Relations {
+                    base: "linux-cachyos".to_owned(),
+                    groups: vec!["cachyos-kernels".to_owned()],
+                    depends: vec![
+                        "linux-cachyos=7.3.9-1".to_owned(),
+                        "nvidia-utils=620.85.02".to_owned(),
+                        "libglvnd".to_owned(),
+                    ],
+                    provides: vec!["NVIDIA-MODULE".to_owned()],
+                },
+            })
         );
+        assert!(taken < file.len(), "the rest of the file is not read");
+    }
+
+    #[test]
+    fn the_first_64_kib_of_a_package_do_not_hold_its_pkginfo() {
+        let file = package("pkgname = linux-cachyos\n");
+
+        assert!(matches!(read(&file[..64 * 1024]), (Ok(None), _)));
+    }
+
+    #[test]
+    fn a_package_with_no_pkginfo_within_the_cap_is_an_error() {
+        let mut state = 1_u32;
+        let noise: Vec<u8> = (0..PkgInfoReader::CAP + 1024)
+            .map(|_| {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                state.to_le_bytes()[3]
+            })
+            .collect();
+        let mut archive = tar::Builder::new(Vec::new());
+        let mut header = tar::Header::new_gnu();
+        header.set_size(noise.len() as u64);
+        header.set_cksum();
+        archive
+            .append_data(&mut header, ".MTREE", &noise[..])
+            .unwrap();
+        let file = zstd::stream::encode_all(&archive.into_inner().unwrap()[..], 1).unwrap();
+
+        let (read, taken) = read(&file);
+
+        assert!(read.is_err());
+        assert!(taken <= PkgInfoReader::CAP + 16 * 1024);
     }
 
     /// Refused before anything is sent.
@@ -695,6 +883,6 @@ mod tests {
 
     #[test]
     fn a_file_that_is_not_a_package_is_an_error() {
-        assert!(pkginfo_relations(b"<html>not found</html>").is_err());
+        assert!(read(b"<html>not found</html>").0.is_err());
     }
 }

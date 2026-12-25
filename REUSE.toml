@@ -20,3 +20,10 @@ SPDX-License-Identifier = "GPL-3.0-or-later"
 path = "crates/saferupdate-core/tests/fixtures/**"
 SPDX-FileCopyrightText = "2026 GateIron, LLC"
 SPDX-License-Identifier = "GPL-3.0-or-later"
+
+[[annotations]]
+# Public package and issue data, recorded by examples/replay-corpus.rs, and
+# the decisions the replay makes on it.
+path = ["crates/saferupdate-core/tests/replay/corpus.json", "crates/saferupdate-core/tests/replay/decisions.txt"]
+SPDX-FileCopyrightText = "2026 GateIron, LLC"
+SPDX-License-Identifier = "GPL-3.0-or-later"

@@ -91,6 +91,7 @@ pub fn replay(corpus: &Corpus, rules: &Rules, nights: &[Timestamp]) -> Vec<Night
         .iter()
         .filter_map(|package| Some((package.name.as_str(), newest(package, nights[0])?)))
         .collect();
+    let mut local = Local::default();
     nights
         .iter()
         .map(|&at| {
@@ -99,6 +100,7 @@ pub fn replay(corpus: &Corpus, rules: &Rules, nights: &[Timestamp]) -> Vec<Night
                 pending(&packages, &installed, at),
                 Recorded { corpus, at },
                 &mut Nothing,
+                &mut local,
                 at,
             );
             for (name, version) in installs(&plan) {
@@ -177,12 +179,20 @@ pub fn plan_with_news(
             .collect(),
         kept: Vec::new(),
     };
-    plan(rules, pending, Nothing, news, at)
+    plan(rules, pending, Nothing, news, &mut Local::default(), at)
 }
 
 /// The plan for `pending` at `at`, with `sources` answering for the
-/// tracker, the archive and the history, and `news` for the news.
-fn plan<S>(rules: &Rules, pending: Pending, sources: S, news: &mut dyn News, at: Timestamp) -> Plan
+/// tracker, the archive and the history, and `news` for the news, on a
+/// machine that has kept `local`.
+fn plan<S>(
+    rules: &Rules,
+    pending: Pending,
+    sources: S,
+    news: &mut dyn News,
+    local: &mut Local,
+    at: Timestamp,
+) -> Plan
 where
     S: Tracker + Archive + History + Copy,
 {
@@ -200,14 +210,8 @@ where
     };
     let created = SystemTime::UNIX_EPOCH
         + Duration::from_secs(at.as_second().try_into().expect("a moment after 1970"));
-    planner::plan(
-        &mut Offered { pending },
-        rules,
-        sources,
-        &mut Local::default(),
-        created,
-    )
-    .expect("every night plans")
+    planner::plan(&mut Offered { pending }, rules, sources, local, created)
+        .expect("every night plans")
 }
 
 /// The numbers of the tracker's issues that the rules read as reports that
@@ -234,7 +238,14 @@ pub fn reports(rules: &Rules, corpus: &Corpus, package: &Package, build: &Build)
         .built
         .checked_add((365 * 24).hours())
         .expect("a moment in range");
-    let plan = plan(rules, pending, EveryIssue(corpus), &mut Nothing, later);
+    let plan = plan(
+        rules,
+        pending,
+        EveryIssue(corpus),
+        &mut Nothing,
+        &mut Local::default(),
+        later,
+    );
     match &plan.packages()[0].status {
         Status::Hold {
             reason: HoldReason::ReportedBootBuild { reports },

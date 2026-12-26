@@ -40,6 +40,7 @@ pub use snapshots::Snapshot;
 pub use verify::Difference;
 
 use crate::Error;
+use crate::offered::FirstOffered;
 use crate::pacman::{Pacman, cache_servers, configured_alpm, link_local_db};
 use crate::plan::{
     Change, ForeignChange, ForeignUpdate, HoldReason, Missing, Need, Plan, PlanEntry, Rebuild,
@@ -143,6 +144,12 @@ impl Target {
     #[must_use]
     pub fn maintainers(&self) -> PathBuf {
         self.state_dir.join("aur-maintainers.json")
+    }
+
+    /// Where when each new series was first offered is kept.
+    #[must_use]
+    pub fn first_offered(&self) -> PathBuf {
+        self.state_dir.join("first-offered.json")
     }
 
     /// Where what the last run's builds said is kept.
@@ -690,6 +697,7 @@ impl<'u> Run<'u> {
         );
         let mut local = Local {
             maintainers: Maintainers::load(&target.maintainers()),
+            first_offered: FirstOffered::load(&target.first_offered()),
             acknowledged: Acknowledged::load(&target.acknowledged()).ids(),
             unbuildable: self
                 .builder
@@ -703,6 +711,14 @@ impl<'u> Run<'u> {
             plan.warn(format!(
                 "cannot keep who maintains each package from the AUR in {}: {error}",
                 target.maintainers().display()
+            ));
+        }
+        if let Err(error) = local.first_offered.save(&target.first_offered()) {
+            plan.warn(format!(
+                "a new release of the desktop or the system's base waits from when it was first \
+                 offered, which cannot be kept in {} ({error}): until that is put right, it \
+                 waits for good",
+                target.first_offered().display()
             ));
         }
         for (repository, server) in cache_servers(&target.pacman_conf) {

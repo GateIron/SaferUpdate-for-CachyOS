@@ -289,6 +289,46 @@ fn a_series_nine_days_old_waits_no_more() {
     assert_eq!(held_names(&plan), Vec::<&str>::new());
 }
 
+/// A machine that upgrades Mesa's build `installed` to `offered`, built
+/// `built` days ago, by a plan made each of `plans` days ago in turn, with
+/// the record kept between them: the last plan. Arch's archive has the build
+/// offered from the day it was built.
+fn mesa_offered(installed: &str, offered: &str, built: i64, plans: &[i64]) -> Plan {
+    let machine = Machine::new()
+        .installed([pkg("mesa", installed)])
+        .repo("extra", [pkg("mesa", offered).built(days_ago(built))]);
+    let mut recorded = Recorded::new().published("mesa", offered, days_ago(built));
+    let mut local = Local::default();
+    plans
+        .iter()
+        .map(|&day| machine.plan_at(&Rules::default(), &mut recorded, &mut local, days_ago(day)))
+        .last()
+        .expect("a plan")
+}
+
+/// Arch's archive has it from the day it went to testing.
+#[test]
+fn a_series_waits_from_when_the_machine_was_first_offered_it() {
+    let after = |days| mesa_offered("1:26.0.6-1", "1:26.1.0-1", 20, &[days, 0]);
+
+    assert_eq!(
+        holds(&after(6), "mesa"),
+        &HoldReason::NewSeries {
+            series: "26.1".to_owned(),
+            qualifies: days_ago(6) + 7 * DAY,
+        }
+    );
+    installs(&after(7), "mesa");
+}
+
+/// A machine that is on once a week would otherwise wait afresh for each.
+#[test]
+fn a_build_counts_from_its_own_date_though_first_offered_now() {
+    let plan = mesa_offered("1:26.1.0-1", "1:26.1.1-1", 2, &[0]);
+
+    installs(&plan, "mesa");
+}
+
 /// The series is dated from its first build in Arch's archive, not from the
 /// build offered, and not from a release candidate.
 #[test]

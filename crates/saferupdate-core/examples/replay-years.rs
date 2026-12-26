@@ -206,6 +206,8 @@ fn add_driver_provisions(corpus: &mut Corpus) {
 struct Desktop {
     root: tempfile::TempDir,
     config: Config,
+    /// What SaferUpdate keeps on it between runs.
+    local: Local,
 }
 
 impl Desktop {
@@ -218,7 +220,11 @@ impl Desktop {
         let mut config = Config::default();
         config.root_dir = root.path().display().to_string();
         config.db_path = db.display().to_string();
-        Ok(Self { root, config })
+        Ok(Self {
+            root,
+            config,
+            local: Local::default(),
+        })
     }
 
     /// Offers what Arch's repositories had on `day`, with the corpus's own
@@ -288,7 +294,7 @@ impl Desktop {
 
     /// The plan for the update, with Arch's history as it stood then.
     fn plan(
-        &self,
+        &mut self,
         rules: &Rules,
         recorded: Recorded<'_>,
         web: &mut Web,
@@ -313,7 +319,7 @@ impl Desktop {
             &mut Pacman::open(&self.config)?,
             rules,
             sources,
-            &mut Local::default(),
+            &mut self.local,
             created,
         )
     }

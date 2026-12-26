@@ -30,6 +30,7 @@ pub(crate) use foreign::foreign;
 pub(crate) use graph::Graph;
 
 use crate::Error;
+use crate::offered::FirstOffered;
 use crate::plan::HoldReason;
 use crate::planner::Replacement;
 use crate::sources::{News, NewsItem, Sources};
@@ -389,13 +390,21 @@ impl Rules {
         self.news.unread(news, now, acknowledged, packages)
     }
 
+    /// Notes in `offered` which series `graph` offers `now` of the packages
+    /// whose releases are watched.
+    pub(crate) fn note_offers(&self, graph: &Graph<'_>, offered: &mut FirstOffered, now: i64) {
+        self.releases.note_offers(graph, offered, now);
+    }
+
     /// Decides which of the packages in `graph` wait as of `now`, in seconds
-    /// since the Unix epoch, besides those `held` already.
+    /// since the Unix epoch, besides those `held` already, with the series
+    /// watched first `offered` when that says.
     /// While an item of `news` is unread, everything waits.
     pub(crate) fn decide(
         &self,
         graph: &Graph<'_>,
         sources: &mut Sources<'_>,
+        offered: &FirstOffered,
         now: i64,
         held: &BTreeMap<String, HoldReason>,
         news: &[NewsItem],
@@ -418,7 +427,7 @@ impl Rules {
             .nominate(graph, sources.hardware, &mut holds, &mut warnings);
         self.boot.nominate(graph, issues.as_ref(), now, &mut holds);
         self.releases
-            .nominate(graph, sources.history, now, &mut holds);
+            .nominate(graph, sources.history, offered, now, &mut holds);
         let foundation = holds
             .keys()
             .find(|name| self.releases.holds_everything(name))

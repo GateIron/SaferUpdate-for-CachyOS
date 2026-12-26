@@ -82,9 +82,11 @@ repositories = ["cachyos", "cachyos-v3", "cachyos-v4"]
 # Releases that are tested only as a whole, the bootloaders, and the
 # foundation everything is built on. A new series of one of these packages
 # waits series_wait_days from when the series first came out, as Arch's
-# archive dates it (CachyOS rebuilds Arch's packages); for a package Arch does
-# not carry, from the build's date. Any new build waits build_wait_days from
-# its build date.
+# archive dates it (CachyOS rebuilds Arch's packages), or, for a package Arch
+# does not carry, from the build's date; and from when this machine was first
+# offered the series, whichever is later, since Arch's archive counts days in
+# testing, which few run. Any new build waits build_wait_days from its build
+# date.
 [releases]
 series_wait_days = 7
 build_wait_days = 1

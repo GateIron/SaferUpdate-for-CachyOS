@@ -17,6 +17,7 @@
 use crate::Error;
 use crate::foreign;
 use crate::gateiron;
+use crate::offered::FirstOffered;
 use crate::plan::{
     ArchivedBuild, ArchivedEntry, ForeignEntry, ForeignUpdate, HoldReason, Need, PendingUpgrade,
     Plan, PlanEntry, Rebuild, Status,
@@ -224,6 +225,9 @@ pub struct Local {
     pub unbuildable: Option<HoldReason>,
     /// Who maintains each foreign package, which planning brings up to date.
     pub maintainers: Maintainers,
+    /// When this machine was first offered each series the release rule
+    /// watches, which planning brings up to date.
+    pub first_offered: FirstOffered,
     /// What a person approved of what waited to be trusted, as it was
     /// shown to them.
     pub approved: Vec<Held>,
@@ -289,7 +293,11 @@ pub fn plan(
         .filter_map(|update| update.rebuild.as_ref()?.declared_soname())
         .map(str::to_owned)
         .collect();
-    let mut decisions = rules.decide(&graph, &mut sources, now, &held, &news);
+    rules.note_offers(&graph, &mut local.first_offered, now);
+    let mut decide = |held: &BTreeMap<String, HoldReason>| {
+        rules.decide(&graph, &mut sources, &local.first_offered, now, held, &news)
+    };
+    let mut decisions = decide(&held);
     let mut resolution = Resolution::new(&offers, manager, decisions.holds.clone());
     resolution.provide_for(&updates, &barred, &graph, manager);
     let mut refused = None;
@@ -353,7 +361,7 @@ pub fn plan(
             }
         }
         // More waits than the rules decided on.
-        decisions = rules.decide(&graph, &mut sources, now, &held, &news);
+        decisions = decide(&held);
         resolution = Resolution::new(&offers, manager, decisions.holds.clone());
         resolution.provide_for(&updates, &barred, &graph, manager);
     }

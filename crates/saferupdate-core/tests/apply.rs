@@ -19,6 +19,7 @@
 mod support;
 
 use saferupdate_core::apply::{Progress, Step, Update};
+use saferupdate_core::offered::FirstOffered;
 use saferupdate_core::plan::{HoldReason, Need, Unsigned};
 use saferupdate_core::record::{Held, Installed, LastRun, Outcome};
 use saferupdate_core::rules::Rules;
@@ -390,6 +391,11 @@ fn a_partial_upgrade_made_by_hand_keeps_waiting() {
     assert_eq!(
         held[1..],
         [("tool", &everything_waits), ("viewer", &everything_waits)]
+    );
+    let first_offered = FirstOffered::load(&sandbox.target.first_offered());
+    assert!(
+        first_offered.since("glibc", "2.45").is_some(),
+        "the wait is kept"
     );
     assert_eq!(sandbox.local_packages(), local);
     assert_eq!(sandbox.system_sync(), system_sync);
@@ -1404,6 +1410,29 @@ fn news_acknowledged_holds_the_update_no_more() {
     let plan = update(&sandbox, &rules).plan(recorded().sources()).unwrap();
 
     assert_eq!(support::installs(&plan, "editor").version, "2-1");
+}
+
+/// Here because a directory is in the record's place.
+#[test]
+#[ignore = "installs packages: root in a throwaway container only"]
+fn a_wait_whose_start_cannot_be_kept_is_said_to_never_end() {
+    let _serial = installing();
+    let sandbox = editor_machine().sandbox(&[None], &[]);
+    let record = sandbox.target.first_offered();
+    fs::remove_file(&record).unwrap();
+    fs::create_dir(&record).unwrap();
+
+    let plan = update(&sandbox, &Rules::default())
+        .plan(Recorded::new().sources())
+        .unwrap();
+
+    assert!(
+        plan.warnings()
+            .iter()
+            .any(|warning| warning.contains("it waits for good")),
+        "{:?}",
+        plan.warnings()
+    );
 }
 
 // --- A run cut short while it installs, as by a power cut.

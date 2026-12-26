@@ -182,13 +182,10 @@ fn blocking_the_whole_update_on_every_release_gives_160_updates() {
 }
 
 /// The same eight packages, each holding the whole update, run through the
-/// planner: 191 installs, 1.91 days apart on average (362 over 190) and 17
-/// at most. More than the count's 160, because a machine holds a release
-/// only once it is offered. The count blocked from each upload to Arch's
-/// archive, testing included, so a build that spent days in testing or
-/// kde-unstable blocked nights on which no machine could have installed it,
-/// and its 7 days had partly run by the time it reached the stable
-/// repositories.
+/// planner: 162 installs, 2.25 days apart on average (362 over 161) and 24
+/// at most. A machine holds a release only once it is offered it, where the
+/// count blocked from each upload to Arch's archive, testing included; but a
+/// machine dates a new series from then too.
 #[test]
 fn the_same_packages_holding_everything_through_the_planner() {
     let rules = Rules::from_files(
@@ -197,17 +194,16 @@ fn the_same_packages_holding_everything_through_the_planner() {
     )
     .expect("the rules read");
     let year = replay(&CORPUS, &rules, &nights(FIRST_NIGHT, LAST_NIGHT));
-    assert_eq!(install_nights(&year).len(), 191);
-    assert_eq!(gap_figures(&gaps(&year)), (190, 362, 17));
+    assert_eq!(install_nights(&year).len(), 162);
+    assert_eq!(gap_figures(&gaps(&year)), (161, 362, 24));
 }
 
 /// Under the rules as shipped, a release of the desktop holds back only
-/// itself and what depends on it, so something installs on 306 of the 366
-/// nights, 1.19 days apart on average (363 over 305). What still holds
-/// everything is a new series of glibc, systemd or mkinitcpio: each holds
-/// the whole update, kernels and all, for its 7 days and the day after,
-/// which makes the longest gap 8 days and 59 nights on which nothing
-/// installs.
+/// itself and what depends on it, so something installs on 295 of the 366
+/// nights, 1.23 days apart on average (363 over 294). What still holds
+/// everything is a new series of glibc, systemd or mkinitcpio: the
+/// whole update waits, kernels and all, on 70 nights, and at most 9 days
+/// pass between installs.
 #[test]
 fn only_the_base_of_the_system_holds_everything() {
     let everything_waits = YEAR
@@ -223,16 +219,16 @@ fn only_the_base_of_the_system_holds_everything() {
             })
         })
         .count();
-    assert_eq!(install_nights(&YEAR).len(), 306);
-    assert_eq!(gap_figures(&gaps(&YEAR)), (305, 363, 8));
-    assert_eq!(everything_waits, 59);
+    assert_eq!(install_nights(&YEAR).len(), 295);
+    assert_eq!(gap_figures(&gaps(&YEAR)), (294, 363, 9));
+    assert_eq!(everything_waits, 70);
 }
 
 /// How long the machine went without a newer kernel it could have had: one
 /// in the repositories or among the archive's last three, with no open
 /// report naming it, counted from when it was offered. It waits its 14 days,
 /// and a series of glibc, systemd or mkinitcpio can hold everything until
-/// the next install, at most 8 days later, so 22 at most. A walkback that
+/// the next install, at most 9 days later, so 23 at most. A walkback that
 /// left the driver's 32-bit libraries behind, which need its exact version,
 /// would take longer. Builds an open report names wait while it is open,
 /// which this leaves out.
@@ -436,11 +432,11 @@ const REPORTS: [(&str, u64, i64); 61] = [
 ];
 
 /// The rules never install a kernel or driver build while an open issue in
-/// the tracker reports that it does not boot. The machine installed 10
+/// the tracker reports that it does not boot. The machine installed 9
 /// builds before a report named them, each more than 14 days after the
-/// build: the wait can only catch what is reported within it. 7.0.0-1 and
-/// 7.0.1-1 installed before #843 named the 7.0 series, #831 having closed
-/// the day it opened. 7.1.3-2 and NVIDIA's 610.43.03-1 installed on
+/// build: the wait can only catch what is reported within it. 7.0.0-1
+/// installed before #843 named the 7.0 series, #831 having closed the day it
+/// opened. 7.1.3-2 and NVIDIA's 610.43.03-1 installed on
 /// 2026-07-22, a day before #940 named them with lts 6.18.38, 15 days
 /// after their builds. 7.1.8-1 installed before #1007 named it, lts
 /// 6.18.55-1 before #1103, and #1117 named 7.2.6-1 43 days after its build.
@@ -483,7 +479,6 @@ fn no_build_installs_while_a_report_names_it() {
         before_reports,
         [
             "linux-cachyos 7.0.0-1",
-            "linux-cachyos 7.0.1-1",
             "linux-cachyos 7.1.3-1",
             "linux-cachyos 7.1.3-2",
             "linux-cachyos 7.1.8-1",

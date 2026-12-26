@@ -12,6 +12,7 @@ mod error;
 mod foreign;
 mod gateiron;
 pub mod hardware;
+pub mod offered;
 pub mod pacman;
 pub mod plan;
 pub mod planner;

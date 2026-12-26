@@ -3,10 +3,19 @@
 
 //! The release rule: a new series of a watched package waits until it has
 //! been out a while, and so does any new build of one, a little less.
+//!
+//! A series counts as out from when this machine was first offered it, if
+//! that is later: the wait is for what others run into, and few run Arch's
+//! testing repositories, where a series may have spent its first weeks. A
+//! build counts from its own date alone. Avoid having it wait from when it
+//! was offered too: a machine that is on once a week could be offered
+//! another build each time and never install one, where a series keeps its
+//! date through every build of it.
 
 use super::graph::{Graph, Node};
 use super::values::{DirectoryUrl, GroupPattern};
 use super::{days, pkgver};
+use crate::offered::FirstOffered;
 use crate::plan::HoldReason;
 use crate::sources::History;
 use serde::Deserialize;
@@ -16,7 +25,8 @@ use std::num::NonZeroUsize;
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct ReleaseRules {
-    /// Days from a series' first appearance before it may install.
+    /// Days a series is out, and offered to this machine, before it may
+    /// install.
     pub(super) series_wait_days: u32,
     /// Days from a build's date before it may install.
     pub(super) build_wait_days: u32,
@@ -61,23 +71,41 @@ impl ReleaseRules {
         self.groups.iter().any(|pattern| pattern.matches(group))
     }
 
+    /// Notes in `offered` which series each watched package is offered in
+    /// `now`.
+    pub(super) fn note_offers(&self, graph: &Graph<'_>, offered: &mut FirstOffered, now: i64) {
+        let offers = graph.nodes().filter_map(|node| {
+            let watched = self.packages.get(node.name())?;
+            let series = series(&node.offer().package.version, watched.series.get());
+            Some((node.name().to_owned(), series))
+        });
+        offered.update(offers, now);
+    }
+
     /// Holds each watched package that begins a series, or is a build, that
     /// has not been out long enough.
     pub(super) fn nominate(
         &self,
         graph: &Graph<'_>,
         history: &mut dyn History,
+        offered: &FirstOffered,
         now: i64,
         holds: &mut BTreeMap<String, HoldReason>,
     ) {
         for node in graph.nodes() {
-            if let Some(reason) = self.hold(node, history, now) {
+            if let Some(reason) = self.hold(node, history, offered, now) {
                 holds.entry(node.name().to_owned()).or_insert(reason);
             }
         }
     }
 
-    fn hold(&self, node: &Node<'_>, history: &mut dyn History, now: i64) -> Option<HoldReason> {
+    fn hold(
+        &self,
+        node: &Node<'_>,
+        history: &mut dyn History,
+        first_offered: &FirstOffered,
+        now: i64,
+    ) -> Option<HoldReason> {
         let watched = self.packages.get(node.name())?;
         let installed = node.installed_version()?;
         let package = &node.offer().package;
@@ -87,7 +115,8 @@ impl ReleaseRules {
         if offered != series(installed, parts) {
             let first_seen =
                 first_seen(history, node.name(), &offered, parts).unwrap_or(package.build_date);
-            let qualifies = first_seen + days(self.series_wait_days);
+            let since = first_offered.since(node.name(), &offered).unwrap_or(now);
+            let qualifies = first_seen.max(since) + days(self.series_wait_days);
             if now < qualifies && qualifies >= build_qualifies {
                 return Some(HoldReason::NewSeries {
                     series: offered,

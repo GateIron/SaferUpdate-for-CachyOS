@@ -331,7 +331,7 @@ impl Pkg {
 }
 
 /// The machine a test plans for.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Machine {
     installed: Vec<Pkg>,
     repos: Vec<(String, Vec<Pkg>)>,
@@ -401,9 +401,22 @@ impl Machine {
         self.plan_with(&Rules::default(), &mut Recorded::default())
     }
 
-    /// The plan for this machine by `rules`, reading `sources`.
+    /// The plan for this machine by `rules`, reading `sources`, when what
+    /// it is offered it has been for a year.
     pub fn plan_with(&self, rules: &Rules, sources: &mut Recorded) -> Plan {
-        self.plan_settled(rules, sources, &mut Local::default())
+        let mut local = self.offered_since(rules, days_ago(365));
+        self.plan_settled(rules, sources, &mut local)
+    }
+
+    /// What this machine has kept when it was first offered everything at
+    /// `date`, in seconds since the Unix epoch.
+    pub fn offered_since(&self, rules: &Rules, date: i64) -> Local {
+        let mut local = Local::default();
+        self.plan_at(rules, &mut Recorded::new(), &mut local, date);
+        Local {
+            first_offered: local.first_offered,
+            ..Local::default()
+        }
     }
 
     /// The plan for this machine by `rules`, reading `sources`, with what
@@ -656,7 +669,7 @@ impl Machine {
     /// databases written as pacman keeps them, and what its mirrors offer
     /// built as package files and served by `servers`, each a server with
     /// the speed it is held to, if any. `options` go in pacman.conf's
-    /// [options].
+    /// [options]. What it is offered it has been for long.
     pub fn sandbox(&self, servers: &[Option<u64>], options: &[&str]) -> Sandbox {
         let dir = tempfile::tempdir().expect("a temporary directory");
         // libalpm downloads as pacman's DownloadUser, which must reach the
@@ -709,9 +722,19 @@ impl Machine {
             }
         }
         fs::write(path("pacman.conf"), conf).unwrap();
+        let target = target_in(dir.path());
+        let mirrored = Self {
+            repos: self.mirrors.clone(),
+            ..self.clone()
+        };
+        mirrored
+            .offered_since(&Rules::default(), CREATED)
+            .first_offered
+            .save(&target.first_offered())
+            .unwrap();
         Sandbox {
-            target: target_in(dir.path()),
             dir,
+            target,
             servers,
         }
     }

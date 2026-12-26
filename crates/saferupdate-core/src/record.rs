@@ -127,6 +127,25 @@ pub struct Held {
 }
 
 impl LastRun {
+    /// The record of a run refused at `at`, in seconds since the Unix
+    /// epoch, before it changed or planned anything, for the reason `why`.
+    #[must_use]
+    pub fn refused(at: u64, why: String) -> Self {
+        Self {
+            format_version: FORMAT_VERSION,
+            started: at,
+            finished: at,
+            outcome: Outcome::Refused,
+            installed: Vec::new(),
+            removed: Vec::new(),
+            held: Vec::new(),
+            archived: Vec::new(),
+            errors: vec![why],
+            restart: false,
+            reviews: Vec::new(),
+        }
+    }
+
     /// What waited until it can be trusted, which a person may install
     /// sooner.
     #[must_use]

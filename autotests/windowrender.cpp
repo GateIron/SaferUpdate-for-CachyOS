@@ -100,6 +100,12 @@ const QList<State> states{
          mock.setPlan(u"ready.plan.json"_s);
          mock.setLastRun(u"failed.last-run.json"_s);
      }},
+    {"settings-problem",
+     [](MockService &mock) {
+         mock.setPlan(u"ready.plan.json"_s);
+         mock.setSettingsProblem(
+             u"The settings in /etc/saferupdate.conf aren't valid: [boot] wait_dayz: unknown field `wait_dayz`, expected one of `wait_days`, `tracker`. Updates are paused until it is fixed."_s);
+     }},
     {"refused",
      [](MockService &mock) {
          mock.setPlan(u"ready.plan.json"_s);

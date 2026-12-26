@@ -89,7 +89,7 @@ fn serve(args: Args) -> Result<()> {
             sandbox: true,
             aur_git: None,
         },
-        rules: Rules::from_files(Rules::DEFAULTS.as_ref(), &args.config)?,
+        config: args.config,
         cache_dir: args.cache_dir,
         timer: Timer::new(args.units),
     };

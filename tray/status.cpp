@@ -19,6 +19,7 @@ Status::Status(ServiceClient *client, Plan *plan, LastRun *lastRun, RunProgress 
 {
     connect(client, &ServiceClient::stateChanged, this, &Status::changed);
     connect(client, &ServiceClient::restartNeededChanged, this, &Status::changed);
+    connect(client, &ServiceClient::settingsProblemChanged, this, &Status::changed);
     connect(plan, &Plan::changed, this, &Status::changed);
     connect(lastRun, &LastRun::changed, this, &Status::changed);
     connect(progress, &RunProgress::changed, this, &Status::changed);
@@ -37,6 +38,9 @@ Status::Kind Status::kind() const
     case ServiceClient::State::RankingMirrors:
     case ServiceClient::State::TestingMirrors:
         break;
+    }
+    if (!m_client->settingsProblem().isEmpty()) {
+        return Kind::Problem;
     }
     // A failure stands until a later check, which plans afresh, shows
     // where things are now; the window keeps the failed run's record.
@@ -84,6 +88,9 @@ QString Status::summary() const
     case Kind::RestartNeeded:
         return i18nc("@info:status", "Restart to finish the update");
     case Kind::Problem:
+        if (!m_client->settingsProblem().isEmpty()) {
+            return i18nc("@info:status", "Updates are paused: the settings aren't valid");
+        }
         return m_lastRun->outcome() == LastRun::Outcome::Refused ? i18nc("@info:status", "The last update was refused")
                                                                  : i18nc("@info:status", "The last update failed");
     }

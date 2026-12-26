@@ -101,13 +101,12 @@ pub enum Error {
         source: io::Error,
     },
     /// A file of rules does not describe the rules.
-    #[error("the rules in {} are not valid", path.display())]
+    #[error("the rules in {} are not valid: {why}", path.display())]
     RulesInvalid {
         /// The file.
         path: PathBuf,
-        /// What is wrong with it.
-        #[source]
-        source: toml::de::Error,
+        /// What is wrong with it, and where: the line, or the key.
+        why: String,
     },
 }
 

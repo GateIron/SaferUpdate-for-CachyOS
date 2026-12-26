@@ -199,8 +199,23 @@ probation_days = 90
 # keyring, the packages wait too. One listed here never updates from the
 # AUR, whatever has its name there. saferupdate is listed once its
 # repository is public: a private one's releases need signing in.
+#
+# GateIron Releases, A4AF 4B18 3171 151D CACE CD64 ABAD 5DE9 E09E 9D42,
+# expires on 2029-12-25; from then, releases it signed wait as unsigned. To
+# rotate it, add the new key beside this one and sign with the new; this one
+# goes once no release it signed is current.
 [gateiron]
-keys = ""
+keys = """
+-----BEGIN PGP PUBLIC KEY BLOCK-----
+
+mDMEay9vLxYJKwYBBAHaRw8BAQdAaJktpznvYfvAkpeTNEXnpe1mqYvbAuAWJEJw
+Ssh4zXW0EUdhdGVJcm9uIFJlbGVhc2VziJYEExYKAD4WIQSkr0sYMXEVHcrOzWSr
+rV3p4J6dQgUCay9vLwIbAwUJBaOagAULCQgHAgYVCgkICwIEFgIDAQIeAQIXgAAK
+CRCrrV3p4J6dQgD4AQCsVovMN8Ko97Z/MKUDvqKMo0qZDS3fW+uF2C1bFBPEIgD9
+H4+I0K7hDYiInWauP7xRErLeuWrmOKGXVR7vsNF/KAQ=
+=Y9AY
+-----END PGP PUBLIC KEY BLOCK-----
+"""
 packages = [
     { name = "logout-screen-plus", url = "https://github.com/GateIron/Logout-Screen-Plus/releases/latest/download/logout-screen-plus.pkg.tar.zst" },
 ]

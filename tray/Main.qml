@@ -18,6 +18,12 @@ Kirigami.ApplicationWindow {
     // Shown when asked for, not as the tray starts with the session.
     visible: false
 
+    onVisibleChanged: {
+        if (visible) {
+            root.backend.client.refresh();
+        }
+    }
+
     pageStack.initialPage: UpdatePage {
         backend: root.backend
         aboutData: root.aboutData

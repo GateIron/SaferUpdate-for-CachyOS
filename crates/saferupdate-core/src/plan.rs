@@ -489,9 +489,9 @@ pub enum HoldReason {
         /// When it may install, in seconds since the Unix epoch.
         qualifies: i64,
     },
-    /// Those who maintain it in the AUR took it over, or it was first
-    /// needed, new to the machine, not long ago, and this build of it is
-    /// new: each waits as the first did.
+    /// Those who maintain it in the AUR took it over, it was first needed,
+    /// new to the machine, or SaferUpdate first saw it, not long ago, and
+    /// this build of it is new: each waits as the first did.
     OnProbation {
         /// Since when, in seconds since the Unix epoch.
         since: i64,
@@ -760,16 +760,16 @@ impl fmt::Display for HoldReason {
             ),
             Self::OnProbation { since, qualifies } => write!(
                 f,
-                "it changed hands or was new to this computer on {}, so each new build of it \
-                 waits; this one installs by itself from {}",
+                "it changed hands, was new to this computer, or was first seen by SaferUpdate \
+                 on {}, so each new build of it waits; this one installs by itself from {}",
                 Moment(*since),
                 Moment(*qualifies)
             ),
             Self::Flagged { since } => write!(
                 f,
-                "it changed hands or was new to this computer not long ago, and is flagged in \
-                 the AUR since {}, which can warn that it is harmful; it waits until the flag is \
-                 cleared",
+                "it changed hands, was new to this computer, or was first seen by SaferUpdate not \
+                 long ago, and is flagged in the AUR since {}, which can warn that it is harmful; \
+                 it waits until the flag is cleared",
                 Moment(*since)
             ),
             Self::AurUnread { dependency } => write!(

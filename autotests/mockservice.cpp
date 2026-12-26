@@ -72,6 +72,11 @@ bool MockService::restartNeeded() const
     return m_restartNeeded;
 }
 
+QString MockService::settingsProblem() const
+{
+    return m_settingsProblem;
+}
+
 QStringList MockService::calls() const
 {
     return m_calls;
@@ -93,7 +98,8 @@ void MockService::reset()
     setScheduleState(false, u"03:00"_s);
     m_countdownEnds = 0;
     m_restartNeeded = false;
-    propertiesChanged({{u"CountdownEnds"_s, m_countdownEnds}, {u"RestartNeeded"_s, m_restartNeeded}});
+    m_settingsProblem.clear();
+    propertiesChanged({{u"CountdownEnds"_s, m_countdownEnds}, {u"RestartNeeded"_s, m_restartNeeded}, {u"SettingsProblem"_s, m_settingsProblem}});
 }
 
 void MockService::setState(const QString &state)
@@ -122,6 +128,17 @@ void MockService::setLastRunJustFinished(const QString &file, int secondsAgo)
     record[u"finished"_s] = now;
     m_lastRun = QString::fromUtf8(QJsonDocument(record).toJson(QJsonDocument::Compact));
     propertiesChanged({}, {u"LastRun"_s});
+}
+
+void MockService::setSettingsProblem(const QString &problem)
+{
+    m_settingsProblem = problem;
+    propertiesChanged({{u"SettingsProblem"_s, m_settingsProblem}});
+}
+
+void MockService::editSettings(const QString &problem)
+{
+    m_settingsProblem = problem;
 }
 
 void MockService::setRestartNeeded(bool needed)
@@ -258,6 +275,10 @@ bool MockService::admit(const QString &call)
 {
     m_calls << call;
     Q_EMIT callsChanged();
+    if (!m_settingsProblem.isEmpty()) {
+        sendErrorReply(u"com.gateiron.SaferUpdate1.Error.Refused"_s, m_settingsProblem);
+        return false;
+    }
     if (m_refusal.isEmpty()) {
         return true;
     }

@@ -107,7 +107,7 @@ void Tray::refresh()
     const ServiceClient *client = m_backend->client();
     const bool idle = client->state() == ServiceClient::State::Idle && !client->pending();
     m_check->setEnabled(idle);
-    m_update->setEnabled(idle && m_backend->plan()->readyCount() > 0);
+    m_update->setEnabled(idle && client->settingsProblem().isEmpty() && m_backend->plan()->readyCount() > 0);
 }
 
 #include "moc_tray.cpp"

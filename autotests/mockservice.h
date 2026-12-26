@@ -23,6 +23,7 @@ class MockService : public QObject, protected QDBusContext
     Q_PROPERTY(QString ScheduleTime READ scheduleTime)
     Q_PROPERTY(qulonglong CountdownEnds READ countdownEnds)
     Q_PROPERTY(bool RestartNeeded READ restartNeeded)
+    Q_PROPERTY(QString SettingsProblem READ settingsProblem)
 
     // Each call it was sent, such as "Update(true)", oldest first.
     Q_PROPERTY(QStringList calls READ calls NOTIFY callsChanged)
@@ -40,6 +41,7 @@ public:
     QString scheduleTime() const;
     qulonglong countdownEnds() const;
     bool restartNeeded() const;
+    QString settingsProblem() const;
     QStringList calls() const;
 
     // Idle, with no plan, no record, no restart needed, the schedule off at
@@ -52,6 +54,11 @@ public:
     // The record in file, as of a run that finished secondsAgo.
     Q_INVOKABLE void setLastRunJustFinished(const QString &file, int secondsAgo = 0);
     Q_INVOKABLE void setRestartNeeded(bool needed);
+    // Why updates are paused, which refuses every call, or empty.
+    Q_INVOKABLE void setSettingsProblem(const QString &problem);
+    // As the settings file edited by hand: the property changes, and no
+    // signal says so.
+    Q_INVOKABLE void editSettings(const QString &problem);
     Q_INVOKABLE void setScheduleState(bool enabled, const QString &time);
     Q_INVOKABLE void startCountdown(int seconds);
     Q_INVOKABLE void emitStep(const QString &step);
@@ -105,6 +112,7 @@ private:
     QString m_scheduleTime;
     qulonglong m_countdownEnds = 0;
     bool m_restartNeeded = false;
+    QString m_settingsProblem;
     QStringList m_calls;
     QString m_refusal;
     QDBusMessage m_running;

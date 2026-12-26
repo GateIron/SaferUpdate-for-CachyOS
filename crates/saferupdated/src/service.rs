@@ -21,8 +21,8 @@ use saferupdate_core::sources::Acknowledged;
 use saferupdate_core::web::Web;
 use std::fs;
 use std::io;
-use std::path::PathBuf;
-use std::sync::{Arc, mpsc};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::time::{SystemTime, UNIX_EPOCH};
 use zbus::message::Header;
 use zbus::object_server::SignalEmitter;
@@ -31,10 +31,18 @@ use zbus::{Connection, interface};
 /// Where the service finds the system and keeps its own state.
 pub struct Settings {
     pub target: Target,
-    pub rules: Rules,
+    /// The administrator's changes to the rules, read at every call.
+    pub config: PathBuf,
     /// Where answers from the web are kept between runs.
     pub cache_dir: PathBuf,
     pub timer: Timer,
+}
+
+impl Settings {
+    /// The rules as the files give them now.
+    fn rules(&self) -> Result<Rules, saferupdate_core::Error> {
+        Rules::from_files(Path::new(Rules::DEFAULTS), &self.config)
+    }
 }
 
 /// com.gateiron.SaferUpdate1.
@@ -42,6 +50,8 @@ pub struct Service {
     settings: Arc<Settings>,
     lifetime: Lifetime,
     activity: Activity,
+    /// Why updates are paused, as last told: empty while the rules are valid.
+    paused: Mutex<String>,
 }
 
 #[interface(name = "com.gateiron.SaferUpdate1")]
@@ -53,8 +63,9 @@ impl Service {
         #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
     ) -> Result<(), Error> {
         let _call = self.admit(connection, &header, Action::Check).await?;
+        let rules = self.rules(&emitter).await?;
         let operation = self.begin(State::Checking, &emitter).await?;
-        let planned = self.make_plan(&operation, &emitter).await;
+        let planned = self.make_plan(&operation, &emitter, rules).await;
         self.end(operation, &emitter).await;
         planned.map(drop)
     }
@@ -67,10 +78,11 @@ impl Service {
         #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
     ) -> Result<(), Error> {
         let _call = self.admit(connection, &header, Action::Update).await?;
+        let rules = self.rules(&emitter).await?;
         let rules = if skip_wait {
-            self.settings.rules.without_time_waits()
+            rules.without_time_waits()
         } else {
-            self.settings.rules.clone()
+            rules
         };
         let operation = self.begin(State::Updating, &emitter).await?;
         let installed = self.install(&operation, &emitter, rules, Vec::new()).await;
@@ -124,12 +136,17 @@ impl Service {
         #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
     ) -> Result<String, Error> {
         let _call = self.admit(connection, &header, Action::RunSchedule).await?;
+        let rules = match self.rules(&emitter).await {
+            Err(Error::Refused(why)) => return Err(self.refused_run(why, &emitter).await),
+            loaded => loaded?,
+        };
         let settings = Arc::clone(&self.settings);
+        let catch_up = rules.catch_up_after();
         let due = blocking::unblock(move || {
             settings.timer.setting().due(
                 &ZonedDateTime::now(),
                 last_update(&settings.target),
-                settings.rules.catch_up_after(),
+                catch_up,
             )
         })
         .await;
@@ -137,7 +154,9 @@ impl Service {
             return Ok("not_due".to_owned());
         }
         let operation = self.begin(State::Checking, &emitter).await?;
-        let outcome = self.scheduled(&operation, connection, &emitter).await;
+        let outcome = self
+            .scheduled(&operation, connection, &emitter, rules)
+            .await;
         self.end(operation, &emitter).await;
         outcome.map(str::to_owned)
     }
@@ -149,14 +168,12 @@ impl Service {
         #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
     ) -> Result<(), Error> {
         let _call = self.admit(connection, &header, Action::RankMirrors).await?;
+        let rules = self.rules(&emitter).await?;
         let operation = self.begin(State::RankingMirrors, &emitter).await?;
         let ranked = self
-            .work(
-                &operation,
-                &emitter,
-                self.settings.rules.clone(),
-                |update, _| update.rank_mirrors(),
-            )
+            .work(&operation, &emitter, rules, |update, _| {
+                update.rank_mirrors()
+            })
             .await;
         self.end(operation, &emitter).await;
         Ok(ranked?)
@@ -169,14 +186,12 @@ impl Service {
         #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
     ) -> Result<(), Error> {
         let _call = self.admit(connection, &header, Action::TestMirrors).await?;
+        let rules = self.rules(&emitter).await?;
         let operation = self.begin(State::TestingMirrors, &emitter).await?;
         let tested = self
-            .work(
-                &operation,
-                &emitter,
-                self.settings.rules.clone(),
-                |update, web| update.test_mirrors(web.sources()).map(drop),
-            )
+            .work(&operation, &emitter, rules, |update, web| {
+                update.test_mirrors(web.sources()).map(drop)
+            })
             .await;
         self.end(operation, &emitter).await;
         Ok(tested?)
@@ -187,12 +202,13 @@ impl Service {
         ids: Vec<String>,
         #[zbus(header)] header: Header<'_>,
         #[zbus(connection)] connection: &Connection,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
     ) -> Result<(), Error> {
         let _call = self
             .admit(connection, &header, Action::AcknowledgeNews)
             .await?;
         let target = self.settings.target.clone();
-        let window = self.settings.rules.news_window();
+        let window = self.rules(&emitter).await?.news_window();
         blocking::unblock(move || {
             let plan = Plan::read(&target.plan())
                 .map_err(|error| Error::failed("cannot read the plan", error.to_string()))?;
@@ -228,16 +244,14 @@ impl Service {
                 "nothing was named to install".to_owned(),
             ));
         }
+        let rules = self.rules(&emitter).await?;
         let operation = self.begin(State::Updating, &emitter).await?;
         // Read once the operation is running, so that no check changes
         // what waits between this and the update.
         let target = self.settings.target.clone();
         let set_aside = blocking::unblock(move || set_aside(&target)).await;
         let installed = match set_aside.map(|now| changed_since_shown(&approved, &now)) {
-            Ok(None) => {
-                self.install(&operation, &emitter, self.settings.rules.clone(), approved)
-                    .await
-            }
+            Ok(None) => self.install(&operation, &emitter, rules, approved).await,
             Ok(Some(changed)) => Err(changed),
             Err(error) => Err(error),
         };
@@ -253,14 +267,10 @@ impl Service {
         #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
     ) -> Result<String, Error> {
         let _call = self.admit(connection, &header, Action::Finish).await?;
+        let rules = self.rules(&emitter).await?;
         let operation = self.begin(State::Updating, &emitter).await?;
         let record = self
-            .work(
-                &operation,
-                &emitter,
-                self.settings.rules.clone(),
-                |update, _| update.finish(),
-            )
+            .work(&operation, &emitter, rules, |update, _| update.finish())
             .await;
         let outcome = match record {
             None => Ok("nothing"),
@@ -284,14 +294,10 @@ impl Service {
         #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
     ) -> Result<bool, Error> {
         let _call = self.admit(connection, &header, Action::Discard).await?;
+        let rules = self.rules(&emitter).await?;
         let operation = self.begin(State::Updating, &emitter).await?;
         let discarded = self
-            .work(
-                &operation,
-                &emitter,
-                self.settings.rules.clone(),
-                |update, _| update.discard(),
-            )
+            .work(&operation, &emitter, rules, |update, _| update.discard())
             .await;
         self.end(operation, &emitter).await;
         Ok(discarded?)
@@ -338,15 +344,30 @@ impl Service {
     async fn restart_needed(&self) -> bool {
         let settings = Arc::clone(&self.settings);
         blocking::unblock(move || {
+            // While the settings are not valid, the shipped rules name what
+            // starts the machine: the kernel alone would hide a driver
+            // installed since, and the settings' problem is told elsewhere.
+            let rules = settings.rules().unwrap_or_default();
             settings
                 .target
-                .restart_needed(&settings.rules)
+                .restart_needed(&rules)
                 .unwrap_or_else(|error| {
                     eprintln!("cannot tell whether a restart is needed: {}", chain(&error));
                     false
                 })
         })
         .await
+    }
+
+    /// Why updates are paused, read afresh: empty while the rules are valid.
+    #[zbus(property)]
+    async fn settings_problem(&self) -> String {
+        let settings = Arc::clone(&self.settings);
+        let problem = blocking::unblock(move || settings.rules().err().map(|error| paused(&error)))
+            .await
+            .unwrap_or_default();
+        problem.clone_into(&mut self.paused.lock().unwrap_or_else(PoisonError::into_inner));
+        problem
     }
 
     #[zbus(signal)]
@@ -387,7 +408,50 @@ impl Service {
             settings: Arc::new(settings),
             lifetime,
             activity,
+            paused: Mutex::new(String::new()),
         }
+    }
+
+    /// The rules as the files give them now, read at each call so that a
+    /// file put right counts at once, and refused while they are not
+    /// valid. The shipped rules never stand in: a setting written to make
+    /// updates stricter would go unheeded. A change in why updates are
+    /// paused is told through `SettingsProblem`.
+    async fn rules(&self, emitter: &SignalEmitter<'_>) -> Result<Rules, Error> {
+        let settings = Arc::clone(&self.settings);
+        let loaded = blocking::unblock(move || settings.rules()).await;
+        let problem = loaded.as_ref().err().map(paused).unwrap_or_default();
+        let changed = {
+            let mut told = self.paused.lock().unwrap_or_else(PoisonError::into_inner);
+            let changed = *told != problem;
+            told.clone_from(&problem);
+            changed
+        };
+        if changed {
+            let _ = self.settings_problem_changed(emitter).await;
+        }
+        loaded.map_err(|_| Error::Refused(problem))
+    }
+
+    /// Keeps the record of a scheduled run refused for `why` before it
+    /// planned anything, so that the last run tells why nothing installed,
+    /// and gives the refusal.
+    async fn refused_run(&self, why: String, emitter: &SignalEmitter<'_>) -> Error {
+        let record = LastRun::refused(now(), why.clone());
+        let path = self.settings.target.last_run();
+        match blocking::unblock(move || record.write(&path)).await {
+            Ok(()) => {
+                let _ = self.last_run_invalidate(emitter).await;
+            }
+            Err(error) => {
+                let _ = Self::warning(
+                    emitter,
+                    &format!("cannot keep the record of the run: {error}"),
+                )
+                .await;
+            }
+        }
+        Error::Refused(why)
     }
 
     /// Counts the call as running, and asks polkit whether its caller may
@@ -431,33 +495,29 @@ impl Service {
         &self,
         operation: &Operation,
         emitter: &SignalEmitter<'_>,
+        rules: Rules,
     ) -> Result<Plan, Error> {
         let plan = self
-            .work(
-                operation,
-                emitter,
-                self.settings.rules.clone(),
-                |update, web| {
-                    let mut plan = update.plan(web.sources())?;
-                    // What the rules already warned of, with what came of it,
-                    // is not said twice.
-                    let unsaid: Vec<String> = web
-                        .unavailable()
-                        .into_iter()
-                        .filter(|unavailable| {
-                            !plan
-                                .warnings()
-                                .iter()
-                                .any(|warning| warning.contains(&unavailable.location))
-                        })
-                        .map(|unavailable| chain(unavailable))
-                        .collect();
-                    for warning in unsaid {
-                        plan.warn(warning);
-                    }
-                    Ok::<_, saferupdate_core::Error>(plan)
-                },
-            )
+            .work(operation, emitter, rules.clone(), |update, web| {
+                let mut plan = update.plan(web.sources())?;
+                // What the rules already warned of, with what came of it,
+                // is not said twice.
+                let unsaid: Vec<String> = web
+                    .unavailable()
+                    .into_iter()
+                    .filter(|unavailable| {
+                        !plan
+                            .warnings()
+                            .iter()
+                            .any(|warning| warning.contains(&unavailable.location))
+                    })
+                    .map(|unavailable| chain(unavailable))
+                    .collect();
+                for warning in unsaid {
+                    plan.warn(warning);
+                }
+                Ok::<_, saferupdate_core::Error>(plan)
+            })
             .await?;
         let path = self.settings.target.plan();
         plan.write(&path).map_err(|error| {
@@ -529,15 +589,16 @@ impl Service {
         operation: &Operation,
         connection: &Connection,
         emitter: &SignalEmitter<'_>,
+        rules: Rules,
     ) -> Result<&'static str, Error> {
-        let plan = self.make_plan(operation, emitter).await?;
+        let plan = self.make_plan(operation, emitter, rules.clone()).await?;
         if !plan.installs_anything() {
             return Ok("nothing_to_install");
         }
         // Should logind not answer, a countdown nobody sees costs only its
         // seconds, while an update nobody could postpone costs more.
         if logind::anyone_signed_in(connection).await.unwrap_or(true) {
-            let countdown = self.settings.rules.countdown();
+            let countdown = rules.countdown();
             let ending = operation.count_down(now() + countdown.as_secs());
             let _ = self.state_changed(emitter).await;
             let _ = self.countdown_ends_changed(emitter).await;
@@ -557,10 +618,7 @@ impl Service {
         }
         self.moved_on(operation, State::Updating, emitter).await;
         Ok(
-            match self
-                .install(operation, emitter, self.settings.rules.clone(), Vec::new())
-                .await?
-            {
+            match self.install(operation, emitter, rules, Vec::new()).await? {
                 Outcome::Installed => "updated",
                 Outcome::Finished => "finished",
                 Outcome::Interrupted => "interrupted",
@@ -606,6 +664,32 @@ impl Service {
         .await;
         forwarding.await;
         result
+    }
+}
+
+/// Why updates are paused while the rules cannot be loaded, for `error`.
+/// The shipped rules are put right by reinstalling, not by editing them.
+fn paused(error: &saferupdate_core::Error) -> String {
+    let (path, why) = match error {
+        saferupdate_core::Error::RulesInvalid { path, why } => {
+            (path, format!("aren't valid: {why}"))
+        }
+        saferupdate_core::Error::RulesUnreadable { path, source } => {
+            (path, format!("can't be read: {source}"))
+        }
+        other => return format!("{}. Updates are paused until it is fixed.", chain(other)),
+    };
+    if path == Path::new(Rules::DEFAULTS) {
+        format!(
+            "The rules saferupdate ships in {} {why}. Updates are paused until saferupdate is \
+             reinstalled.",
+            path.display()
+        )
+    } else {
+        format!(
+            "The settings in {} {why}. Updates are paused until it is fixed.",
+            path.display()
+        )
     }
 }
 
@@ -720,4 +804,30 @@ fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |since| since.as_secs())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::paused;
+    use saferupdate_core::Error;
+    use saferupdate_core::rules::Rules;
+
+    #[test]
+    fn broken_shipped_rules_are_put_right_by_reinstalling() {
+        let invalid = |path: &str| Error::RulesInvalid {
+            path: path.into(),
+            why: "line 3: expected `=`".to_owned(),
+        };
+
+        assert_eq!(
+            paused(&invalid(Rules::DEFAULTS)),
+            "The rules saferupdate ships in /usr/share/saferupdate/rules.toml aren't valid: \
+             line 3: expected `=`. Updates are paused until saferupdate is reinstalled."
+        );
+        assert_eq!(
+            paused(&invalid("/etc/saferupdate.conf")),
+            "The settings in /etc/saferupdate.conf aren't valid: line 3: expected `=`. Updates \
+             are paused until it is fixed."
+        );
+    }
 }

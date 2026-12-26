@@ -102,6 +102,10 @@ mod client {
         #[zbus(property)]
         fn schedule_time(&self) -> zbus::Result<String>;
 
+        /// Why updates are paused, or empty.
+        #[zbus(property)]
+        fn settings_problem(&self) -> zbus::Result<String>;
+
         /// When the countdown ends, in seconds since the Unix epoch, or 0.
         #[zbus(property)]
         fn countdown_ends(&self) -> zbus::Result<u64>;

@@ -193,19 +193,22 @@ impl Rules {
     /// one, a key the rules do not have, or a value of the wrong kind.
     pub fn from_files(defaults: &Path, overrides: &Path) -> Result<Self, Error> {
         let text = read(defaults)?.unwrap_or_else(|| BUILT_IN.to_owned());
-        let mut table = parse(defaults, &text)?;
-        let rules = Self::from_table(defaults, table.clone())?;
+        let defaults_table = parse(defaults, &text)?;
+        let rules =
+            Self::deserialize(defaults_table.clone()).map_err(|error| Error::RulesInvalid {
+                path: defaults.to_owned(),
+                why: error.message().to_owned(),
+            })?;
         let Some(text) = read(overrides)? else {
             return Ok(rules);
         };
-        merge(&mut table, parse(overrides, &text)?);
-        Self::from_table(overrides, table)
-    }
-
-    fn from_table(path: &Path, table: toml::Table) -> Result<Self, Error> {
-        Self::deserialize(table).map_err(|source| Error::RulesInvalid {
-            path: path.to_owned(),
-            source,
+        let overriding = parse(overrides, &text)?;
+        let mut table = defaults_table.clone();
+        merge(&mut table, overriding.clone());
+        Self::deserialize(table).map_err(|error| Error::RulesInvalid {
+            path: overrides.to_owned(),
+            why: wrong_key(&defaults_table, &overriding)
+                .unwrap_or_else(|| error.message().to_owned()),
         })
     }
 
@@ -368,7 +371,7 @@ impl Rules {
     }
 
     /// The keys GateIron's releases must be signed with, as gpgv reads a
-    /// keyring: none until GateIron has one. Temporary.
+    /// keyring.
     pub(crate) fn gateiron_keys(&self) -> &[u8] {
         self.gateiron.keys.packets()
     }
@@ -471,10 +474,83 @@ fn read(path: &Path) -> Result<Option<String>, Error> {
 }
 
 fn parse(path: &Path, text: &str) -> Result<toml::Table, Error> {
-    text.parse().map_err(|source| Error::RulesInvalid {
-        path: path.to_owned(),
-        source,
+    text.parse().map_err(|error: toml::de::Error| {
+        let message = error.message().trim_end().to_owned();
+        Error::RulesInvalid {
+            path: path.to_owned(),
+            why: match error.span() {
+                Some(span) => {
+                    let line = text[..span.start.min(text.len())].matches('\n').count() + 1;
+                    format!("line {line}: {message}")
+                }
+                None => message,
+            },
+        }
     })
+}
+
+/// The first key of `overrides` that the rules refuse on its own over
+/// `defaults`, and why, as a person finds it in the file: a whole table
+/// deserialized at once tells what is wrong but not where.
+fn wrong_key(defaults: &toml::Table, overrides: &toml::Table) -> Option<String> {
+    let mut keys = Vec::new();
+    leaves(overrides, &mut Vec::new(), &mut keys);
+    keys.into_iter().find_map(|(path, value)| {
+        let mut table = defaults.clone();
+        merge(&mut table, single(&path, value));
+        let error = Rules::deserialize(table).err()?;
+        if let Some(section) = unknown_section(defaults, &path) {
+            return Some(format!("unknown section [{section}]"));
+        }
+        let (key, sections) = path.split_last()?;
+        let place = if sections.is_empty() {
+            (*key).to_owned()
+        } else {
+            format!("[{}] {key}", sections.join("."))
+        };
+        Some(format!("{place}: {}", error.message()))
+    })
+}
+
+/// The first table on the way to the key at `path` that `defaults` lacks,
+/// such as `bootx`: every section the rules know is in the defaults.
+fn unknown_section(defaults: &toml::Table, path: &[&str]) -> Option<String> {
+    let (_, sections) = path.split_last()?;
+    let mut table = defaults;
+    for (depth, section) in sections.iter().enumerate() {
+        match table.get(*section) {
+            Some(toml::Value::Table(inner)) => table = inner,
+            _ => return Some(sections[..=depth].join(".")),
+        }
+    }
+    None
+}
+
+/// Each key of `table` that holds a value rather than a table, by its path.
+fn leaves<'t>(
+    table: &'t toml::Table,
+    path: &mut Vec<&'t str>,
+    found: &mut Vec<(Vec<&'t str>, &'t toml::Value)>,
+) {
+    for (key, value) in table {
+        path.push(key);
+        match value {
+            toml::Value::Table(inner) => leaves(inner, path, found),
+            value => found.push((path.clone(), value)),
+        }
+        path.pop();
+    }
+}
+
+/// A table holding `value` alone, at `path`.
+fn single(path: &[&str], value: &toml::Value) -> toml::Table {
+    path.iter()
+        .rev()
+        .fold(None, |inner: Option<toml::Table>, key| {
+            let value = inner.map_or_else(|| value.clone(), toml::Value::Table);
+            Some(toml::Table::from_iter([((*key).to_owned(), value)]))
+        })
+        .unwrap_or_default()
 }
 
 /// Puts each key of `overrides` in `table`, merging a table into a table
@@ -514,7 +590,9 @@ mod tests {
     use super::{BUILT_IN, Rules};
     use crate::Error;
     use std::fs;
+    use std::io::Write as _;
     use std::path::Path;
+    use std::process::{Command, Stdio};
 
     /// The rules from these files, written to a temporary directory; a file
     /// given as `None` does not exist.
@@ -531,6 +609,14 @@ mod tests {
             &path("rules.toml", defaults),
             &path("saferupdate.conf", overrides),
         )
+    }
+
+    /// Why loading was refused, as a person reads it.
+    fn rejected_why(result: Result<Rules, Error>) -> String {
+        match result {
+            Err(Error::RulesInvalid { why, .. }) => why,
+            other => panic!("the rules should be rejected, but loading gave {other:?}"),
+        }
     }
 
     fn rejected_path(result: Result<Rules, Error>) -> String {
@@ -585,6 +671,28 @@ mod tests {
         let result = rules_from(None, Some("[boot]\nwait_dayz = 21\n"));
 
         assert_eq!(rejected_path(result), "saferupdate.conf");
+    }
+
+    #[test]
+    fn what_is_rejected_names_the_key_or_the_line() {
+        let unknown = rules_from(
+            None,
+            Some("[schedule]\ncountdown_seconds = 30\n[boot]\nwait_dayz = 21\n"),
+        );
+        let wrong = rules_from(None, Some("[boot]\nwait_days = -1\n"));
+        let broken = rules_from(None, Some("[boot]\nwait_days 21\n"));
+        let section = rules_from(None, Some("[bootx]\nwait_days = 21\n"));
+
+        let unknown = rejected_why(unknown);
+        assert!(
+            unknown.starts_with("[boot] wait_dayz: unknown field `wait_dayz`"),
+            "{unknown}"
+        );
+        let wrong = rejected_why(wrong);
+        assert!(wrong.starts_with("[boot] wait_days: "), "{wrong}");
+        let broken = rejected_why(broken);
+        assert!(broken.starts_with("line 2: "), "{broken}");
+        assert_eq!(rejected_why(section), "unknown section [bootx]");
     }
 
     /// Titles no longer clear a build, so a setting naming what would is
@@ -709,14 +817,40 @@ mod tests {
     }
 
     #[test]
-    fn gateiron_s_list_ships_with_logout_screen_plus_and_no_key() {
+    fn gateiron_s_list_ships_with_logout_screen_plus_and_its_release_key() {
         let rules = Rules::default();
 
         let listed: Vec<&str> = rules.gateiron_packages().map(|(name, _)| name).collect();
         assert_eq!(listed, ["logout-screen-plus"]);
         // Its repository is private until it is published.
         assert!(!rules.is_gateiron("saferupdate"));
-        assert_eq!(rules.gateiron_keys(), b"");
+        // GateIron Releases, as gpg shows it.
+        assert_eq!(
+            fingerprint(rules.gateiron_keys()),
+            "a4af4b183171151dcacecd64abad5de9e09e9d42"
+        );
+    }
+
+    /// The fingerprint of the first key in `packets`, as RFC 4880 defines
+    /// a version 4 key's: the SHA-1 of its public-key packet's body, behind
+    /// 0x99 and the body's length in two bytes.
+    fn fingerprint(packets: &[u8]) -> String {
+        let (length, start) = match packets {
+            [0x98, length, ..] => (usize::from(*length), 2),
+            [0x99, high, low, ..] => (usize::from(u16::from_be_bytes([*high, *low])), 3),
+            _ => panic!("the keys do not start with a public-key packet"),
+        };
+        let mut hashed = vec![0x99];
+        hashed.extend(u16::try_from(length).unwrap().to_be_bytes());
+        hashed.extend(&packets[start..start + length]);
+        let mut sha1sum = Command::new("sha1sum")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        sha1sum.stdin.take().unwrap().write_all(&hashed).unwrap();
+        let output = sha1sum.wait_with_output().unwrap();
+        String::from_utf8(output.stdout).unwrap()[..40].to_owned()
     }
 
     #[test]

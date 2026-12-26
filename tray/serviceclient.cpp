@@ -176,6 +176,11 @@ bool ServiceClient::restartNeeded() const
     return m_restartNeeded;
 }
 
+QString ServiceClient::settingsProblem() const
+{
+    return m_settingsProblem;
+}
+
 QStringList ServiceClient::warnings() const
 {
     return m_warnings;
@@ -297,6 +302,9 @@ void ServiceClient::apply(const QVariantMap &properties)
         } else if (name == u"RestartNeeded" && value.toBool() != m_restartNeeded) {
             m_restartNeeded = value.toBool();
             Q_EMIT restartNeededChanged();
+        } else if (name == u"SettingsProblem" && value.toString() != m_settingsProblem) {
+            m_settingsProblem = value.toString();
+            Q_EMIT settingsProblemChanged();
         } else if (name == u"CountdownEnds") {
             const qulonglong seconds = value.toULongLong();
             const QDateTime ends = seconds == 0 ? QDateTime() : QDateTime::fromSecsSinceEpoch(qint64(seconds));
@@ -326,6 +334,11 @@ void ServiceClient::call(Operation operation, const QDBusPendingCall &pending, c
             if (succeeded) {
                 succeeded();
             }
+            return;
+        }
+        // The service says why before it replies, and the window shows it
+        // for as long as it holds.
+        if (!m_settingsProblem.isEmpty() && watcher->error().message() == m_settingsProblem) {
             return;
         }
         const QString message = describe(operation, watcher->error());

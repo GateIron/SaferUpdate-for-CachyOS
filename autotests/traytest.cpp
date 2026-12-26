@@ -210,6 +210,11 @@ private Q_SLOTS:
 
         m_mock->setPlan(u"ready.plan.json"_s);
         QTRY_VERIFY(update->isEnabled());
+        m_mock->setSettingsProblem(u"The settings in /etc/saferupdate.conf aren't valid."_s);
+        QTRY_VERIFY(!update->isEnabled());
+        QVERIFY(check->isEnabled());
+        m_mock->setSettingsProblem({});
+        QTRY_VERIFY(update->isEnabled());
         update->trigger();
         QTRY_COMPARE(m_mock->calls(), QStringList{u"Update(false)"_s});
         QTRY_VERIFY(!check->isEnabled());

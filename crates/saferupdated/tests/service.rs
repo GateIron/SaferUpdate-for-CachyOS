@@ -689,6 +689,61 @@ fn the_command_line_checks_and_shows_the_plan() {
     );
 }
 
+/// A settings file the rules refuse pauses updates, says why, and is
+/// never replaced by the shipped rules; put right, it counts at the next
+/// call, with the service still running.
+#[test]
+fn invalid_settings_pause_updates_until_they_are_put_right() {
+    let sandbox = editor_sandbox();
+    let running = Running::updating(&sandbox, 30, &[]);
+    let config = running.dir.path().join("saferupdate.conf");
+    let valid = fs::read_to_string(&config).unwrap();
+    fs::write(&config, format!("{valid}[boot]\nwait_dayz = 21\n")).unwrap();
+    let service = running.service();
+
+    let problem = service.settings_problem().unwrap();
+    let refused = service.check();
+    let scheduled = service.run_schedule();
+    let record: LastRun = serde_json::from_str(&service.last_run().unwrap()).unwrap();
+    let (code, _, said) = running.saferupdate(&["update"]);
+    fs::write(&config, valid).unwrap();
+    let (fixed, out, err) = running.saferupdate(&["check"]);
+
+    let start = format!(
+        "The settings in {} aren't valid: [boot] wait_dayz: unknown field `wait_dayz`",
+        config.display()
+    );
+    assert!(problem.starts_with(&start), "{problem}");
+    assert!(
+        problem.ends_with(". Updates are paused until it is fixed."),
+        "{problem}"
+    );
+    match refused {
+        Err(zbus::Error::MethodError(name, message, _)) => {
+            assert_eq!(name.as_str(), "com.gateiron.SaferUpdate1.Error.Refused");
+            assert_eq!(message.as_deref(), Some(problem.as_str()));
+        }
+        other => panic!("the check should be refused, but gave {other:?}"),
+    }
+    assert_eq!(
+        error_name(scheduled),
+        "com.gateiron.SaferUpdate1.Error.Refused"
+    );
+    assert_eq!(
+        (record.outcome, record.errors),
+        (Outcome::Refused, vec![problem.clone()]),
+        "the last run says why nothing installed"
+    );
+    assert_eq!(code, Some(1));
+    assert!(said.contains(&problem), "{said}");
+    assert_eq!(
+        (fixed, out.as_str()),
+        (Some(0), "editor 1-1 -> 2-1\n"),
+        "{err}"
+    );
+    assert_eq!(service.settings_problem().unwrap(), "");
+}
+
 #[test]
 fn the_command_line_turns_the_schedule_on_and_off() {
     let running = Running::idle(Policy::Allow);

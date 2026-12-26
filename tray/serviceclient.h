@@ -35,6 +35,8 @@ class ServiceClient : public QObject
     Q_PROPERTY(QDateTime countdownEnds READ countdownEnds NOTIFY countdownEndsChanged)
     // The computer runs older builds than are installed until it restarts.
     Q_PROPERTY(bool restartNeeded READ restartNeeded NOTIFY restartNeededChanged)
+    // Why updates are paused, as the service says it, or empty.
+    Q_PROPERTY(QString settingsProblem READ settingsProblem NOTIFY settingsProblemChanged)
     // What the service warned of during the last operation started here.
     Q_PROPERTY(QStringList warnings READ warnings NOTIFY warningsChanged)
     // A call made here has not had its reply yet, as while the password is asked for.
@@ -86,6 +88,7 @@ public:
     int scheduleTime() const;
     QDateTime countdownEnds() const;
     bool restartNeeded() const;
+    QString settingsProblem() const;
     QStringList warnings() const;
     bool pending() const;
     QString error() const;
@@ -101,6 +104,9 @@ public:
     // trusted, as they were shown, a plan's or a record's setAsideShown, in
     // an update of their own.
     Q_INVOKABLE void installSetAside(const QString &shown);
+    // Reads every property again, for what changes with no signal: the
+    // settings put right by hand.
+    Q_INVOKABLE void refresh();
 
 Q_SIGNALS:
     void stateChanged();
@@ -109,6 +115,7 @@ Q_SIGNALS:
     void scheduleChanged();
     void countdownEndsChanged();
     void restartNeededChanged();
+    void settingsProblemChanged();
     void warningsChanged();
     void pendingChanged();
     void errorChanged();
@@ -123,7 +130,6 @@ private Q_SLOTS:
     void onPropertiesChanged(const QString &interface, const QVariantMap &changed, const QStringList &invalidated);
 
 private:
-    void refresh();
     void read(const QString &property);
     void apply(const QVariantMap &properties);
     void call(Operation operation, const QDBusPendingCall &pending, const std::function<void()> &succeeded = {});
@@ -140,6 +146,7 @@ private:
     int m_scheduleTime = 0;
     QDateTime m_countdownEnds;
     bool m_restartNeeded = false;
+    QString m_settingsProblem;
     QStringList m_warnings;
     int m_pending = 0;
     QString m_error;

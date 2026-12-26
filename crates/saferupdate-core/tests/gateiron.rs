@@ -10,7 +10,7 @@ mod support;
 
 use saferupdate_core::plan::{Built, HoldReason, Origin, Plan, Status, Unsigned};
 use saferupdate_core::rules::Rules;
-use support::{Machine, Pkg, Recorded, Signer, days_ago, foreign, pkg};
+use support::{Machine, Pkg, Recorded, Signer, days_ago, foreign, pkg, rules_with};
 
 const LATEST: &str = "https://github.com/GateIron/Logout-Screen-Plus/releases/latest/download/logout-screen-plus.pkg.tar.zst";
 const RELEASE: &str = "https://github.com/GateIron/Logout-Screen-Plus/releases/download/v0.8.0/logout-screen-plus.pkg.tar.zst";
@@ -115,15 +115,28 @@ fn a_release_no_newer_than_the_package_is_not_downloaded() {
     assert_eq!(recorded.releases.downloads, 0);
 }
 
+/// As where the administrator takes the shipped key out.
 #[test]
 fn without_a_key_in_the_rules_every_release_waits_undownloaded() {
     let signer = Signer::new();
     let mut recorded = signed(&lsp(), &signer);
 
-    let plan = machine().plan_with(&Rules::default(), &mut recorded);
+    let plan = machine().plan_with(&rules_with("[gateiron]\nkeys = \"\"\n"), &mut recorded);
 
     assert_eq!(status(&plan), &unsigned(Unsigned::NoKey));
     assert_eq!(recorded.releases.downloads, 0);
+}
+
+/// The shipped key vouches for GateIron's releases alone: one signed by
+/// any other key waits.
+#[test]
+fn with_the_shipped_key_a_release_signed_by_another_waits() {
+    let signer = Signer::new();
+    let mut recorded = signed(&lsp(), &signer);
+
+    let plan = machine().plan_with(&Rules::default(), &mut recorded);
+
+    assert_eq!(status(&plan), &unsigned(Unsigned::BadSignature));
 }
 
 /// pacman would refuse the file, which no key in its keyring signed.

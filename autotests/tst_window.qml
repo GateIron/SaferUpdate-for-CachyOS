@@ -441,6 +441,30 @@ TestCase {
         compare(errors.type, Kirigami.MessageType.Information);
     }
 
+    function test_settingsProblem() {
+        waitForPlan("ready.plan.json");
+        const problem = "The settings in /etc/saferupdate.conf aren't valid: [boot] wait_dayz: unknown field `wait_dayz`. Updates are paused until it is fixed.";
+        verify(!item("settingsProblem").visible);
+        mock.setSettingsProblem(problem);
+        tryCompare(item("settingsProblem"), "visible", true);
+        compare(item("settingsProblem").text, problem);
+        compare(backend.status.kind, Status.Problem);
+        compare(backend.status.summary, "Updates are paused: the settings aren't valid");
+        verify(!item("updateButton").enabled);
+        verify(item("checkAction").enabled);
+        item("checkAction").trigger();
+        tryCompare(mock, "calls", ["Check"]);
+        tryCompare(backend.client, "pending", false);
+        verify(!item("callError").visible, "the reason is shown once, above");
+        // Put right by hand, which only reading again finds.
+        mock.editSettings("");
+        window.hide();
+        window.show();
+        tryCompare(item("settingsProblem"), "visible", false);
+        tryCompare(backend.status, "kind", Status.UpdatesReady);
+        verify(item("updateButton").enabled);
+    }
+
     function test_serviceWarnings() {
         const warnings = item("serviceWarnings");
         verify(!warnings.visible);

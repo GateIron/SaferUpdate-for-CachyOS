@@ -1197,9 +1197,13 @@ fn a_package_flagged_once_it_has_waited_waits_until_the_flag_is_cleared() {
     let plan = tool_machine().plan_at(&rules, &mut flagged, &mut local, WAITED);
     let cleared = tool_machine().plan_at(&rules, &mut tool_update(), &mut local, WAITED);
 
+    let reason = waits(&plan, "tool");
+    assert_eq!(*reason, HoldReason::Flagged { since: flagged_at });
     assert_eq!(
-        *waits(&plan, "tool"),
-        HoldReason::Flagged { since: flagged_at }
+        reason.to_string(),
+        "it changed hands, was new to this computer, or was first seen by SaferUpdate not long \
+         ago, and is flagged in the AUR since 2025-12-19 23:20 UTC, which can warn that it is \
+         harmful; it waits until the flag is cleared"
     );
     assert_eq!(*status(&cleared, "tool"), Status::Install);
 }
@@ -1278,8 +1282,9 @@ fn on_probation_each_new_build_waits_from_when_it_was_pushed() {
     );
     assert_eq!(
         reason.to_string(),
-        "it changed hands or was new to this computer on 2025-11-18 23:20 UTC, so each new build \
-         of it waits; this one installs by itself from 2025-12-31 23:20 UTC"
+        "it changed hands, was new to this computer, or was first seen by SaferUpdate on \
+         2025-11-18 23:20 UTC, so each new build of it waits; this one installs by itself from \
+         2025-12-31 23:20 UTC"
     );
 }
 

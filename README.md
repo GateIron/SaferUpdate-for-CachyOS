@@ -151,15 +151,23 @@ its revocation certificate is in the rules. pacman then loads the file as
 `pacman -U` does; where `LocalFileSigLevel` accepts only packages signed by
 a key in pacman's own keyring, the release waits instead. A release waits
 with any package it depends on that waits, and installs with the rest of
-the update, in the same transaction. While the rules give no key, these
-packages wait, and nothing is downloaded.
+the update, in the same transaction. The rules ship GateIron's release
+key (fingerprint `A4AF 4B18 3171 151D CACE CD64 ABAD 5DE9 E09E 9D42`,
+until 2029-12-25); should a configuration give none, these packages
+wait, and nothing is downloaded.
 
 ## Configuration
 
 The rules ship in `/usr/share/saferupdate/rules.toml`, which says what each
 one waits for and why. To change one, set only that key in
 `/etc/saferupdate.conf`, under the same table; a list given there replaces
-the shipped one whole. A key the rules do not know is an error, not ignored.
+the shipped one whole. A key the rules do not know is an error, not ignored:
+while the file holds one, or a value the rules refuse, updates and checks
+are paused, and the window, the tray, the command and the last run say
+which key and why. The shipped rules never stand in, so a setting written
+to make updates stricter is never passed over. The file is read again at
+each call, so the next check after it is put right runs. Should the
+shipped file itself be broken, reinstalling saferupdate puts it right.
 Without the shipped file, as when run from the source tree, the rules built
 into the program apply.
 

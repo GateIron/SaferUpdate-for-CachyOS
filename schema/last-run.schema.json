@@ -676,7 +676,7 @@
           ]
         },
         {
-          "description": "Those who maintain it in the AUR took it over, or it was first needed, new to the machine, not long ago, and this build of it is new: each waits as the first did.",
+          "description": "Those who maintain it in the AUR took it over, it was first needed, new to the machine, or SaferUpdate first saw it, not long ago, and this build of it is new: each waits as the first did.",
           "type": "object",
           "properties": {
             "kind": {

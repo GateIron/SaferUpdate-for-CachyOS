@@ -59,13 +59,26 @@ Kirigami.ScrollablePage {
         }
     ]
 
-    header: Kirigami.InlineMessage {
-        objectName: "callError"
-        position: Kirigami.InlineMessage.Position.Header
-        type: Kirigami.MessageType.Error
-        visible: page.client.error !== ""
-        text: page.client.error
-        showCloseButton: true
+    header: ColumnLayout {
+        spacing: 0
+
+        Kirigami.InlineMessage {
+            objectName: "settingsProblem"
+            Layout.fillWidth: true
+            position: Kirigami.InlineMessage.Position.Header
+            type: Kirigami.MessageType.Error
+            visible: page.client.settingsProblem !== ""
+            text: page.client.settingsProblem
+        }
+        Kirigami.InlineMessage {
+            objectName: "callError"
+            Layout.fillWidth: true
+            position: Kirigami.InlineMessage.Position.Header
+            type: Kirigami.MessageType.Error
+            visible: page.client.error !== ""
+            text: page.client.error
+            showCloseButton: true
+        }
     }
 
     Component {
@@ -139,7 +152,7 @@ Kirigami.ScrollablePage {
                     objectName: "installSetAside"
                     text: KI18n.i18nc("@action:button", "Install Now")
                     icon.name: "dialog-ok"
-                    enabled: !page.client.pending
+                    enabled: !page.client.pending && page.client.settingsProblem === ""
                     onTriggered: page.client.installSetAside(page.setAsideShown)
                 },
                 Kirigami.Action {
@@ -215,7 +228,7 @@ Kirigami.ScrollablePage {
                 text: KI18n.i18nc("@action:button", "Update")
                 icon.name: "system-software-update"
                 highlighted: true
-                enabled: !page.client.pending && (page.plan.readyCount > 0 || (skip.visible && skip.checked))
+                enabled: !page.client.pending && page.client.settingsProblem === "" && (page.plan.readyCount > 0 || (skip.visible && skip.checked))
                 onClicked: {
                     page.client.update(skip.visible && skip.checked);
                     skip.checked = false;
@@ -224,7 +237,8 @@ Kirigami.ScrollablePage {
             QQC2.ToolTip {
                 objectName: "updateBlocked"
                 text: page.client.pending ? KI18n.i18nc("@info:tooltip", "Waiting for an answer to the last request.")
-                                          : KI18n.i18nc("@info:tooltip", "Everything left waits for safety validation. Tick the box above to install it anyway.")
+                    : page.client.settingsProblem !== "" ? KI18n.i18nc("@info:tooltip", "Updates are paused until the settings are put right.")
+                    : KI18n.i18nc("@info:tooltip", "Everything left waits for safety validation. Tick the box above to install it anyway.")
                 visible: updateHover.hovered && !updateButton.enabled
                 delay: Kirigami.Units.toolTipDelay
             }

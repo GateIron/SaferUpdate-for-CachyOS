@@ -24,12 +24,6 @@ Comment=An update installed what takes effect once the computer restarts
 Action=Popup
 Urgency=Normal
 
-[Event/setAside]
-Name=Updates need your OK
-Comment=An update set aside packages from the AUR until someone approves them
-Action=Popup
-Urgency=Normal
-
 [Event/problem]
 Name=Update problem
 Comment=A check or an update failed, or was refused

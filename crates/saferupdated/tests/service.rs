@@ -726,7 +726,7 @@ fn the_command_line_approves_only_what_was_set_aside() {
     let running = Running::updating(&sandbox, 30, &[]);
     let nothing = (
         Some(0),
-        "Nothing waits for your approval.\n".to_owned(),
+        "Nothing from the AUR waits to be trusted.\n".to_owned(),
         String::new(),
     );
 
@@ -741,7 +741,7 @@ fn the_command_line_approves_only_what_was_set_aside() {
         (
             Some(1),
             String::new(),
-            "saferupdate: not waiting for your approval: example-tool\n".to_owned()
+            "saferupdate: not waiting to be trusted: example-tool\n".to_owned()
         ),
         "never a part of what was named"
     );

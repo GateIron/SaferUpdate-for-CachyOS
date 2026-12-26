@@ -25,7 +25,7 @@ saferupdate update [--skip-wait]  install it; --skip-wait lets new packages in e
 saferupdate schedule on [HH:MM]   update every night, at 03:00 unless given
 saferupdate schedule off
 saferupdate acknowledge           the news the plan shows is read and acted on
-saferupdate approve [PACKAGE...]  install what was set aside for your OK
+saferupdate approve [PACKAGE...]  install now what waits to be trusted
 ```
 
 A service, started when asked, does the work; polkit asks for an
@@ -74,26 +74,41 @@ it says so, or is warned of; so is one built again that still needs it.
 What an update needs that no repository has comes from the AUR, and in
 turn what that needs, each built before what needs it and installed as a
 dependency. A name no AUR package has is looked for among what AUR
-packages provide. When several provide it, the first by name is offered,
-as paru and pamac take the first they list when no one chooses, and the
-offer names the others: to have one of those instead, install it, and
-the next check finds the name provided. No more than 50 packages new to
+packages provide. When several provide it, the one most voted for is
+taken, then the most popular, then the first by name, and why it waits
+names the others: to have one of those instead, install it, and the next
+check finds the name provided. No more than 50 packages new to
 the machine are taken in one update, and no chain longer than 10; past
 either, what needs the rest waits, with a warning. Should the AUR not
 answer partway, what needed it waits for the next check.
 
-What no one here has trusted yet is set aside for your OK, and only it:
-a package new to the machine, and one whose maintainer or co-maintainers
-have changed since the version installed, or that no one maintains.
-Everything else installs, and an update then offers the rest, in the
-window, in a notification and at the end of `saferupdate update`:
-Install These asks once for an administrator's password and installs
-them, Not Now leaves them waiting (`saferupdate approve` later). An OK
-holds for the version and reason shown: should either change, it is asked
-again. The AUR keeps no history of its maintainers,
+Malware has reached the AUR as an orphaned package adopted by a new
+account, or as a new package that looks ordinary, and has usually been
+found and removed within days. So a package new to the machine, and one
+whose maintainer or co-maintainers have changed since the version
+installed, or that no one maintains, waits 14 days (`wait_days` under
+`[aur]` in the rules) from when that was first seen, and everything else
+installs. It then installs by itself if the AUR still has it, it is not
+flagged there, and it has not changed hands again, which starts its wait
+afresh; one the AUR deleted meanwhile never installs. A maintainer can
+clear the flag on their own package, so it is only a hint: the wait, and
+the AUR deleting what it finds, are the defence. Its build waits as
+long from when it was pushed, and for 90 days after (`probation_days`)
+so does each new build, so that an account that took a package over
+cannot wait out the first wait and push its payload after. The window says how
+many days are left, and Install Now installs them sooner, asking each
+time for an administrator's password (`saferupdate approve`). Skip Wait
+does not: it gives up a guard against updates that break, this one
+against what a build may do. An approval holds for the version and
+reason shown: should either change, it is asked again. The AUR keeps no
+history of its maintainers,
 so SaferUpdate keeps its own, in `/var/lib/saferupdate/aur-maintainers.json`:
-each package's maintainers as first seen, and as of each update. A change
-made before a package was first seen goes unnoticed.
+each package's maintainers as first seen, and as of each update, and
+since when each change and each new package has waited. A package first
+seen, at the first check or after the record was deleted, may have just
+changed hands, so it is on probation from then; its build installs if it
+was pushed longer ago than the wait. Should the record not be read, every
+package waits afresh, with a warning, rather than none.
 
 Until they are on the AUR, GateIron's own packages (`[gateiron]` in the
 rules; Logout Screen Plus for now) update from their newest release on

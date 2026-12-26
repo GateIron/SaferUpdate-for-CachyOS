@@ -119,12 +119,13 @@ pub struct Held {
 }
 
 impl LastRun {
-    /// What waited for a person's approval.
+    /// What waited until it can be trusted, which a person may install
+    /// sooner.
     #[must_use]
     pub fn set_aside(&self) -> Vec<Held> {
         self.held
             .iter()
-            .filter(|held| held.reason.needs_approval())
+            .filter(|held| held.reason.may_be_approved())
             .cloned()
             .collect()
     }

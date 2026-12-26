@@ -80,7 +80,7 @@ pub trait History {
 }
 
 /// A package in the AUR, as its RPC interface describes it.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub struct AurPackage {
     /// Its name.
@@ -110,6 +110,16 @@ pub struct AurPackage {
     /// When it last changed, in seconds since the Unix epoch.
     #[serde(default)]
     pub last_modified: i64,
+    /// Since when it is flagged out of date, in seconds since the Unix
+    /// epoch, if it is.
+    #[serde(default)]
+    pub out_of_date: Option<i64>,
+    /// How many accounts voted for it.
+    #[serde(default)]
+    pub num_votes: u64,
+    /// Its votes, each weighed down by its age.
+    #[serde(default)]
+    pub popularity: f64,
 }
 
 /// The AUR.
@@ -198,12 +208,21 @@ impl Acknowledged {
 }
 
 /// Who maintained each package from the AUR, as last seen with the version
-/// then installed, kept between runs. The AUR keeps no history of its
+/// then installed, kept between runs, and since when each change and each
+/// package new to the machine has waited. The AUR keeps no history of its
 /// maintainers, so a change is told from this record alone.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Maintainers {
-    /// Each package, by name.
+    /// Each package installed, by name.
     pub packages: BTreeMap<String, Seen>,
+    /// Each package new to the machine that an update needs, by name, as
+    /// first seen needed.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub new: BTreeMap<String, Waiting>,
+    /// Whether the record kept could not be read, so that who maintained
+    /// each package, and since when each waited, is lost.
+    #[serde(skip)]
+    pub lost: bool,
 }
 
 /// A package's maintainer, as seen with one of its versions installed.
@@ -221,6 +240,18 @@ pub struct Seen {
     /// build that did not cure it is not tried again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rebuilt: Option<String>,
+    /// Who maintains it since they changed from these, and since when.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changed: Option<Waiting>,
+    /// Since when, in seconds since the Unix epoch, those who maintain it
+    /// have been on probation: since they took it over, or since it was
+    /// first needed, new to the machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub probation: Option<i64>,
+    /// When the record of who maintained it was found lost, in seconds
+    /// since the Unix epoch: it waits from then as after a change of hands.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub record_lost: Option<i64>,
 }
 
 impl Seen {
@@ -233,27 +264,85 @@ impl Seen {
             comaintainers: answer.comaintainers.clone(),
             version: version.to_owned(),
             rebuilt: None,
+            changed: None,
+            probation: None,
+            record_lost: None,
+        }
+    }
+}
+
+/// Who maintains a package that waits, as first seen, and since when it
+/// waits: a change of hands starts the wait afresh.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Waiting {
+    /// The maintainer's account, or none when it is orphaned.
+    pub maintainer: Option<String>,
+    /// The co-maintainers' accounts.
+    #[serde(default)]
+    pub comaintainers: BTreeSet<String>,
+    /// When it was first seen so, in seconds since the Unix epoch.
+    pub since: i64,
+}
+
+impl Waiting {
+    /// The wait of the package the AUR's `answer` describes, as found
+    /// `now`: the one `kept` while the same accounts maintain it, or else
+    /// one starting now. A kept one said to start later starts now: a clock
+    /// set wrong once must not stretch every wait it saw.
+    #[must_use]
+    pub fn of(answer: &AurPackage, kept: Option<&Self>, now: i64) -> Self {
+        match kept {
+            Some(kept)
+                if kept.maintainer == answer.maintainer
+                    && kept.comaintainers == answer.comaintainers =>
+            {
+                Self {
+                    since: kept.since.min(now),
+                    ..kept.clone()
+                }
+            }
+            _ => Self {
+                maintainer: answer.maintainer.clone(),
+                comaintainers: answer.comaintainers.clone(),
+                since: now,
+            },
         }
     }
 }
 
 impl Maintainers {
-    /// What is kept at `path`; nothing when it cannot be read, so that each
-    /// package's maintainer is seen afresh.
+    /// What is kept at `path`: nothing when there is no file, as before the
+    /// first plan, and a record marked lost when it cannot be read or is
+    /// not a record, cut short included, with why on standard error. Lost,
+    /// every package waits afresh, rather than nothing waiting.
     #[must_use]
     pub fn load(path: &Path) -> Self {
-        std::fs::read(path)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default()
+        let read = match std::fs::read(path) {
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|error| error.to_string()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(error) => Err(error.to_string()),
+        };
+        read.unwrap_or_else(|error| {
+            eprintln!("{}: {error}", path.display());
+            Self {
+                lost: true,
+                ..Self::default()
+            }
+        })
     }
 
-    /// Keeps them at `path`.
+    /// Keeps them at `path`, in place of what was there, unless what was
+    /// there is still lost: one written over it would hold only what was
+    /// seen since, and each package it misses would install unwaited, as
+    /// one seen for the first time.
     ///
     /// # Errors
     ///
     /// When it cannot be written.
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
+        if self.lost {
+            return Ok(());
+        }
         let json = serde_json::to_vec_pretty(self).map_err(std::io::Error::other)?;
         crate::atomic::write(path, &json, 0o644)
     }
@@ -438,7 +527,32 @@ impl Unavailable {
 
 #[cfg(test)]
 mod tests {
-    use super::Release;
+    use super::{Maintainers, Release};
+
+    #[test]
+    fn no_record_is_an_empty_one_and_a_record_that_is_not_one_is_lost() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("aur-maintainers.json");
+
+        let absent = Maintainers::load(&path);
+        std::fs::write(&path, b"{\"packages\": {\"tool\": {\"maint").unwrap();
+        let cut_short = Maintainers::load(&path);
+
+        assert!(!absent.lost);
+        assert!(cut_short.lost);
+        assert!(cut_short.packages.is_empty());
+    }
+
+    #[test]
+    fn a_lost_record_is_not_written_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("aur-maintainers.json");
+        std::fs::write(&path, b"not a record").unwrap();
+
+        Maintainers::load(&path).save(&path).unwrap();
+
+        assert_eq!(std::fs::read(&path).unwrap(), b"not a record");
+    }
 
     const LATEST: &str = "https://github.com/GateIron/Logout-Screen-Plus/releases/latest/download/logout-screen-plus.pkg.tar.zst";
 

@@ -1381,6 +1381,10 @@ mod tests {
         assert_eq!(packages[1].name, "paru-bin");
         assert_eq!(packages[1].make_depends, Vec::<String>::new());
         assert_eq!(packages[1].provides, ["paru"]);
+        assert_eq!(packages[1].num_votes, 70);
+        assert!((packages[1].popularity - 1.25).abs() < f64::EPSILON);
+        assert_eq!(packages[1].out_of_date, Some(1_766_000_000));
+        assert_eq!(packages[0].out_of_date, None);
     }
 
     #[test]

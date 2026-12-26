@@ -224,8 +224,8 @@ pub struct Local {
     pub unbuildable: Option<HoldReason>,
     /// Who maintains each foreign package, which planning brings up to date.
     pub maintainers: Maintainers,
-    /// What a person approved of what waited for approval, as it was shown
-    /// to them.
+    /// What a person approved of what waited to be trusted, as it was
+    /// shown to them.
     pub approved: Vec<Held>,
 }
 
@@ -272,7 +272,7 @@ pub fn plan(
         mut barred,
         mut held,
         mut warnings,
-    } = foreign::updates(&pending, manager, rules, sources.aur, local);
+    } = foreign::updates(&pending, manager, rules, sources.aur, local, now);
     // Temporary, with the rules' [gateiron].
     let released = gateiron::updates(&pending, manager, rules, sources.releases);
     updates.extend(released.updates);

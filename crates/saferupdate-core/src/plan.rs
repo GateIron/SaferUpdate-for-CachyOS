@@ -197,13 +197,14 @@ impl Plan {
         serde_json::from_slice(&std::fs::read(path)?).map_err(io::Error::other)
     }
 
-    /// What waits for a person's approval, as it would be shown to them.
+    /// What waits until it can be trusted, which a person may install
+    /// sooner, as it would be shown to them.
     #[must_use]
     pub fn set_aside(&self) -> Vec<Held> {
         self.foreign
             .iter()
             .filter_map(|entry| match &entry.status {
-                Status::Hold { reason } if reason.needs_approval() => Some(Held {
+                Status::Hold { reason } if reason.may_be_approved() => Some(Held {
                     name: entry.update.name.clone(),
                     version: entry.update.version.clone(),
                     reason: reason.clone(),
@@ -445,22 +446,30 @@ pub enum HoldReason {
         instead: String,
     },
     /// Its maintainer in the AUR is not the one seen when the version
-    /// installed was: the new one's build is reviewed by a person first.
+    /// installed was: the new one's build waits, as AUR malware has come
+    /// by adoption.
     MaintainerChanged {
         /// The one seen before, or none when it was orphaned.
         from: Option<String>,
         /// The one now.
         to: String,
+        /// When it may install, in seconds since the Unix epoch.
+        qualifies: i64,
     },
     /// It has co-maintainers in the AUR not seen when the version installed
     /// was, who can change its build as much as its maintainer can.
     CoMaintainersAdded {
         /// Those not seen before.
         names: Vec<String>,
+        /// When it may install, in seconds since the Unix epoch.
+        qualifies: i64,
     },
     /// No one maintains it in the AUR, so anyone may adopt it and change
-    /// its build.
-    Orphaned,
+    /// its build, and give it up again.
+    Orphaned {
+        /// When it may install, in seconds since the Unix epoch.
+        qualifies: i64,
+    },
     /// It is new to the machine, from the AUR, for an update that needs
     /// it.
     NewFromAur {
@@ -471,6 +480,30 @@ pub enum HoldReason {
         /// it was chosen among several.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         alternatives: Vec<String>,
+        /// When it may install, in seconds since the Unix epoch.
+        qualifies: i64,
+    },
+    /// SaferUpdate's record of who maintained it was lost, so it waits as
+    /// after a change of hands.
+    RecordLost {
+        /// When it may install, in seconds since the Unix epoch.
+        qualifies: i64,
+    },
+    /// Those who maintain it in the AUR took it over, or it was first
+    /// needed, new to the machine, not long ago, and this build of it is
+    /// new: each waits as the first did.
+    OnProbation {
+        /// Since when, in seconds since the Unix epoch.
+        since: i64,
+        /// When it may install, in seconds since the Unix epoch.
+        qualifies: i64,
+    },
+    /// It waited for one of the reasons above, and is flagged in the AUR,
+    /// as someone who found it harmful may flag it: it waits until the flag
+    /// is cleared.
+    Flagged {
+        /// Since when, in seconds since the Unix epoch.
+        since: i64,
     },
     /// What an update from the AUR needs that no repository has could not
     /// be looked for in the AUR, which could not be read.
@@ -501,16 +534,19 @@ pub enum HoldReason {
 }
 
 impl HoldReason {
-    /// Whether it waits for a person's approval, which installs it: what
-    /// the AUR has that no one here has trusted yet.
+    /// Whether a person may install it sooner than it would by itself:
+    /// what the AUR has that waits until it can be trusted.
     #[must_use]
-    pub fn needs_approval(&self) -> bool {
+    pub fn may_be_approved(&self) -> bool {
         matches!(
             self,
             Self::MaintainerChanged { .. }
                 | Self::CoMaintainersAdded { .. }
-                | Self::Orphaned
+                | Self::Orphaned { .. }
                 | Self::NewFromAur { .. }
+                | Self::RecordLost { .. }
+                | Self::OnProbation { .. }
+                | Self::Flagged { .. }
         )
     }
 }
@@ -665,37 +701,76 @@ impl fmt::Display for HoldReason {
             Self::MaintainerChanged {
                 from: Some(from),
                 to,
+                qualifies,
             } => write!(
                 f,
                 "its maintainer in the AUR changed from {from} to {to} since it was last \
-                 updated; it installs once approved"
+                 updated; it installs by itself from {}",
+                Moment(*qualifies)
             ),
-            Self::MaintainerChanged { from: None, to } => write!(
+            Self::MaintainerChanged {
+                from: None,
+                to,
+                qualifies,
+            } => write!(
                 f,
                 "it had no maintainer in the AUR when it was last updated, and {to} maintains it \
-                 now; it installs once approved"
+                 now; it installs by itself from {}",
+                Moment(*qualifies)
             ),
-            Self::CoMaintainersAdded { names } => write!(
+            Self::CoMaintainersAdded { names, qualifies } => write!(
                 f,
-                "it has new co-maintainers in the AUR, {}; it installs once approved",
-                names.join(", ")
+                "it has new co-maintainers in the AUR, {}; it installs by itself from {}",
+                names.join(", "),
+                Moment(*qualifies)
             ),
-            Self::Orphaned => write!(
+            Self::Orphaned { qualifies } => write!(
                 f,
-                "it has no maintainer in the AUR; it installs once approved"
+                "it has no maintainer in the AUR; it installs by itself from {}",
+                Moment(*qualifies)
             ),
-            Self::NewFromAur { need, alternatives } if alternatives.is_empty() => write!(
+            Self::NewFromAur {
+                need,
+                alternatives,
+                qualifies,
+            } if alternatives.is_empty() => write!(
                 f,
-                "it is new to this computer, needed by {}; it installs once approved",
-                need.needed_by
+                "it is new to this computer, needed by {}; it installs by itself from {}",
+                need.needed_by,
+                Moment(*qualifies)
             ),
-            Self::NewFromAur { need, alternatives } => write!(
+            Self::NewFromAur {
+                need,
+                alternatives,
+                qualifies,
+            } => write!(
                 f,
                 "it is new to this computer, needed by {} for {}, which {} can also provide; \
-                 it installs once approved",
+                 it installs by itself from {}",
                 need.needed_by,
                 need.dependency,
-                alternatives.join(", ")
+                alternatives.join(", "),
+                Moment(*qualifies)
+            ),
+            Self::RecordLost { qualifies } => write!(
+                f,
+                "SaferUpdate's record of who maintains it could not be read, so it waits as \
+                 after a change of hands; it installs by itself from {}",
+                Moment(*qualifies)
+            ),
+            Self::OnProbation { since, qualifies } => write!(
+                f,
+                "it changed hands or was new to this computer on {}, so each new build of it \
+                 waits; this one installs by itself from {}",
+                Moment(*since),
+                Moment(*qualifies)
+            ),
+            Self::Flagged { since } => write!(
+                f,
+                "it changed hands or was new to this computer not long ago, and is flagged in \
+                 the AUR since {}, which can warn that it is harmful; it waits until the flag is \
+                 cleared",
+                Moment(*since)
             ),
             Self::AurUnread { dependency } => write!(
                 f,
@@ -787,6 +862,9 @@ pub struct ForeignUpdate {
     /// When it last changed in the AUR, in seconds since the Unix epoch.
     #[serde(default)]
     pub last_modified: i64,
+    /// Since when it is flagged out of date in the AUR, if it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub out_of_date: Option<i64>,
     /// Its package, downloaded and its signature checked, for one from
     /// GateIron's releases. Temporary, with [`Origin::GateIron`].
     #[serde(skip)]

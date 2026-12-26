@@ -97,9 +97,9 @@ public:
     Q_INVOKABLE void setSchedule(bool enabled, int time);
     // Acknowledges the plan's news items with these ids, then checks again.
     Q_INVOKABLE void acknowledgeNews(const QStringList &ids);
-    // Installs the updates set aside for a person's approval as they were
-    // shown, a plan's or a record's setAsideShown, in an update of their
-    // own.
+    // Installs now the updates from the AUR that wait until they can be
+    // trusted, as they were shown, a plan's or a record's setAsideShown, in
+    // an update of their own.
     Q_INVOKABLE void installSetAside(const QString &shown);
 
 Q_SIGNALS:

@@ -142,8 +142,8 @@ TestCase {
         verify(details(backend.plan.delayed).some(reason => reason.startsWith("Begins the new 6.13 series")));
         verify(reasons.some(reason => reason.endsWith("sudo chwd -i nvidia-dkms-580xx")));
         verify(reasons.some(reason => reason.startsWith("The account saferupdate-build, which builds packages from the AUR, is missing.")));
-        verify(reasons.indexOf("Its maintainer in the AUR changed from original to newcomer. It installs once you approve it.") >= 0);
-        verify(reasons.indexOf("New to this computer, needed by example-tool. It installs once you approve it.") >= 0);
+        verify(reasons.indexOf("Its maintainer in the AUR changed from original to newcomer; " + helperLeft() + ".") >= 0, reasons);
+        verify(reasons.indexOf("New to this computer, needed by example-tool; installs by itself at the next update.") >= 0, reasons);
         compare(details(backend.plan.foreign), ["", "Built again for the new icu."]);
         compare(backend.plan.gateiron.count, 1);
         verify(item("gateironRows").visible);
@@ -170,13 +170,21 @@ TestCase {
         tryCompare(news, "visible", false);
     }
 
-    function test_setAsideInstallsOnceApproved() {
+    // How long example-helper waits still, in the fixtures: it may install
+    // from 2027-01-08 09:30 UTC.
+    function helperLeft() {
+        const days = Math.floor((1799400600 - Math.floor(Date.now() / 1000) + 86399) / 86400);
+        return days > 1 ? "installs by itself in " + days + " days"
+                        : days === 1 ? "installs by itself in 1 day" : "installs by itself at the next update";
+    }
+
+    function test_setAsideSaysHowLongAndInstallsNow() {
         waitForPlan("held.plan.json");
         const message = item("setAside");
         verify(message.visible);
-        compare(message.text, "2 need your OK first:<br/>"
-                + "• example-helper — Its maintainer in the AUR changed from original to newcomer<br/>"
-                + "• example-codec — New to this computer, needed by example-tool");
+        compare(message.text, "2 from the AUR wait, in case they were tampered with:<br/>"
+                + "• example-helper — Its maintainer in the AUR changed from original to newcomer; " + helperLeft() + "<br/>"
+                + "• example-codec — New to this computer, needed by example-tool; installs by itself at the next update");
         item("installSetAside").trigger();
         tryCompare(mock, "calls", ["InstallSetAside(example-helper 1.1-1, example-codec 0.3-1)"]);
     }
@@ -200,7 +208,7 @@ TestCase {
         compare(backend.plan.valid, false);
         const message = item("setAside");
         verify(message.visible);
-        verify(message.text.indexOf("• example-codec — New to this computer, needed by example-viewer") >= 0, message.text);
+        verify(message.text.indexOf("• example-codec — New to this computer, needed by example-viewer; installs by itself at the next update") >= 0, message.text);
     }
 
     function test_notNowPutsOffOnlyWhatWasShown() {

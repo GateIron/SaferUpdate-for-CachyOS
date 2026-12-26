@@ -180,6 +180,14 @@
           "description": "Where the update comes from.",
           "$ref": "#/$defs/Origin"
         },
+        "out_of_date": {
+          "description": "Since when it is flagged out of date in the AUR, if it is.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64"
+        },
         "rebuild": {
           "description": "Why it is built again, when it is. A plan from before these were listed has none.",
           "anyOf": [
@@ -679,7 +687,7 @@
           ]
         },
         {
-          "description": "Its maintainer in the AUR is not the one seen when the version installed was: the new one's build is reviewed by a person first.",
+          "description": "Its maintainer in the AUR is not the one seen when the version installed was: the new one's build waits, as AUR malware has come by adoption.",
           "type": "object",
           "properties": {
             "from": {
@@ -693,6 +701,11 @@
               "type": "string",
               "const": "maintainer_changed"
             },
+            "qualifies": {
+              "description": "When it may install, in seconds since the Unix epoch.",
+              "type": "integer",
+              "format": "int64"
+            },
             "to": {
               "description": "The one now.",
               "type": "string"
@@ -700,7 +713,8 @@
           },
           "required": [
             "kind",
-            "to"
+            "to",
+            "qualifies"
           ]
         },
         {
@@ -717,24 +731,36 @@
               "items": {
                 "type": "string"
               }
+            },
+            "qualifies": {
+              "description": "When it may install, in seconds since the Unix epoch.",
+              "type": "integer",
+              "format": "int64"
             }
           },
           "required": [
             "kind",
-            "names"
+            "names",
+            "qualifies"
           ]
         },
         {
-          "description": "No one maintains it in the AUR, so anyone may adopt it and change its build.",
+          "description": "No one maintains it in the AUR, so anyone may adopt it and change its build, and give it up again.",
           "type": "object",
           "properties": {
             "kind": {
               "type": "string",
               "const": "orphaned"
+            },
+            "qualifies": {
+              "description": "When it may install, in seconds since the Unix epoch.",
+              "type": "integer",
+              "format": "int64"
             }
           },
           "required": [
-            "kind"
+            "kind",
+            "qualifies"
           ]
         },
         {
@@ -759,12 +785,81 @@
             "needed_by": {
               "description": "The package that has it.",
               "type": "string"
+            },
+            "qualifies": {
+              "description": "When it may install, in seconds since the Unix epoch.",
+              "type": "integer",
+              "format": "int64"
             }
           },
           "required": [
             "kind",
             "dependency",
-            "needed_by"
+            "needed_by",
+            "qualifies"
+          ]
+        },
+        {
+          "description": "SaferUpdate's record of who maintained it was lost, so it waits as after a change of hands.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "record_lost"
+            },
+            "qualifies": {
+              "description": "When it may install, in seconds since the Unix epoch.",
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          "required": [
+            "kind",
+            "qualifies"
+          ]
+        },
+        {
+          "description": "Those who maintain it in the AUR took it over, or it was first needed, new to the machine, not long ago, and this build of it is new: each waits as the first did.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "on_probation"
+            },
+            "qualifies": {
+              "description": "When it may install, in seconds since the Unix epoch.",
+              "type": "integer",
+              "format": "int64"
+            },
+            "since": {
+              "description": "Since when, in seconds since the Unix epoch.",
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          "required": [
+            "kind",
+            "since",
+            "qualifies"
+          ]
+        },
+        {
+          "description": "It waited for one of the reasons above, and is flagged in the AUR, as someone who found it harmful may flag it: it waits until the flag is cleared.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "flagged"
+            },
+            "since": {
+              "description": "Since when, in seconds since the Unix epoch.",
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          "required": [
+            "kind",
+            "since"
           ]
         },
         {

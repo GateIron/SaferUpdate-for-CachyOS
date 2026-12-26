@@ -75,8 +75,10 @@ Cancel. Both changes come with PropertiesChanged.
       <arg name="ids" type="as" direction="in"/>
     </method>
 
-    <!-- Installs the updates set aside for a person's approval that were
-         shown to them: a JSON list of those entries, each its name, version
+    <!-- Installs now the updates from the AUR that wait until they can be
+         trusted, after a change of hands or as new to the machine, and
+         would install by themselves once they have waited, that were shown
+         to a person: a JSON list of those entries, each its name, version
          and reason, as the plan kept gives them, or else the last run's
          record. An update is planned and installed as Update does, with
          each of these installing only if it still waits for that version

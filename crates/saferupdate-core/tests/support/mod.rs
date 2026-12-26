@@ -46,11 +46,11 @@ pub const DOWNLOAD_SIZE: u64 = 4096;
 pub const MAINTAINER: &str = "maintainer";
 
 /// When every plan here is made, in seconds since the Unix epoch.
-pub const CREATED: u64 = 1_766_100_000;
+pub const CREATED: i64 = 1_766_100_000;
 
 /// A moment `count` days before the plan is made.
 pub fn days_ago(count: i64) -> i64 {
-    i64::try_from(CREATED).unwrap() - count * 86_400
+    CREATED - count * 86_400
 }
 
 const PLAN_SCHEMA: &str = include_str!("../../../../schema/plan.schema.json");
@@ -388,6 +388,18 @@ impl Machine {
     /// The plan for this machine by `rules`, reading `sources`, with what
     /// `local` settles.
     pub fn plan_settled(&self, rules: &Rules, sources: &mut Recorded, local: &mut Local) -> Plan {
+        self.plan_at(rules, sources, local, CREATED)
+    }
+
+    /// The plan for this machine by `rules`, reading `sources`, with what
+    /// `local` settles, made `created` seconds after the Unix epoch.
+    pub fn plan_at(
+        &self,
+        rules: &Rules,
+        sources: &mut Recorded,
+        local: &mut Local,
+        created: i64,
+    ) -> Plan {
         let root = tempfile::tempdir().expect("a temporary directory");
         let db_path = root.path().join("db");
         self.write_dbs(&db_path);
@@ -395,7 +407,7 @@ impl Machine {
 
         let mut pacman =
             Pacman::open(&self.config(root.path(), &db_path)).expect("libalpm opens the databases");
-        checked_plan(&mut pacman, rules, sources, local)
+        checked_plan(&mut pacman, rules, sources, local, created)
     }
 
     /// The files of the installed packages, under `root`.
@@ -432,6 +444,7 @@ impl Machine {
                 &Rules::default(),
                 &mut Recorded::default(),
                 &mut Local::default(),
+                CREATED,
             ),
             system_sync_unchanged: read_dir(&db_path.join("sync")) == system_sync,
             locks_left: [db_path.join("db.lck"), copy.join("db.lck")]
@@ -822,14 +835,17 @@ fn read_dir(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
         .collect()
 }
 
-/// The plan, made at `CREATED`, checked against the plan's schema.
+/// The plan, made `created` seconds after the Unix epoch, checked against
+/// the plan's schema.
 fn checked_plan(
     pacman: &mut Pacman,
     rules: &Rules,
     recorded: &mut Recorded,
     local: &mut Local,
+    created: i64,
 ) -> Plan {
-    let created = SystemTime::UNIX_EPOCH + Duration::from_secs(CREATED);
+    let created =
+        SystemTime::UNIX_EPOCH + Duration::from_secs(created.try_into().expect("a moment since"));
     let plan = planner::plan(pacman, rules, recorded.sources(), local, created)
         .expect("the upgrade can be planned");
     assert_follows_schema(&plan);
@@ -1048,6 +1064,9 @@ impl Recorded {
             maintainer: Some(MAINTAINER.to_owned()),
             comaintainers: BTreeSet::new(),
             last_modified: 0,
+            out_of_date: None,
+            num_votes: 0,
+            popularity: 0.0,
         });
         self
     }
@@ -1073,6 +1092,47 @@ impl Recorded {
             .iter_mut()
             .find(|package| package.name == name);
         package.expect("a package the AUR has").maintainer = maintainer.map(str::to_owned);
+        self
+    }
+
+    /// The package `name` the AUR has, flagged out of date since `since`.
+    pub fn flagged(mut self, name: &str, since: i64) -> Self {
+        let package = self
+            .aur
+            .packages
+            .iter_mut()
+            .find(|package| package.name == name);
+        package.expect("a package the AUR has").out_of_date = Some(since);
+        self
+    }
+
+    /// The package `name` the AUR has, with `votes` votes and as popular.
+    pub fn voted_for(mut self, name: &str, votes: u64) -> Self {
+        let package = self
+            .aur
+            .packages
+            .iter_mut()
+            .find(|package| package.name == name)
+            .expect("a package the AUR has");
+        package.num_votes = votes;
+        package.popularity = f64::from(u32::try_from(votes).expect("a few votes")) / 10.0;
+        self
+    }
+
+    /// The package `name` the AUR has, its build last pushed `at`.
+    pub fn pushed(mut self, name: &str, at: i64) -> Self {
+        let package = self
+            .aur
+            .packages
+            .iter_mut()
+            .find(|package| package.name == name);
+        package.expect("a package the AUR has").last_modified = at;
+        self
+    }
+
+    /// The package `name` the AUR deleted.
+    pub fn deleted_from_aur(mut self, name: &str) -> Self {
+        self.aur.packages.retain(|package| package.name != name);
         self
     }
 

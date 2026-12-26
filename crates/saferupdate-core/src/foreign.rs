@@ -11,12 +11,13 @@
 //! repository has comes from the AUR too, new to the machine, and in turn
 //! what that needs. One whose maintainers changed since the version
 //! installed, that no one maintains, or that is new to the machine waits
-//! for a person's approval.
+//! the rules' days, and then installs by itself, unless a person installs
+//! it sooner.
 
 use crate::plan::{Built, ForeignChange, ForeignUpdate, HoldReason, Need, Origin, Rebuild};
 use crate::planner::{Kept, Local, Offer, PackageManager, Pending};
 use crate::rules::Rules;
-use crate::sources::{Aur, AurPackage, Maintainers, Seen, Unavailable};
+use crate::sources::{Aur, AurPackage, Maintainers, Seen, Unavailable, Waiting};
 use alpm::{Dep, Depend, vercmp};
 use alpm_utils::depends::{satisfies_dep, satisfies_provide};
 use std::cmp::Ordering;
@@ -32,12 +33,56 @@ struct Dropped<'o> {
     file: String,
 }
 
+/// How long what the AUR has waits after it changes hands, or as new to the
+/// machine, and how long each build of it waits after, as of a moment.
+struct Trust {
+    /// The moment, in seconds since the Unix epoch.
+    now: i64,
+    /// The wait, in seconds.
+    wait: i64,
+    /// The probation, in seconds.
+    probation: i64,
+}
+
+impl Trust {
+    fn new(rules: &Rules, now: i64) -> Self {
+        Self {
+            now,
+            wait: i64::from(rules.aur_wait_days()) * 86_400,
+            probation: i64::from(rules.aur_probation_days()) * 86_400,
+        }
+    }
+
+    /// When the AUR's `answer`, waiting `since`, may install: once it has
+    /// waited, and its build has too. A build pushed partway through the
+    /// wait would otherwise install with the wait that came before it.
+    fn qualifies(&self, since: i64, answer: &AurPackage) -> i64 {
+        since.max(answer.last_modified).saturating_add(self.wait)
+    }
+
+    /// Whether probation that began `since` lasts still.
+    fn on_probation(&self, since: i64) -> bool {
+        self.now < since.saturating_add(self.probation)
+    }
+
+    /// Why the AUR's `answer`, which waits for `reason` until `qualifies`,
+    /// waits now, if it does: until then, and after while it is flagged.
+    fn waits(&self, reason: HoldReason, qualifies: i64, answer: &AurPackage) -> Option<HoldReason> {
+        if self.now < qualifies {
+            return Some(reason);
+        }
+        answer
+            .out_of_date
+            .map(|since| HoldReason::Flagged { since })
+    }
+}
+
 /// The foreign updates, and what could not be checked.
 #[derive(Default)]
 pub(crate) struct Found {
     pub updates: Vec<ForeignUpdate>,
     /// The updates that wait before anything is planned, by name, and why:
-    /// for a builder, or for a person's approval.
+    /// for a builder, or until they can be trusted.
     pub barred: BTreeMap<String, HoldReason>,
     /// Repository packages that wait for a foreign package that cannot be
     /// built again, by name, and why.
@@ -46,17 +91,20 @@ pub(crate) struct Found {
 }
 
 /// The updates to the foreign packages `pending` keeps, by what the AUR
-/// has of them and what installing would leave them without, with the
-/// packages new to the machine they need from it. The maintainers `local`
-/// records are brought up to date with what the AUR says of each: a package
-/// not seen before, or since installed in another version, is seen afresh.
+/// has of them `now` and what installing would leave them without, with
+/// the packages new to the machine they need from it. The maintainers
+/// `local` records are brought up to date with what the AUR says of each:
+/// a package not seen before, or since installed in another version, is
+/// seen afresh.
 pub(crate) fn updates(
     pending: &Pending,
     manager: &impl PackageManager,
     rules: &Rules,
     aur: &mut dyn Aur,
     local: &mut Local,
+    now: i64,
 ) -> Found {
+    let trust = Trust::new(rules, now);
     let foreign = from_the_aur(pending, rules);
     if foreign.is_empty() {
         return Found::default();
@@ -76,6 +124,13 @@ pub(crate) fn updates(
         .maintainers
         .packages
         .retain(|name, _| names.contains(name));
+    if local.maintainers.lost {
+        found.warnings.push(
+            "the record of who maintains each package from the AUR could not be read, so each \
+             waits as after a change of hands: the system journal says why"
+                .to_owned(),
+        );
+    }
     for (kept, rebuild) in rebuilds {
         let Some(answer) = answers.iter().find(|answer| answer.name == kept.name) else {
             if let Some(Rebuild::Dropped {
@@ -120,7 +175,7 @@ pub(crate) fn updates(
         };
         let newer =
             vercmp(answer.version.as_str(), kept.build.version.as_str()) == Ordering::Greater;
-        let vetting = vetting(kept, answer, &mut local.maintainers)
+        let vetting = vetting(kept, answer, &mut local.maintainers, &trust)
             .filter(|reason| !local.approves(&kept.name, &answer.version, reason));
         if newer || rebuild.is_some() {
             if let Some(reason) = local.unbuildable.clone().or(vetting) {
@@ -132,7 +187,10 @@ pub(crate) fn updates(
             found.updates.push(update(rules, answer, change, rebuild));
         }
     }
-    add_new_dependencies(&mut found, pending, manager, rules, aur, local);
+    // Each package vetted is now recorded as waiting from now, so that the
+    // record written after this plan is whole again.
+    local.maintainers.lost = false;
+    add_new_dependencies(&mut found, pending, manager, rules, aur, local, &trust);
     found
 }
 
@@ -232,6 +290,7 @@ fn update(
         maintainer: answer.maintainer.clone(),
         comaintainers: answer.comaintainers.clone(),
         last_modified: answer.last_modified,
+        out_of_date: answer.out_of_date,
         file: None,
     }
 }
@@ -245,24 +304,27 @@ const DEEPEST: usize = 10;
 
 /// Adds to `found` what its updates need that nothing installed or
 /// installing provides, no repository has and the AUR does, new to the
-/// machine, and in turn what those need. Each waits for a person's
-/// approval unless `local` has it. A name no AUR package has is looked for
-/// among what AUR packages provide. What the AUR does not answer is left
-/// to the repositories, and waits as missing there; should the AUR not
-/// answer at all, what needed it waits for the next check.
+/// machine, and in turn what those need. Each waits until it can be
+/// trusted, unless `local` has a person's approval of it. A name no AUR
+/// package has is looked for among what AUR packages provide. What the
+/// AUR does not answer is left to the repositories, and waits as missing
+/// there; should the AUR not answer at all, what needed it waits for the
+/// next check.
 fn add_new_dependencies(
     found: &mut Found,
     pending: &Pending,
     manager: &impl PackageManager,
     rules: &Rules,
     aur: &mut dyn Aur,
-    local: &Local,
+    local: &mut Local,
+    trust: &Trust,
 ) {
     let mut asked = BTreeSet::new();
     let mut added = 0;
     for _ in 0..DEEPEST {
         let unmet = unmet(&found.updates, pending, manager, &asked);
         if unmet.is_empty() {
+            forget_unneeded(found, &mut local.maintainers);
             return;
         }
         asked.extend(unmet.keys().cloned());
@@ -290,16 +352,23 @@ fn add_new_dependencies(
                     "the updates from the AUR need more than {MOST_NEW} packages new to this \
                      computer, so no more were looked for: {name} and what needs it wait"
                 ));
+                forget_unneeded(found, &mut local.maintainers);
                 return;
             }
             added += 1;
             let need = needs[0].clone();
+            let waiting = Waiting::of(chosen, local.maintainers.new.get(&chosen.name), trust.now);
+            let qualifies = trust.qualifies(waiting.since, chosen);
+            local.maintainers.new.insert(chosen.name.clone(), waiting);
             let reason = HoldReason::NewFromAur {
                 need: need.clone(),
                 alternatives,
+                qualifies,
             };
-            let approved = local.approves(&chosen.name, &chosen.version, &reason);
-            if let Some(reason) = local.unbuildable.clone().or((!approved).then_some(reason)) {
+            let waits = trust
+                .waits(reason, qualifies, chosen)
+                .filter(|reason| !local.approves(&chosen.name, &chosen.version, reason));
+            if let Some(reason) = local.unbuildable.clone().or(waits) {
                 found.barred.insert(chosen.name.clone(), reason);
             }
             let change = ForeignChange::Dependency(need);
@@ -313,6 +382,18 @@ fn add_new_dependencies(
              computer, so it was followed no further: {name} and what needs it wait"
         ));
     }
+    forget_unneeded(found, &mut local.maintainers);
+}
+
+/// Forgets the waits of packages new to the machine that no update in
+/// `found` needs any more. Not called when the AUR could not be read, so
+/// that what was not asked keeps its wait.
+fn forget_unneeded(found: &Found, maintainers: &mut Maintainers) {
+    maintainers.new.retain(|name, _| {
+        found.updates.iter().any(|update| {
+            update.name == *name && matches!(update.change, ForeignChange::Dependency(_))
+        })
+    });
 }
 
 /// What the AUR has for each name `unmet` gives: the package of that name,
@@ -341,9 +422,11 @@ fn candidates(
 }
 
 /// The package among `candidates` that meets every one of `needs`, and the
-/// others that would too. Of several, the first by name is taken, as paru
-/// and pamac take the first they list when no one answers. A person sees
-/// the others named when approving it, and installing one of them in its
+/// others that would too. Of several, the one most voted for is taken, then
+/// the most popular, then the first by name. By name alone, as paru and
+/// pamac take the first they list when no one answers, a name registered
+/// to sort first would be chosen, and install by itself once it has waited.
+/// The others are named in why it waits, and installing one of them in its
 /// place settles it.
 fn choose<'c>(
     candidates: &'c [AurPackage],
@@ -364,7 +447,13 @@ fn choose<'c>(
         .iter()
         .filter(|candidate| needs.iter().all(|need| meets(candidate, need)))
         .collect();
-    fitting.sort_by(|one, other| one.name.cmp(&other.name));
+    fitting.sort_by(|one, other| {
+        other
+            .num_votes
+            .cmp(&one.num_votes)
+            .then(other.popularity.total_cmp(&one.popularity))
+            .then_with(|| one.name.cmp(&other.name))
+    });
     let (chosen, others) = fitting.split_first()?;
     Some((
         chosen,
@@ -440,27 +529,81 @@ fn unmet(
     unmet
 }
 
-/// Why a build of `kept` from the AUR waits for a person's approval, if it
-/// does: no one maintains it, or someone maintains it who did not with the
-/// version installed.
-fn vetting(kept: &Kept, answer: &AurPackage, maintainers: &mut Maintainers) -> Option<HoldReason> {
-    let Some(seen) = maintainers
+/// Why a build of `kept` from the AUR waits, if it does: no one maintains
+/// it, or someone maintains it who did not with the version installed, or
+/// the record of who did was lost, and it has not waited long enough since
+/// that was first seen, or its build since it was pushed; or those who
+/// maintain it now are on probation, and its build has not waited long
+/// enough since it was pushed; or, once waited, it is flagged.
+fn vetting(
+    kept: &Kept,
+    answer: &AurPackage,
+    maintainers: &mut Maintainers,
+    trust: &Trust,
+) -> Option<HoldReason> {
+    let lost = maintainers.lost;
+    let seen = maintainers
         .packages
-        .get(&kept.name)
-        .filter(|seen| seen.version == kept.build.version)
-    else {
-        maintainers
-            .packages
-            .insert(kept.name.clone(), Seen::of(answer, &kept.build.version));
-        return answer.maintainer.is_none().then_some(HoldReason::Orphaned);
-    };
+        .entry(kept.name.clone())
+        .or_insert_with(|| first_seen(answer, &kept.build.version, lost, trust.now));
+    if seen.version != kept.build.version {
+        *seen = Seen {
+            probation: seen.probation,
+            ..Seen::of(answer, &kept.build.version)
+        };
+    }
+    let waiting = Waiting::of(answer, seen.changed.as_ref(), trust.now);
+    let qualifies = trust.qualifies(waiting.since, answer);
+    if let Some(reason) = changed(seen, answer, qualifies) {
+        seen.changed = Some(waiting);
+        return trust.waits(reason, qualifies, answer);
+    }
+    seen.changed = None;
+    if let Some(lost) = seen.record_lost {
+        let qualifies = trust.qualifies(lost.min(trust.now), answer);
+        if let Some(reason) = trust.waits(HoldReason::RecordLost { qualifies }, qualifies, answer) {
+            return Some(reason);
+        }
+    }
+    // An account that took a package over could wait out the wait and only
+    // then push what it came to push: until probation ends, each build
+    // waits from when it was pushed, as the first did.
+    let since = seen
+        .probation
+        .map(|since| since.min(trust.now))
+        .filter(|&since| trust.on_probation(since))?;
+    let qualifies = answer.last_modified.saturating_add(trust.wait);
+    trust.waits(
+        HoldReason::OnProbation { since, qualifies },
+        qualifies,
+        answer,
+    )
+}
+
+/// The record of a package the AUR's `answer` describes, with `version`
+/// installed, not recorded before: on probation from `now`, and, when the
+/// record was `lost`, waiting from now too. Nothing tells a package first
+/// seen from one whose record was deleted, so each new build of it waits
+/// from when it was pushed; one already out that long installs.
+fn first_seen(answer: &AurPackage, version: &str, lost: bool, now: i64) -> Seen {
+    Seen {
+        probation: Some(now),
+        record_lost: lost.then_some(now),
+        ..Seen::of(answer, version)
+    }
+}
+
+/// How who maintains the AUR's `answer` differs from who did as `seen`,
+/// as a reason to wait until `qualifies`, if it does.
+fn changed(seen: &Seen, answer: &AurPackage, qualifies: i64) -> Option<HoldReason> {
     let Some(now) = &answer.maintainer else {
-        return Some(HoldReason::Orphaned);
+        return Some(HoldReason::Orphaned { qualifies });
     };
     if seen.maintainer.as_ref() != Some(now) {
         return Some(HoldReason::MaintainerChanged {
             from: seen.maintainer.clone(),
             to: now.clone(),
+            qualifies,
         });
     }
     let added: Vec<String> = answer
@@ -468,7 +611,10 @@ fn vetting(kept: &Kept, answer: &AurPackage, maintainers: &mut Maintainers) -> O
         .difference(&seen.comaintainers)
         .cloned()
         .collect();
-    (!added.is_empty()).then_some(HoldReason::CoMaintainersAdded { names: added })
+    (!added.is_empty()).then_some(HoldReason::CoMaintainersAdded {
+        names: added,
+        qualifies,
+    })
 }
 
 /// What tells whether an installed foreign package needs building again,

@@ -84,7 +84,7 @@ Holds::Breakdown Holds::breakDown(const QList<Held> &held)
         if (isTimeWait(kind(root(package, byName).reason))) {
             ++breakdown.liftedBySkip;
         }
-        if (const QString why = needsApproval(package.reason); !why.isEmpty()) {
+        if (const QString why = untrusted(package.reason); !why.isEmpty()) {
             breakdown.setAside << QVariantMap{{u"name"_s, package.name}, {u"why"_s, why}};
             shown << QJsonObject{{u"name"_s, package.name}, {u"version"_s, package.version}, {u"reason"_s, package.reason}};
         }
@@ -197,8 +197,8 @@ QString Holds::describe(const QJsonObject &reason)
                      text(reason, u"device"),
                      text(reason, u"instead"));
     }
-    if (const QString why = needsApproval(reason); !why.isEmpty()) {
-        return i18nc("@info why a package waits; %1 is why it needs approval, in a few words", "%1. It installs once you approve it.", why);
+    if (const QString why = untrusted(reason); !why.isEmpty()) {
+        return i18nc("@info why a package waits; %1 is why, in a phrase", "%1.", why);
     }
     if (kind == u"aur_unread") {
         return i18nc("@info why a package waits; %1 is the dependency as it is stated",
@@ -241,33 +241,44 @@ QString Holds::describe(const QJsonObject &reason)
     return i18nc("@info why a package waits, for a reason added after this version", "Waits for a reason this version of SaferUpdate does not know.");
 }
 
-QString Holds::needsApproval(const QJsonObject &reason)
+QString Holds::untrusted(const QJsonObject &reason)
 {
     const QString kind = ::kind(reason);
+    if (kind == u"flagged") {
+        return i18nc("@info why a package waits; %1 is a date",
+                     "Changed hands or was new to this computer not long ago, and is flagged in the AUR since %1, which can warn that it is harmful; waits "
+                     "until the flag is cleared",
+                     when(reason.value(u"since")));
+    }
+    QString why;
     if (kind == u"maintainer_changed") {
         const QString from = text(reason, u"from");
-        return from.isEmpty()
-            ? i18nc("@info why a package needs approval; %1 is an AUR account", "Had no maintainer in the AUR, and %1 maintains it now", text(reason, u"to"))
-            : i18nc("@info why a package needs approval; %1 and %2 are AUR accounts",
-                    "Its maintainer in the AUR changed from %1 to %2",
-                    from,
-                    text(reason, u"to"));
-    }
-    if (kind == u"co_maintainers_added") {
-        return i18nc("@info why a package needs approval; %1 is a list of AUR accounts", "New co-maintainers in the AUR: %1", list(reason.value(u"names")));
-    }
-    if (kind == u"orphaned") {
-        return i18nc("@info why a package needs approval", "Has no maintainer in the AUR");
-    }
-    if (kind == u"new_from_aur") {
+        why = from.isEmpty()
+            ? i18nc("@info why a package waits; %1 is an AUR account", "Had no maintainer in the AUR, and %1 maintains it now", text(reason, u"to"))
+            : i18nc("@info why a package waits; %1 and %2 are AUR accounts", "Its maintainer in the AUR changed from %1 to %2", from, text(reason, u"to"));
+    } else if (kind == u"co_maintainers_added") {
+        why = i18nc("@info why a package waits; %1 is a list of AUR accounts", "New co-maintainers in the AUR: %1", list(reason.value(u"names")));
+    } else if (kind == u"record_lost") {
+        why = i18nc("@info why a package waits", "SaferUpdate's record of who maintains it could not be read, so it waits as after a change of hands");
+    } else if (kind == u"on_probation") {
+        why = i18nc("@info why a package waits", "Changed hands or was new to this computer not long ago, so each new build of it waits");
+    } else if (kind == u"orphaned") {
+        why = i18nc("@info why a package waits", "Has no maintainer in the AUR");
+    } else if (kind == u"new_from_aur") {
         const QJsonArray alternatives = reason.value(u"alternatives").toArray();
-        return alternatives.isEmpty()
-            ? i18nc("@info why a package needs approval; %1 is a package", "New to this computer, needed by %1", text(reason, u"needed_by"))
-            : i18nc("@info why a package needs approval; %1 is a package, %2 what it needs, %3 a list of packages",
-                    "New to this computer, needed by %1 for %2, which %3 can also provide",
-                    text(reason, u"needed_by"),
-                    text(reason, u"dependency"),
-                    list(alternatives));
+        why = alternatives.isEmpty() ? i18nc("@info why a package waits; %1 is a package", "New to this computer, needed by %1", text(reason, u"needed_by"))
+                                     : i18nc("@info why a package waits; %1 is a package, %2 what it needs, %3 a list of packages",
+                                             "New to this computer, needed by %1 for %2, which %3 can also provide",
+                                             text(reason, u"needed_by"),
+                                             text(reason, u"dependency"),
+                                             list(alternatives));
+    } else {
+        return {};
     }
-    return {};
+    // Whole days, rounded up, so that the last day counts as one rather
+    // than none.
+    const qint64 left = reason.value(u"qualifies").toInteger() - QDateTime::currentSecsSinceEpoch();
+    const qint64 days = (left + 86'399) / 86'400;
+    return days > 0 ? i18ncp("@info %2 is why a package waits", "%2; installs by itself in %1 day", "%2; installs by itself in %1 days", days, why)
+                    : i18nc("@info %1 is why a package waited", "%1; installs by itself at the next update", why);
 }

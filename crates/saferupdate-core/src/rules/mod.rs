@@ -81,6 +81,12 @@ struct Aur {
     build_tasks: u32,
     /// The endings of names of packages built elsewhere.
     prebuilt_suffixes: Vec<String>,
+    /// Days a package waits after its maintainers change, or as one new to
+    /// the machine, before it installs by itself.
+    wait_days: u32,
+    /// Days after that change, or after it was first needed, during which
+    /// each new build waits `wait_days` from when it was pushed.
+    probation_days: u32,
 }
 
 /// GateIron's own packages, which update from their newest release on
@@ -206,7 +212,11 @@ impl Rules {
     /// These rules with every wait for time lifted, as a person may choose:
     /// new boot builds, new series and new builds install at once. A build
     /// reported not to boot still waits, and so does one the tracker could
-    /// not be read to check.
+    /// not be read to check. So does a package from the AUR waiting after
+    /// its maintainers changed, or as new to the machine: that wait guards
+    /// against what a build may do, not against what an update may break,
+    /// and is lifted only package by package, with an administrator's
+    /// password.
     #[must_use]
     pub fn without_time_waits(&self) -> Self {
         let mut rules = self.clone();
@@ -220,6 +230,20 @@ impl Rules {
     #[must_use]
     pub fn boot_wait_days(&self) -> u32 {
         self.boot.wait_days
+    }
+
+    /// Days a package from the AUR waits after its maintainers change, or
+    /// as one new to the machine, before it installs by itself.
+    #[must_use]
+    pub fn aur_wait_days(&self) -> u32 {
+        self.aur.wait_days
+    }
+
+    /// Days after a package from the AUR changed hands, or was first
+    /// needed, during which each new build of it waits.
+    #[must_use]
+    pub fn aur_probation_days(&self) -> u32 {
+        self.aur.probation_days
     }
 
     /// What starts the machine besides the kernels.

@@ -158,6 +158,23 @@ phrases = [
 # built here waits only when building it needs the new build of one. What
 # they need from the repositories installs with the rest of the update, and
 # what only building needed is removed after.
+#
+# The AUR's malware has come as an orphaned package adopted by a new account,
+# or a new package that looks ordinary, and has usually been found and
+# removed within days. So a package whose maintainer or co-maintainers changed
+# since the version installed, or that no one maintains, or that is new to
+# the machine, waits wait_days from when that was first seen, and then
+# installs by itself if the AUR still has it, it is not flagged there, and
+# it has not changed hands again, which starts its wait afresh. One the AUR
+# deleted meanwhile never installs. Its build waits as long from when it was
+# pushed, so that one pushed partway through waits too. For probation_days
+# from the change, or from when it was first needed, each new build waits
+# as long from when it was pushed: an account that took a package over
+# could otherwise wait out the first wait and push its payload after. A
+# package first seen is on probation, as one may be first seen just after
+# it changed hands; should the record be lost, each waits afresh. A
+# person may install one sooner, with an administrator's password; Skip
+# Wait does not.
 [aur]
 rpc = "https://aur.archlinux.org/rpc/v5"
 git = "https://aur.archlinux.org"
@@ -166,6 +183,8 @@ builds_timeout_minutes = 240
 build_memory_mib = 8192
 build_tasks = 4096
 prebuilt_suffixes = ["-bin"]
+wait_days = 14
+probation_days = 90
 
 # Temporary, until SaferUpdate and Logout Screen Plus are on the AUR, when
 # this table and what reads it go. GateIron's own packages update from

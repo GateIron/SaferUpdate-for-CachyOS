@@ -309,7 +309,7 @@ impl<'a> Update<'a> {
         }
     }
 
-    /// Installs what waited for approval and a person `approved`, as it
+    /// Installs what waited to be trusted and a person `approved`, as it
     /// was shown to them, should it wait for nothing else.
     #[must_use]
     pub fn with_approved(mut self, approved: Vec<Held>) -> Self {
@@ -799,6 +799,13 @@ impl<'u> Run<'u> {
         let path = self.target.maintainers();
         let mut maintainers = Maintainers::load(&path);
         for update in base {
+            let previous = maintainers.packages.get(&update.name);
+            let probation = maintainers
+                .new
+                .remove(&update.name)
+                .map(|new| new.since)
+                .or_else(|| previous.and_then(|seen| Some(seen.changed.as_ref()?.since)))
+                .or_else(|| previous.and_then(|seen| seen.probation));
             maintainers.packages.insert(
                 update.name.clone(),
                 Seen {
@@ -806,6 +813,9 @@ impl<'u> Run<'u> {
                     comaintainers: update.comaintainers.clone(),
                     version: update.version.clone(),
                     rebuilt: update.rebuild.as_ref().map(Rebuild::cause),
+                    changed: None,
+                    probation,
+                    record_lost: None,
                 },
             );
             self.reviews.push(Review {
@@ -1408,8 +1418,8 @@ fn build_order(mut left: Vec<&ForeignUpdate>) -> Vec<&ForeignUpdate> {
 }
 
 /// Why `update` waits, given the AUR's answer `now`, when its build there
-/// is not the one planned: another version, a change since, or someone
-/// else to maintain it.
+/// is not the one planned: another version, a change since, a flag set or
+/// cleared, or someone else to maintain it.
 fn changed_in_aur(update: &ForeignUpdate, now: &[AurPackage]) -> Option<HoldReason> {
     let Some(answer) = now.iter().find(|answer| answer.name == update.name) else {
         return Some(HoldReason::ChangedInAur {
@@ -1420,6 +1430,8 @@ fn changed_in_aur(update: &ForeignUpdate, now: &[AurPackage]) -> Option<HoldReas
         format!("the AUR now has {}", answer.version)
     } else if answer.last_modified != update.last_modified {
         "it changed in the AUR since the plan".to_owned()
+    } else if answer.out_of_date != update.out_of_date {
+        "its flag in the AUR changed since the plan".to_owned()
     } else if answer.maintainer != update.maintainer || answer.comaintainers != update.comaintainers
     {
         "who maintains it changed since the plan".to_owned()
@@ -1521,8 +1533,9 @@ fn now() -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use super::build_order;
-    use crate::plan::{Built, ForeignChange, ForeignUpdate, Origin};
+    use super::{build_order, changed_in_aur};
+    use crate::plan::{Built, ForeignChange, ForeignUpdate, HoldReason, Origin};
+    use crate::sources::AurPackage;
 
     fn update(name: &str, depends: &[&str], make_depends: &[&str]) -> ForeignUpdate {
         let list = |items: &[&str]| items.iter().map(|&item| item.to_owned()).collect();
@@ -1542,6 +1555,7 @@ mod tests {
             maintainer: None,
             comaintainers: std::collections::BTreeSet::new(),
             last_modified: 0,
+            out_of_date: None,
             file: None,
         }
     }
@@ -1568,5 +1582,27 @@ mod tests {
         let two = update("two", &["one"], &[]);
 
         assert_eq!(names(&build_order(vec![&one, &two])), ["one", "two"]);
+    }
+
+    #[test]
+    fn a_flag_set_or_cleared_since_the_plan_is_a_change_in_the_aur() {
+        let planned = update("app", &[], &[]);
+        let answer = AurPackage {
+            name: "app".to_owned(),
+            version: "2-1".to_owned(),
+            ..AurPackage::default()
+        };
+        let flagged = AurPackage {
+            out_of_date: Some(1),
+            ..answer.clone()
+        };
+
+        assert_eq!(changed_in_aur(&planned, &[answer]), None);
+        assert_eq!(
+            changed_in_aur(&planned, &[flagged]),
+            Some(HoldReason::ChangedInAur {
+                now: "its flag in the AUR changed since the plan".to_owned()
+            })
+        );
     }
 }

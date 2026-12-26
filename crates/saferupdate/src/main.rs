@@ -41,7 +41,9 @@ enum Command {
     /// Install what the plan installs.
     Update {
         /// Let new packages install without waiting their days. A build
-        /// reported not to start the machine still waits.
+        /// reported not to start the machine still waits, and so does what
+        /// the AUR has that waits until it can be trusted: approve installs
+        /// that.
         #[arg(long)]
         skip_wait: bool,
     },
@@ -60,7 +62,8 @@ enum Command {
     /// Acknowledge the news the plan shows, having taken its steps, so
     /// that it holds the update no more, and check again.
     Acknowledge,
-    /// Install the updates set aside for your approval.
+    /// Install now what the AUR has that waits until it can be trusted,
+    /// rather than when it has waited.
     Approve {
         /// Only these of them.
         names: Vec<String>,
@@ -152,14 +155,14 @@ fn run(command: Command) -> Result<()> {
                 .filter(|name| !set_aside.iter().any(|held| held.name == *name))
                 .collect();
             if !unknown.is_empty() {
-                bail!("not waiting for your approval: {}", unknown.join(", "));
+                bail!("not waiting to be trusted: {}", unknown.join(", "));
             }
             let chosen: Vec<Held> = set_aside
                 .into_iter()
                 .filter(|held| names.is_empty() || names.contains(&held.name))
                 .collect();
             if chosen.is_empty() {
-                return print("Nothing waits for your approval.\n");
+                return print("Nothing from the AUR waits to be trusted.\n");
             }
             approve(&service, &chosen)
         }
@@ -215,7 +218,7 @@ fn read_record(service: &SaferUpdate<'_>) -> Result<LastRun> {
     serde_json::from_str(&service.last_run()?).context("the service's record cannot be read")
 }
 
-/// What waits for approval, as the service takes it: from the plan while
+/// What waits to be trusted, as the service takes it: from the plan while
 /// one is kept, or else from the last run's record, if there is one.
 fn shown_set_aside(service: &SaferUpdate<'_>) -> Result<Vec<Held>> {
     let plan = service.plan()?;
@@ -235,17 +238,20 @@ fn offer(service: &SaferUpdate<'static>, set_aside: &[Held]) -> Result<()> {
     if set_aside.is_empty() {
         return Ok(());
     }
-    let mut lines = vec![format!("{} need your OK first:", set_aside.len())];
+    let mut lines = vec![format!(
+        "{} from the AUR wait, in case they were tampered with:",
+        set_aside.len()
+    )];
     lines.extend(
         set_aside
             .iter()
             .map(|held| format!("  {}: {}", held.name, held.reason)),
     );
     if !(io::stdin().is_terminal() && io::stdout().is_terminal()) {
-        lines.push("To install them: saferupdate approve".to_owned());
+        lines.push("To install them now: saferupdate approve".to_owned());
         return print(&(lines.join("\n") + "\n"));
     }
-    lines.push("Install these? An administrator's password is asked. [y/N] ".to_owned());
+    lines.push("Install them now? An administrator's password is asked. [y/N] ".to_owned());
     print(&lines.join("\n"))?;
     io::stdout().flush()?;
     let mut answer = String::new();
@@ -256,7 +262,7 @@ fn offer(service: &SaferUpdate<'static>, set_aside: &[Held]) -> Result<()> {
     approve(service, set_aside)
 }
 
-/// Installs what waits for approval as `shown`.
+/// Installs now what waits until it can be trusted, as `shown`.
 fn approve(service: &SaferUpdate<'static>, shown: &[Held]) -> Result<()> {
     operating(service)?;
     service.install_set_aside(&serde_json::to_string(shown)?)?;

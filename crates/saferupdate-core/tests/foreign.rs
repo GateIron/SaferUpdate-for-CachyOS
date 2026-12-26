@@ -14,13 +14,17 @@ use saferupdate_core::plan::{
 use saferupdate_core::planner::Local;
 use saferupdate_core::record::Held;
 use saferupdate_core::rules::Rules;
-use saferupdate_core::sources::Seen;
+use saferupdate_core::sources::{Seen, Waiting};
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::process::Command;
-use support::{MAINTAINER, Machine, Recorded, days_ago, foreign, holds, installs, pkg};
+use support::{CREATED, MAINTAINER, Machine, Recorded, days_ago, foreign, holds, installs, pkg};
 
 const AUR_INFO: &str = include_str!("fixtures/aur-info.json");
+
+/// When what starts to wait as a plan is made at `CREATED` may install, by
+/// the rules as shipped.
+const WAITED: i64 = CREATED + 14 * 86_400;
 
 fn need(dependency: &str, needed_by: &str) -> Need {
     Need {
@@ -71,8 +75,16 @@ fn the_aur_s_answer_gives_each_update_and_how_it_is_built() {
     assert_eq!(paru.update.installed(), Some("2.1.0-1"));
     assert_eq!(paru.update.built, Built::Here);
     let paru_bin = foreign(&plan, "paru-bin");
-    assert_eq!(paru_bin.status, Status::Install);
     assert_eq!(paru_bin.update.built, Built::Prebuilt);
+    // First seen, it is on probation, and the AUR has it flagged.
+    assert_eq!(
+        paru_bin.status,
+        Status::Hold {
+            reason: HoldReason::Flagged {
+                since: 1_766_000_000
+            }
+        }
+    );
     // What building paru needs installs with the rest of the update.
     assert_eq!(
         installs(&plan, "rust").change,
@@ -437,6 +449,9 @@ fn a_rebuild_that_did_not_cure_it_is_not_tried_again() {
             comaintainers: BTreeSet::new(),
             version: "1.0-1".to_owned(),
             rebuilt: Some("libfoo.so.1".to_owned()),
+            changed: None,
+            probation: None,
+            record_lost: None,
         },
     );
 
@@ -534,6 +549,7 @@ fn new_from_aur(need: Need) -> HoldReason {
     HoldReason::NewFromAur {
         need,
         alternatives: Vec::new(),
+        qualifies: WAITED,
     }
 }
 
@@ -547,7 +563,7 @@ fn approved_new(name: &str, version: &str, need: Need) -> Held {
 }
 
 #[test]
-fn what_an_update_needs_new_from_the_aur_waits_for_approval_and_the_rest_installs() {
+fn what_an_update_needs_new_from_the_aur_waits_and_the_rest_installs() {
     let (machine, mut recorded) = needs_new();
 
     let plan = machine.plan_with(&Rules::default(), &mut recorded);
@@ -561,7 +577,7 @@ fn what_an_update_needs_new_from_the_aur_waits_for_approval_and_the_rest_install
     assert_eq!(*reason, new_from_aur(need("helper>=1", "tool")));
     assert_eq!(
         reason.to_string(),
-        "it is new to this computer, needed by tool; it installs once approved"
+        "it is new to this computer, needed by tool; it installs by itself from 2026-01-01 23:20 UTC"
     );
     assert_eq!(
         *waits(&plan, "codec"),
@@ -600,6 +616,56 @@ fn approved_new_packages_install_with_what_needs_them() {
         assert_eq!(*status(&plan, name), Status::Install, "{name}: {plan:#?}");
     }
     assert_eq!(plan.set_aside(), []);
+}
+
+#[test]
+fn new_packages_install_by_themselves_once_they_have_waited() {
+    let (machine, mut recorded) = needs_new();
+    let mut local = Local::default();
+    let rules = Rules::default();
+    machine.plan_settled(&rules, &mut recorded, &mut local);
+
+    let plan = machine.plan_at(&rules, &mut recorded, &mut local, WAITED);
+
+    for name in ["tool", "other", "helper", "codec"] {
+        assert_eq!(*status(&plan, name), Status::Install, "{name}: {plan:#?}");
+    }
+}
+
+#[test]
+fn a_new_package_changing_hands_while_it_waits_starts_afresh() {
+    let (machine, mut recorded) = needs_new();
+    let mut local = Local::default();
+    let rules = Rules::default();
+    machine.plan_settled(&rules, &mut recorded, &mut local);
+    let mut adopted = recorded.maintained_by("helper", Some("newcomer"));
+
+    let plan = machine.plan_at(&rules, &mut adopted, &mut local, WAITED);
+
+    assert!(matches!(
+        waits(&plan, "helper"),
+        HoldReason::NewFromAur { qualifies, .. } if *qualifies == WAITED + 14 * 86_400
+    ));
+    assert_eq!(*status(&plan, "codec"), Status::Install);
+}
+
+#[test]
+fn a_new_package_no_update_needs_any_more_is_forgotten() {
+    let (machine, mut recorded) = needs_new();
+    let mut local = Local::default();
+    machine.plan_settled(&Rules::default(), &mut recorded, &mut local);
+    let mut not_needed =
+        Recorded::new()
+            .in_aur("tool", "2-1", &[], &[])
+            .in_aur("other", "2-1", &[], &[]);
+
+    machine.plan_settled(&Rules::default(), &mut not_needed, &mut local);
+
+    assert!(
+        local.maintainers.new.is_empty(),
+        "{:?}",
+        local.maintainers.new
+    );
 }
 
 #[test]
@@ -730,12 +796,13 @@ fn of_several_aur_packages_providing_a_name_the_first_by_name_is_offered() {
         HoldReason::NewFromAur {
             need: need("libpamac", "tool"),
             alternatives: vec!["libpamac-nosnap".to_owned()],
+            qualifies: WAITED,
         }
     );
     assert_eq!(
         reason.to_string(),
         "it is new to this computer, needed by tool for libpamac, which libpamac-nosnap can \
-         also provide; it installs once approved"
+         also provide; it installs by itself from 2026-01-01 23:20 UTC"
     );
     assert!(
         plan.foreign()
@@ -746,6 +813,37 @@ fn of_several_aur_packages_providing_a_name_the_first_by_name_is_offered() {
         waits(&plan, "tool"),
         HoldReason::DependsOnHeld { waits_for, .. } if waits_for == "libpamac-full"
     ));
+}
+
+#[test]
+fn of_several_providers_the_most_voted_for_is_offered_whatever_its_name() {
+    let machine = Machine::new()
+        .installed([pkg("tool", "1-1")])
+        .repo("core", []);
+    let mut recorded = Recorded::new()
+        .in_aur("tool", "2-1", &["libpamac"], &[])
+        .in_aur("aaa-libpamac", "11.7-1", &[], &[])
+        .providing("aaa-libpamac", "libpamac=11.7")
+        .voted_for("aaa-libpamac", 1)
+        .in_aur("libpamac-full", "11.7-1", &[], &[])
+        .providing("libpamac-full", "libpamac=11.7")
+        .voted_for("libpamac-full", 80);
+
+    let plan = machine.plan_with(&Rules::default(), &mut recorded);
+
+    assert_eq!(
+        *waits(&plan, "libpamac-full"),
+        HoldReason::NewFromAur {
+            need: need("libpamac", "tool"),
+            alternatives: vec!["aaa-libpamac".to_owned()],
+            qualifies: WAITED,
+        }
+    );
+    assert!(
+        plan.foreign()
+            .iter()
+            .all(|entry| entry.update.name != "aaa-libpamac")
+    );
 }
 
 #[test]
@@ -883,6 +981,9 @@ fn seen(maintainer: Option<&str>, version: &str) -> Local {
             comaintainers: BTreeSet::new(),
             version: version.to_owned(),
             rebuilt: None,
+            changed: None,
+            probation: None,
+            record_lost: None,
         },
     );
     local
@@ -901,8 +1002,110 @@ fn a_package_first_seen_is_recorded_with_its_maintainer_and_updates() {
     );
     assert_eq!(
         local.maintainers.packages,
-        seen(Some(MAINTAINER), "1-1").maintainers.packages
+        on_probation(CREATED).maintainers.packages,
+        "a package first seen may be one whose record was deleted"
     );
+}
+
+#[test]
+fn a_package_first_seen_is_on_probation_so_a_build_pushed_lately_waits() {
+    let pushed = CREATED - 86_400;
+    let mut update = tool_update().pushed("tool", pushed);
+
+    let plan = tool_machine().plan_settled(&Rules::default(), &mut update, &mut Local::default());
+
+    assert_eq!(
+        *waits(&plan, "tool"),
+        HoldReason::OnProbation {
+            since: CREATED,
+            qualifies: pushed + 14 * 86_400,
+        }
+    );
+}
+
+#[test]
+fn a_record_that_cannot_be_read_makes_each_package_wait_afresh() {
+    let mut local = Local::default();
+    local.maintainers.lost = true;
+    let rules = Rules::default();
+
+    let plan = tool_machine().plan_settled(&rules, &mut tool_update(), &mut local);
+    let waited = tool_machine().plan_at(&rules, &mut tool_update(), &mut local, WAITED);
+
+    assert_eq!(
+        *waits(&plan, "tool"),
+        HoldReason::RecordLost { qualifies: WAITED }
+    );
+    assert!(
+        plan.warnings()
+            .iter()
+            .any(|warning| warning.contains("could not be read")),
+        "{:?}",
+        plan.warnings()
+    );
+    assert!(
+        !local.maintainers.lost,
+        "the record kept after is whole again"
+    );
+    assert_eq!(
+        local.maintainers.packages["tool"].record_lost,
+        Some(CREATED)
+    );
+    assert_eq!(local.maintainers.packages["tool"].probation, Some(CREATED));
+    assert_eq!(*status(&waited, "tool"), Status::Install);
+}
+
+#[test]
+fn a_wait_said_to_start_later_starts_now() {
+    let mut local = seen(Some("before"), "1-1");
+    local.maintainers.packages.get_mut("tool").unwrap().changed = Some(Waiting {
+        maintainer: Some(MAINTAINER.to_owned()),
+        comaintainers: BTreeSet::new(),
+        since: CREATED + 365 * 86_400,
+    });
+    let pushed = CREATED - 86_400;
+    let mut update = tool_update().pushed("tool", pushed);
+
+    let changed = tool_machine().plan_settled(&Rules::default(), &mut tool_update(), &mut local);
+    let probation = tool_machine().plan_settled(
+        &Rules::default(),
+        &mut update,
+        &mut on_probation(CREATED + 365 * 86_400),
+    );
+
+    assert!(matches!(
+        waits(&changed, "tool"),
+        HoldReason::MaintainerChanged {
+            qualifies: WAITED,
+            ..
+        }
+    ));
+    assert_eq!(
+        *waits(&probation, "tool"),
+        HoldReason::OnProbation {
+            since: CREATED,
+            qualifies: pushed + 14 * 86_400,
+        }
+    );
+}
+
+#[test]
+fn skip_wait_leaves_the_aur_s_wait_alone() {
+    let mut local = seen(Some("before"), "1-1");
+
+    let plan = tool_machine().plan_settled(
+        &Rules::default().without_time_waits(),
+        &mut tool_update(),
+        &mut local,
+    );
+
+    assert!(matches!(
+        waits(&plan, "tool"),
+        HoldReason::MaintainerChanged {
+            qualifies: WAITED,
+            ..
+        }
+    ));
 }
 
 #[test]
@@ -917,18 +1120,193 @@ fn a_new_maintainer_since_the_version_installed_holds_the_update() {
         HoldReason::MaintainerChanged {
             from: Some("before".to_owned()),
             to: MAINTAINER.to_owned(),
+            qualifies: WAITED,
         }
     );
     assert_eq!(
         reason.to_string(),
         "its maintainer in the AUR changed from before to maintainer since it was last updated; \
-         it installs once approved"
+         it installs by itself from 2026-01-01 23:20 UTC"
     );
     assert_eq!(
         local.maintainers.packages["tool"].maintainer.as_deref(),
         Some("before"),
         "the change is not taken as seen"
     );
+}
+
+#[test]
+fn a_maintainer_change_installs_by_itself_once_it_has_waited() {
+    let mut local = seen(Some("before"), "1-1");
+    let rules = Rules::default();
+    tool_machine().plan_settled(&rules, &mut tool_update(), &mut local);
+
+    let a_day_short =
+        tool_machine().plan_at(&rules, &mut tool_update(), &mut local, WAITED - 86_400);
+    let waited = tool_machine().plan_at(&rules, &mut tool_update(), &mut local, WAITED);
+
+    assert!(matches!(
+        waits(&a_day_short, "tool"),
+        HoldReason::MaintainerChanged {
+            qualifies: WAITED,
+            ..
+        }
+    ));
+    assert_eq!(*status(&waited, "tool"), Status::Install);
+}
+
+#[test]
+fn changing_hands_again_starts_the_wait_afresh() {
+    let mut local = seen(Some("before"), "1-1");
+    let rules = Rules::default();
+    tool_machine().plan_settled(&rules, &mut tool_update(), &mut local);
+    let mut again = tool_update().maintained_by("tool", Some("someone-else"));
+
+    let plan = tool_machine().plan_at(&rules, &mut again, &mut local, WAITED);
+
+    assert_eq!(
+        *waits(&plan, "tool"),
+        HoldReason::MaintainerChanged {
+            from: Some("before".to_owned()),
+            to: "someone-else".to_owned(),
+            qualifies: WAITED + 14 * 86_400,
+        }
+    );
+}
+
+#[test]
+fn a_package_deleted_while_it_waits_never_installs() {
+    let mut local = seen(Some("before"), "1-1");
+    let rules = Rules::default();
+    tool_machine().plan_settled(&rules, &mut tool_update(), &mut local);
+    let mut deleted = tool_update().deleted_from_aur("tool");
+
+    let plan = tool_machine().plan_at(&rules, &mut deleted, &mut local, WAITED);
+
+    assert_eq!(plan.foreign(), []);
+}
+
+#[test]
+fn a_package_flagged_once_it_has_waited_waits_until_the_flag_is_cleared() {
+    let mut local = seen(Some("before"), "1-1");
+    let rules = Rules::default();
+    tool_machine().plan_settled(&rules, &mut tool_update(), &mut local);
+    let flagged_at = CREATED + 86_400;
+    let mut flagged = tool_update().flagged("tool", flagged_at);
+
+    let plan = tool_machine().plan_at(&rules, &mut flagged, &mut local, WAITED);
+    let cleared = tool_machine().plan_at(&rules, &mut tool_update(), &mut local, WAITED);
+
+    assert_eq!(
+        *waits(&plan, "tool"),
+        HoldReason::Flagged { since: flagged_at }
+    );
+    assert_eq!(*status(&cleared, "tool"), Status::Install);
+}
+
+#[test]
+fn a_flag_holds_nothing_that_did_not_change_hands() {
+    let mut local = seen(Some(MAINTAINER), "1-1");
+    let mut flagged = tool_update().flagged("tool", CREATED);
+
+    let plan = tool_machine().plan_settled(&Rules::default(), &mut flagged, &mut local);
+
+    assert_eq!(*status(&plan, "tool"), Status::Install);
+}
+
+#[test]
+fn an_administrator_sets_how_long_a_change_waits() {
+    let mut local = seen(Some("before"), "1-1");
+    let dir = tempfile::tempdir().unwrap();
+    let overrides = dir.path().join("saferupdate.conf");
+    std::fs::write(&overrides, "[aur]\nwait_days = 3\n").unwrap();
+    let rules = Rules::from_files(&dir.path().join("rules.toml"), &overrides).unwrap();
+
+    let plan = tool_machine().plan_settled(&rules, &mut tool_update(), &mut local);
+
+    assert!(matches!(
+        waits(&plan, "tool"),
+        HoldReason::MaintainerChanged { qualifies, .. } if *qualifies == CREATED + 3 * 86_400
+    ));
+}
+
+#[test]
+fn a_build_pushed_partway_through_the_wait_waits_from_when_it_was_pushed() {
+    let mut local = seen(Some("before"), "1-1");
+    let rules = Rules::default();
+    tool_machine().plan_settled(&rules, &mut tool_update(), &mut local);
+    let pushed = CREATED + 13 * 86_400;
+    let mut payload = tool_update().pushed("tool", pushed);
+
+    let plan = tool_machine().plan_at(&rules, &mut payload, &mut local, WAITED);
+
+    assert!(matches!(
+        waits(&plan, "tool"),
+        HoldReason::MaintainerChanged { qualifies, .. } if *qualifies == pushed + 14 * 86_400
+    ));
+}
+
+/// A record of `tool` with 1-1 installed, maintained by [`MAINTAINER`],
+/// on probation since `since`.
+fn on_probation(since: i64) -> Local {
+    let mut local = seen(Some(MAINTAINER), "1-1");
+    local
+        .maintainers
+        .packages
+        .get_mut("tool")
+        .unwrap()
+        .probation = Some(since);
+    local
+}
+
+#[test]
+fn on_probation_each_new_build_waits_from_when_it_was_pushed() {
+    let since = CREATED - 30 * 86_400;
+    let pushed = CREATED - 86_400;
+    let mut sleeper = tool_update().pushed("tool", pushed);
+
+    let plan =
+        tool_machine().plan_settled(&Rules::default(), &mut sleeper, &mut on_probation(since));
+
+    let reason = waits(&plan, "tool");
+    assert_eq!(
+        *reason,
+        HoldReason::OnProbation {
+            since,
+            qualifies: pushed + 14 * 86_400,
+        }
+    );
+    assert_eq!(
+        reason.to_string(),
+        "it changed hands or was new to this computer on 2025-11-18 23:20 UTC, so each new build \
+         of it waits; this one installs by itself from 2025-12-31 23:20 UTC"
+    );
+}
+
+#[test]
+fn on_probation_a_build_that_has_waited_installs() {
+    let mut waited = tool_update().pushed("tool", CREATED - 20 * 86_400);
+
+    let plan = tool_machine().plan_settled(
+        &Rules::default(),
+        &mut waited,
+        &mut on_probation(CREATED - 30 * 86_400),
+    );
+
+    assert_eq!(*status(&plan, "tool"), Status::Install);
+}
+
+#[test]
+fn once_probation_is_over_a_new_build_installs_at_once() {
+    let mut fresh = tool_update().pushed("tool", CREATED);
+
+    let plan = tool_machine().plan_settled(
+        &Rules::default(),
+        &mut fresh,
+        &mut on_probation(CREATED - 90 * 86_400),
+    );
+
+    assert_eq!(*status(&plan, "tool"), Status::Install);
 }
 
 #[test]
@@ -940,6 +1318,7 @@ fn an_approved_maintainer_change_installs() {
         reason: HoldReason::MaintainerChanged {
             from: Some("before".to_owned()),
             to: MAINTAINER.to_owned(),
+            qualifies: WAITED,
         },
     }];
 
@@ -954,7 +1333,10 @@ fn an_orphaned_package_holds_its_update() {
 
     let plan = tool_machine().plan_settled(&Rules::default(), &mut recorded, &mut Local::default());
 
-    assert_eq!(*waits(&plan, "tool"), HoldReason::Orphaned);
+    assert_eq!(
+        *waits(&plan, "tool"),
+        HoldReason::Orphaned { qualifies: WAITED }
+    );
 }
 
 #[test]
@@ -968,6 +1350,7 @@ fn an_orphaned_package_adopted_since_holds_its_update() {
         HoldReason::MaintainerChanged {
             from: None,
             to: MAINTAINER.to_owned(),
+            qualifies: WAITED,
         }
     );
 }
@@ -1020,7 +1403,8 @@ fn a_new_co_maintainer_holds_the_update() {
     assert_eq!(
         *waits(&plan, "tool"),
         HoldReason::CoMaintainersAdded {
-            names: vec!["newcomer".to_owned()]
+            names: vec!["newcomer".to_owned()],
+            qualifies: WAITED,
         }
     );
 }
@@ -1051,6 +1435,9 @@ fn a_package_no_longer_installed_leaves_the_record() {
             comaintainers: BTreeSet::new(),
             version: "1-1".to_owned(),
             rebuilt: None,
+            changed: None,
+            probation: None,
+            record_lost: None,
         },
     );
 

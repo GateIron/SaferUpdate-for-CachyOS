@@ -111,6 +111,7 @@ fn update(
         maintainer: None,
         comaintainers: BTreeSet::new(),
         last_modified: 0,
+        out_of_date: None,
         file: None,
     };
     let keys = rules.gateiron_keys();

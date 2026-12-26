@@ -31,6 +31,9 @@
       "Provides": [
         "paru"
       ],
+      "NumVotes": 70,
+      "OutOfDate": 1766000000,
+      "Popularity": 1.25,
       "Maintainer": "maintainer"
     }
   ],

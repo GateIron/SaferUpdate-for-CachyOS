@@ -205,7 +205,8 @@
       "reason": {
         "kind": "maintainer_changed",
         "from": "original",
-        "to": "newcomer"
+        "to": "newcomer",
+        "qualifies": 1799400600
       }
     },
     {
@@ -221,7 +222,8 @@
       "reason": {
         "kind": "new_from_aur",
         "dependency": "example-codec>=0.3",
-        "needed_by": "example-tool"
+        "needed_by": "example-tool",
+        "qualifies": 1798104600
       }
     },
     {

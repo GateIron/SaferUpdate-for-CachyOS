@@ -22,7 +22,7 @@ use saferupdate_core::apply::{Progress, Step, Update};
 use saferupdate_core::plan::{HoldReason, Need, Unsigned};
 use saferupdate_core::record::{Held, Installed, LastRun, Outcome};
 use saferupdate_core::rules::Rules;
-use saferupdate_core::sources::{Issue, Sources, Tracker, Unavailable};
+use saferupdate_core::sources::{Issue, Maintainers, Sources, Tracker, Unavailable};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
@@ -30,7 +30,7 @@ use std::process::Command;
 use std::sync::{Mutex, MutexGuard, PoisonError, mpsc};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use support::{Machine, Recorded, Sandbox, Signer, pass_signals, pkg, write_repo};
+use support::{MAINTAINER, Machine, Recorded, Sandbox, Signer, pass_signals, pkg, write_repo};
 
 const LAST_RUN_SCHEMA: &str = include_str!("../../../schema/last-run.schema.json");
 
@@ -1027,12 +1027,14 @@ fn an_update_from_the_aur_builds_as_its_account_after_the_rest() {
 
 /// The editor machine with `app` from the AUR, whose update needs
 /// `helper`, new from the AUR, as `depends` or as `make_depends` say, and
-/// which a person approved. makepkg checks what a PKGBUILD depends on
-/// against the container's own system, not the sandbox's, so `app`'s
-/// leaves `helper` out: the AUR's answer is what orders the builds.
+/// which has waited since `since`, with what a person approving it would
+/// approve. makepkg checks what a PKGBUILD depends on against the
+/// container's own system, not the sandbox's, so `app`'s leaves `helper`
+/// out: the AUR's answer is what orders the builds.
 fn needing_helper(
     depends: &[&str],
     make_depends: &[&str],
+    since: i64,
 ) -> (Sandbox, Recorded, Held, tempfile::TempDir) {
     let (mut sandbox, _) = aur_sandbox();
     let recorded = Recorded::new()
@@ -1041,6 +1043,13 @@ fn needing_helper(
     let aur = empty_aur(&mut sandbox);
     in_local_aur(aur.path(), "app", "2-1", "2-1", "true");
     in_local_aur(aur.path(), "helper", "1-1", "1-1", "true");
+    let record = sandbox.target.maintainers();
+    fs::create_dir_all(record.parent().unwrap()).unwrap();
+    fs::write(
+        &record,
+        format!(r#"{{"packages": {{}}, "new": {{"helper": {{"maintainer": "{MAINTAINER}", "since": {since}}}}}}}"#),
+    )
+    .unwrap();
     let approved = Held {
         name: "helper".to_owned(),
         version: "1-1".to_owned(),
@@ -1050,6 +1059,7 @@ fn needing_helper(
                 needed_by: "app".to_owned(),
             },
             alternatives: Vec::new(),
+            qualifies: since + i64::from(Rules::default().aur_wait_days()) * 86_400,
         },
     };
     (sandbox, recorded, approved, aur)
@@ -1059,7 +1069,12 @@ fn needing_helper(
 #[ignore = "installs packages: root in a throwaway container only"]
 fn an_approved_new_dependency_builds_and_installs_first_as_a_dependency() {
     let _serial = installing();
-    let (sandbox, mut recorded, approved, _aur) = needing_helper(&["helper"], &[]);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let since = i64::try_from(now).unwrap();
+    let (sandbox, mut recorded, approved, _aur) = needing_helper(&["helper"], &[], since);
     let rules = Rules::default();
 
     let record = update(&sandbox, &rules)
@@ -1076,18 +1091,23 @@ fn an_approved_new_dependency_builds_and_installs_first_as_a_dependency() {
         record.installed.contains(&installed("helper", None, "1-1")),
         "{record:#?}"
     );
+    let kept = Maintainers::load(&sandbox.target.maintainers());
+    assert_eq!(
+        kept.packages["helper"].probation,
+        Some(since),
+        "on probation from when it was first needed: {kept:#?}"
+    );
 }
 
 #[test]
 #[ignore = "installs packages: root in a throwaway container only"]
 fn a_new_package_only_building_needed_is_removed_after() {
     let _serial = installing();
-    let (sandbox, mut recorded, approved, _aur) = needing_helper(&[], &["helper"]);
+    let (sandbox, mut recorded, _, _aur) = needing_helper(&[], &["helper"], 0);
     let rules = Rules::default();
 
-    let record = update(&sandbox, &rules)
-        .with_approved(vec![approved])
-        .run(recorded.sources());
+    // It has waited long since, so it installs by itself.
+    let record = update(&sandbox, &rules).run(recorded.sources());
 
     assert_eq!(record.outcome, Outcome::Installed, "{record:#?}");
     let log = sandbox.alpm_log();

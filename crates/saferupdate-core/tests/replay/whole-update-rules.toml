@@ -65,6 +65,8 @@ builds_timeout_minutes = 240
 build_memory_mib = 8192
 build_tasks = 4096
 prebuilt_suffixes = ["-bin"]
+wait_days = 14
+probation_days = 90
 
 [gateiron]
 keys = ""

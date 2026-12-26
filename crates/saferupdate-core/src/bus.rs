@@ -68,8 +68,9 @@ mod client {
         #[zbus(allow_interactive_auth)]
         fn acknowledge_news(&self, ids: &[&str]) -> zbus::Result<()>;
 
-        /// Installs the updates set aside for approval that were `shown`, as
-        /// a JSON list of them as the plan or the last run gives them.
+        /// Installs now the updates from the AUR that wait to be trusted and
+        /// were `shown`, as a JSON list of them as the plan or the last run
+        /// gives them.
         #[zbus(allow_interactive_auth)]
         fn install_set_aside(&self, shown: &str) -> zbus::Result<()>;
 

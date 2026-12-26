@@ -35,8 +35,9 @@ class Plan : public QObject
     // The news that asks for manual steps and holds everything until it is
     // acknowledged: each item's id, title and link.
     Q_PROPERTY(QVariantList news READ news NOTIFY changed)
-    // The updates set aside for a person's approval: each a map of its
-    // name and why, in a few words.
+    // The updates from the AUR that wait until they can be trusted, which
+    // a person may install sooner: each a map of its name and why it
+    // waits, with how long, in a phrase.
     Q_PROPERTY(QVariantList setAside READ setAside NOTIFY changed)
     // The same, as InstallSetAside takes them back.
     Q_PROPERTY(QString setAsideShown READ setAsideShown NOTIFY changed)

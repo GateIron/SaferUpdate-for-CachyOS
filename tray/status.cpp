@@ -76,6 +76,9 @@ QString Status::summary() const
     case Kind::CountingDown:
         return i18nc("@info:status", "The scheduled update starts soon");
     case Kind::Updating:
+        if (!m_progress->cancellable()) {
+            return i18nc("@info:status", "Installing. Leave the computer on until this finishes.");
+        }
         return m_progress->step().isEmpty() ? i18nc("@info:status", "Updating")
                                             : i18nc("@info:status %1 is a step, such as Downloading", "Updating: %1", m_progress->step());
     case Kind::RestartNeeded:

@@ -49,6 +49,14 @@ enum Command {
     },
     /// Stop what is running. Once packages install, the update finishes.
     Cancel,
+    /// Finish an update cut short while it installed, as happens at every
+    /// start; nothing is said when none was.
+    Finish {
+        /// Give up instead on one that cannot be finished, once the system
+        /// is set right by other means, so that updates run again.
+        #[arg(long)]
+        discard: bool,
+    },
     /// Show or change the scheduled update.
     Schedule {
         #[command(subcommand)]
@@ -135,6 +143,18 @@ fn run(command: Command) -> Result<()> {
             offer(&service, &record.set_aside())
         }
         Command::Cancel => Ok(service.cancel()?),
+        Command::Finish { discard: true } => print(if service.discard()? {
+            "Discarded the update cut short: updates run again.\n"
+        } else {
+            "No update was cut short.\n"
+        }),
+        Command::Finish { discard: false } => {
+            operating(&service)?;
+            match service.finish()?.as_str() {
+                "nothing" => Ok(()),
+                _ => print(&record_text(&read_record(&service)?)),
+            }
+        }
         Command::Schedule { action } => schedule(&service, action),
         Command::Acknowledge => {
             let plan = read_plan(&service)?;
@@ -204,6 +224,9 @@ fn schedule(service: &SaferUpdate<'static>, action: Option<ScheduleAction>) -> R
             operating(service)?;
             print(match service.run_schedule()?.as_str() {
                 "updated" => "Updated.\n",
+                "finished" | "interrupted" => {
+                    return print(&record_text(&read_record(service)?));
+                }
                 "nothing_to_install" => "Nothing to install.\n",
                 "postponed" => "Postponed until tomorrow night.\n",
                 "not_due" => "Not due: the last update was too recent to make up a night missed.\n",
@@ -430,6 +453,13 @@ fn record_text(record: &LastRun) -> String {
             "The update failed after installing {} updates.",
             record.installed.len()
         ),
+        Outcome::Finished => format!(
+            "Finished an update cut short: {} packages installed again.",
+            record.installed.len()
+        ),
+        Outcome::Interrupted => {
+            "An update was cut short before it changed anything; nothing was installed.".to_owned()
+        }
     }];
     if !record.held.is_empty() {
         lines.push(format!("{} updates wait.", record.held.len()));

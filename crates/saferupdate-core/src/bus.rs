@@ -68,6 +68,14 @@ mod client {
         #[zbus(allow_interactive_auth)]
         fn acknowledge_news(&self, ids: &[&str]) -> zbus::Result<()>;
 
+        /// Finishes an update cut short while it installed, as the service's
+        /// unit does at every start.
+        fn finish(&self) -> zbus::Result<String>;
+
+        /// Discards an update cut short that cannot be finished, once the
+        /// system is set right by other means: whether there was one.
+        fn discard(&self) -> zbus::Result<bool>;
+
         /// Installs now the updates from the AUR that wait to be trusted and
         /// were `shown`, as a JSON list of them as the plan or the last run
         /// gives them.

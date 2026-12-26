@@ -3,6 +3,7 @@
 
 import QtQuick
 import QtTest
+import org.kde.kirigami as Kirigami
 import com.gateiron.saferupdate
 
 // The window in each of its states, against the mock service (mock and
@@ -327,6 +328,7 @@ TestCase {
         tryCompare(item("step"), "text", "Downloading");
         tryVerify(() => item("downloads").text !== "");
         compare(backend.status.summary, "Updating: Downloading");
+        verify(!item("leaveOn").visible);
         const cancel = item("cancelButton");
         verify(cancel.enabled);
         mouseClick(cancel);
@@ -336,6 +338,8 @@ TestCase {
         mock.emitPackage("linux-cachyos", 2, 5);
         tryCompare(item("installs"), "text", "2 of 5: linux-cachyos");
         verify(!cancel.enabled, "once packages install, the update finishes");
+        verify(item("leaveOn").visible);
+        compare(backend.status.summary, "Installing. Leave the computer on until this finishes.");
 
         mock.setLastRun("installed.last-run.json");
         mock.finish();
@@ -422,6 +426,19 @@ TestCase {
         mock.setLastRun("cancelled.last-run.json");
         tryVerify(() => item("lastRunHeading").text.endsWith("Update Cancelled"));
         compare(backend.status.kind, Status.UpToDate);
+    }
+
+    function test_cutShort() {
+        waitForLastRun("finished.last-run.json");
+        compare(backend.status.kind, Status.UpToDate);
+        verify(item("lastRunHeading").text.endsWith("Interrupted Update Finished"));
+        const errors = item("runErrors");
+        verify(errors.visible);
+        compare(errors.type, Kirigami.MessageType.Information);
+        verify(errors.text.indexOf("It was finished at this start") >= 0, errors.text);
+        mock.setLastRun("interrupted.last-run.json");
+        tryVerify(() => item("lastRunHeading").text.endsWith("Interrupted Update, Nothing Changed"));
+        compare(errors.type, Kirigami.MessageType.Information);
     }
 
     function test_serviceWarnings() {

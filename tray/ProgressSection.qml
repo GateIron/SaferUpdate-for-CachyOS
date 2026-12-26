@@ -45,6 +45,13 @@ ColumnLayout {
         visible: !section.updating
         indeterminate: true
     }
+    Kirigami.InlineMessage {
+        objectName: "leaveOn"
+        Layout.fillWidth: true
+        type: Kirigami.MessageType.Warning
+        text: KI18n.i18nc("@info", "Installing. Leave the computer on until this finishes.")
+        visible: section.updating && !section.progress.cancellable
+    }
 
     ColumnLayout {
         Layout.fillWidth: true

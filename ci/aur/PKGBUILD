@@ -77,11 +77,14 @@ package() {
   install -Dm0755 -t "$pkgdir/usr/lib/saferupdate/" target/release/saferupdated
   install -Dm0644 -t "$pkgdir/usr/share/saferupdate/" data/rules.toml
   install -Dm0644 -t "$pkgdir/usr/lib/systemd/system/" systemd/*.service systemd/*.timer
-  # The nightly check and the monthly mirror test ship on, as Arch's own
-  # packages ship a timer on: a link the package owns, turned off by masking.
+  # The nightly check, the monthly mirror test and finishing an update cut
+  # short ship on, as Arch's own packages ship a timer on: a link the
+  # package owns, turned off by masking.
   install -d "$pkgdir/usr/lib/systemd/system/timers.target.wants"
   ln -s ../saferupdate-check.timer ../saferupdate-mirrors.timer \
     "$pkgdir/usr/lib/systemd/system/timers.target.wants/"
+  install -d "$pkgdir/usr/lib/systemd/system/multi-user.target.wants"
+  ln -s ../saferupdate-finish.service "$pkgdir/usr/lib/systemd/system/multi-user.target.wants/"
   install -Dm0644 -t "$pkgdir/usr/share/dbus-1/system-services/" dbus/com.gateiron.SaferUpdate1.service
   install -Dm0644 -t "$pkgdir/usr/share/dbus-1/system.d/" dbus/com.gateiron.SaferUpdate1.conf
   install -Dm0644 -t "$pkgdir/usr/share/polkit-1/actions/" polkit/com.gateiron.saferupdate.policy

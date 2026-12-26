@@ -1,0 +1,21 @@
+# SPDX-FileCopyrightText: 2026 GateIron, LLC
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+# At a start after an update was cut short while it installed, finishes it.
+# Sign-in waits for it, as an offline update makes it wait: a desktop
+# started half on the old libraries and half on the new may not start at
+# all. It waits half an hour at most: then only this command stops, the
+# service goes on finishing behind the sign-in screen, and what it keeps
+# stays for the next start should that too be cut short.
+[Unit]
+Description=Finish an update cut short
+ConditionPathExists=/var/lib/saferupdate/installing.json
+Before=systemd-user-sessions.service display-manager.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/saferupdate finish
+TimeoutStartSec=30min
+
+[Install]
+WantedBy=multi-user.target

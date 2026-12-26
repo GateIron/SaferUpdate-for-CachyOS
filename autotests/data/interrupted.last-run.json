@@ -1,0 +1,14 @@
+{
+  "format_version": 1,
+  "started": 1798196405,
+  "finished": 1798196406,
+  "outcome": "interrupted",
+  "installed": [],
+  "removed": [],
+  "archived": [],
+  "held": [],
+  "errors": [
+    "An update was cut short on 2026-12-26 03:00 UTC before it changed anything, or the system was since put back as it was before it. Nothing needed finishing: the next update installs it."
+  ],
+  "restart": false
+}

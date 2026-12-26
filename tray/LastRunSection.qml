@@ -31,6 +31,10 @@ ColumnLayout {
             return KI18n.i18nc("@title", "Update Refused");
         case LastRun.Failed:
             return KI18n.i18nc("@title", "Update Failed");
+        case LastRun.Finished:
+            return KI18n.i18nc("@title", "Interrupted Update Finished");
+        case LastRun.Interrupted:
+            return KI18n.i18nc("@title", "Interrupted Update, Nothing Changed");
         default:
             return lastRun.held.count > 0 ? KI18n.i18nc("@title", "Nothing Installed") : KI18n.i18nc("@title", "Up to Date");
         }
@@ -128,7 +132,7 @@ ColumnLayout {
     // version of what it loaded.
     QQC2.Label {
         Layout.fillWidth: true
-        visible: section.lastRun.outcome === LastRun.Installed && !section.status.restartNeeded
+        visible: (section.lastRun.outcome === LastRun.Installed || section.lastRun.outcome === LastRun.Finished) && !section.status.restartNeeded
         text: KI18n.i18nc("@info", "Programs that are running take up some of the changes only once they are restarted.")
         wrapMode: Text.Wrap
     }
@@ -136,7 +140,16 @@ ColumnLayout {
         objectName: "runErrors"
         Layout.fillWidth: true
         visible: section.lastRun.errors.length > 0
-        type: section.lastRun.outcome === LastRun.Cancelled ? Kirigami.MessageType.Information : Kirigami.MessageType.Error
+        type: {
+            switch (section.lastRun.outcome) {
+            case LastRun.Cancelled:
+            case LastRun.Finished:
+            case LastRun.Interrupted:
+                return Kirigami.MessageType.Information;
+            default:
+                return Kirigami.MessageType.Error;
+            }
+        }
         text: section.lastRun.errors.join("\n")
     }
 }

@@ -28,6 +28,8 @@ std::optional<LastRun::Outcome> outcomeFrom(const QString &outcome)
         {u"cancelled"_s, LastRun::Outcome::Cancelled},
         {u"refused"_s, LastRun::Outcome::Refused},
         {u"failed"_s, LastRun::Outcome::Failed},
+        {u"finished"_s, LastRun::Outcome::Finished},
+        {u"interrupted"_s, LastRun::Outcome::Interrupted},
     };
     const auto found = outcomes.constFind(outcome);
     return found == outcomes.cend() ? std::nullopt : std::optional(*found);

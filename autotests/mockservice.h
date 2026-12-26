@@ -49,8 +49,8 @@ public:
     // A file in the data folder, or empty for none.
     Q_INVOKABLE void setPlan(const QString &file);
     Q_INVOKABLE void setLastRun(const QString &file);
-    // The record in file, as of a run that has just finished.
-    Q_INVOKABLE void setLastRunJustFinished(const QString &file);
+    // The record in file, as of a run that finished secondsAgo.
+    Q_INVOKABLE void setLastRunJustFinished(const QString &file, int secondsAgo = 0);
     Q_INVOKABLE void setRestartNeeded(bool needed);
     Q_INVOKABLE void setScheduleState(bool enabled, const QString &time);
     Q_INVOKABLE void startCountdown(int seconds);
@@ -76,6 +76,8 @@ public Q_SLOTS:
     void TestMirrors();
     void AcknowledgeNews(const QStringList &ids);
     void InstallSetAside(const QString &shown);
+    QString Finish();
+    bool Discard();
 
 Q_SIGNALS:
     void callsChanged();

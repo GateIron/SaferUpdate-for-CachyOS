@@ -22,11 +22,13 @@ mod aur;
 mod cancel;
 mod handle;
 mod inhibit;
+mod interrupted;
 mod mirrors;
 mod preflight;
 mod progress;
 mod qt;
 mod restart;
+mod snapshots;
 mod sync;
 mod verify;
 
@@ -34,6 +36,7 @@ pub use cancel::Cancel;
 pub use mirrors::SpeedHistory;
 pub use progress::{Downloaded, MirrorReport, Progress, Step};
 pub use qt::QtMismatch;
+pub use snapshots::Snapshot;
 pub use verify::Difference;
 
 use crate::Error;
@@ -51,6 +54,7 @@ use aur::Builder;
 use cancel::{Stopped, watch};
 use handle::{Handle, Shared, Transaction, lock};
 use inhibit::Inhibitor;
+use interrupted::{Boot, FileId, Found, Installing, Lock};
 use mirrors::{Candidate, Pace};
 use pacmanconf::Config;
 use preflight::Room;
@@ -215,6 +219,18 @@ pub enum Refusal {
     Locked(PathBuf),
     /// Another run of SaferUpdate is going.
     Running,
+    /// A run was cut short while it installed, and what it left cannot be
+    /// finished for sure.
+    Unfinished {
+        /// When it began to install, in seconds since the Unix epoch, if
+        /// that can be told.
+        started: Option<u64>,
+        /// Why it cannot be finished.
+        why: String,
+        /// The snapshot to start the machine from instead, if snapper keeps
+        /// one.
+        snapshot: Option<Snapshot>,
+    },
 }
 
 impl fmt::Display for Refusal {
@@ -263,7 +279,44 @@ impl fmt::Display for Refusal {
                 lock.display()
             ),
             Self::Running => write!(f, "another update is running"),
+            Self::Unfinished {
+                started,
+                why,
+                snapshot,
+            } => {
+                let on =
+                    started.map_or_else(String::new, |started| format!(" on {}", moment(started)));
+                write!(
+                    f,
+                    "an update cut short{on} cannot be finished safely: {why}. Updates wait until \
+                     it is. Should the system be set right by other means, \
+                     saferupdate finish --discard  lets them run again. "
+                )?;
+                start_from(f, snapshot.as_ref())
+            }
         }
+    }
+}
+
+/// A moment, in seconds since the Unix epoch, as a person reads it.
+fn moment(seconds: u64) -> String {
+    snapshots::moment(i64::try_from(seconds).unwrap_or(i64::MAX))
+}
+
+/// What to start the machine from when what a run cut short left is in
+/// doubt: `snapshot`, from before it began to install, if there is one.
+fn start_from(f: &mut fmt::Formatter<'_>, snapshot: Option<&Snapshot>) -> fmt::Result {
+    match snapshot {
+        Some(snapshot) => write!(
+            f,
+            "Should the computer misbehave, start it from {snapshot} in the boot menu, the \
+             system as it was before, then run  sudo limine-snapper-restore  to keep it"
+        ),
+        None => write!(
+            f,
+            "Should the computer misbehave, start it from a snapshot from before then in the \
+             boot menu, if there is one"
+        ),
     }
 }
 
@@ -355,6 +408,42 @@ impl<'a> Update<'a> {
             )));
         }
         record
+    }
+
+    /// Finishes a run cut short while it installed, if one was, and returns
+    /// the record it also keeps in [`Target::last_run`]: none when no run
+    /// was cut short, or one is going.
+    #[must_use = "the record says what was finished"]
+    pub fn finish(&self) -> Option<LastRun> {
+        let started = now();
+        let mut run = Run::new(self);
+        let result = match run.finish_alone() {
+            Ok(None) | Err(Error::Refused(Refusal::Running)) => return None,
+            Ok(Some(outcome)) => Ok(outcome),
+            Err(error) => Err(error),
+        };
+        let record = run.record(started, &result);
+        if let Err(error) = record.write(&self.target.last_run()) {
+            self.reporter.send(Progress::Warning(format!(
+                "cannot keep the record in {}: {error}",
+                self.target.last_run().display()
+            )));
+        }
+        Some(record)
+    }
+
+    /// Discards what a run cut short left that cannot be finished, once the
+    /// system is set right by other means, so that updates run again, and
+    /// pacman's lock with it when that run left it: whether there was any.
+    ///
+    /// # Errors
+    ///
+    /// When another program holds pacman's lock, another run is going, or
+    /// what was left cannot be removed.
+    pub fn discard(&self) -> Result<bool, Error> {
+        let mut run = Run::new(self);
+        let (_lock, config) = run.begin()?;
+        run.discard(&config)
     }
 
     /// Plans with `sources` on the private copy, refreshed first, and
@@ -556,19 +645,25 @@ impl<'u> Run<'u> {
 
     /// Checks what can be checked before planning.
     fn preflight(&self, config: &Config) -> Result<(), Refusal> {
-        let target = self.target;
-        let mountinfo = fs::read_to_string(&target.mountinfo).unwrap_or_default();
-        if let Some(number) = preflight::booted_snapshot(&mountinfo) {
-            return Err(Refusal::Snapshot(number));
-        }
+        self.not_a_snapshot()?;
         if !config.xfer_command.is_empty() {
             return Err(Refusal::XferCommand);
         }
         let minimum = self.rules.min_battery();
-        if let Some(charge) = preflight::low_battery(&target.power_supplies, minimum) {
+        if let Some(charge) = preflight::low_battery(&self.target.power_supplies, minimum) {
             return Err(Refusal::LowBattery { charge, minimum });
         }
         Ok(())
+    }
+
+    /// Refuses a machine started from a snapshot in the boot menu, whose
+    /// changes are thrown away.
+    fn not_a_snapshot(&self) -> Result<(), Refusal> {
+        let mountinfo = fs::read_to_string(&self.target.mountinfo).unwrap_or_default();
+        match preflight::booted_snapshot(&mountinfo) {
+            Some(number) => Err(Refusal::Snapshot(number)),
+            None => Ok(()),
+        }
     }
 
     /// Plans on the private copy, refreshed first. The run's lock must be
@@ -621,18 +716,36 @@ impl<'u> Run<'u> {
         Ok(plan)
     }
 
-    fn apply(&mut self, mut sources: Sources<'_>) -> Result<Outcome, Error> {
+    /// Takes the run's lock and starts following pacman's log, and returns
+    /// the lock and pacman's configuration.
+    fn begin(&mut self) -> Result<(RunLock, Config), Error> {
         let target = self.target;
         fs::create_dir_all(&target.state_dir).map_err(|source| Error::State {
             path: target.state_dir.clone(),
             source,
         })?;
-        let _lock = RunLock::take(&target.state_dir)?;
+        let lock = RunLock::take(&target.state_dir)?;
         let config = target.config()?;
         let log = PathBuf::from(&config.log_file);
         let start = file_length(&log);
         self.log = Some((log, start));
         self.running_kernel = restart::running_kernel(Path::new(&config.root_dir));
+        Ok((lock, config))
+    }
+
+    /// Finishes a run cut short, and nothing else.
+    fn finish_alone(&mut self) -> Result<Option<Outcome>, Error> {
+        let (_lock, config) = self.begin()?;
+        self.finish_interrupted(&config)
+    }
+
+    /// Finishes a run cut short first, and ends there, so that what was
+    /// finished is told before anything else installs.
+    fn apply(&mut self, mut sources: Sources<'_>) -> Result<Outcome, Error> {
+        let (_lock, config) = self.begin()?;
+        if let Some(outcome) = self.finish_interrupted(&config)? {
+            return Ok(outcome);
+        }
         self.preflight(&config).map_err(Error::Refused)?;
         let plan = self.plan(&config, sources.reborrow())?;
         let expected = Expected::of(&plan);
@@ -856,12 +969,12 @@ impl<'u> Run<'u> {
                 },
                 other => other,
             })?;
-        transaction.commit().map_err(Error::Install)?;
         let new: Vec<String> = base
             .iter()
             .filter(|update| update.installed().is_none())
             .map(|update| update.name.clone())
             .collect();
+        self.commit(&mut transaction, &new, None)?;
         transaction.mark_dependencies(&new).map_err(Error::Install)
     }
 
@@ -931,7 +1044,7 @@ impl<'u> Run<'u> {
                 let mut transaction = handle.begin(TransFlag::NONE, plan)?;
                 transaction.remove_named(&names)?;
                 transaction.prepare(&Expected::removing(&names))?;
-                transaction.commit().map_err(Error::Install)
+                self.commit(&mut transaction, &[], None)
             },
         );
         if let Err(error) = removed {
@@ -1043,7 +1156,7 @@ impl<'u> Run<'u> {
     ) -> Result<(MirrorReport, Option<usize>), Error> {
         self.report(Progress::Step(Step::TestingMirrors));
         let added = {
-            let transaction = handle.begin(TransFlag::DOWNLOAD_ONLY, plan)?;
+            let mut transaction = handle.begin(TransFlag::DOWNLOAD_ONLY, plan)?;
             transaction.add_plan(plan, archived)?;
             transaction.added()
         };
@@ -1187,13 +1300,7 @@ impl<'u> Run<'u> {
         let mut handle = Handle::open(config, Path::new(&config.db_path), &self.shared)?;
         let archived = self.fetch_archived(&handle, plan)?;
         self.report(Progress::Step(Step::Installing));
-        let _inhibitor = Inhibitor::take("Installing updates")
-            .map_err(|error| {
-                self.report(Progress::Warning(format!(
-                    "the machine may shut down or sleep while updates install: {error}"
-                )));
-            })
-            .ok();
+        let _inhibitor = self.inhibit();
         let installs = |entry: &&PlanEntry| entry.status == Status::Install;
         let keyrings: Vec<String> = plan
             .packages()
@@ -1213,18 +1320,26 @@ impl<'u> Run<'u> {
         if !keyrings.is_empty() {
             let first = expected.split_off(&keyrings);
             let mut transaction = handle.begin(TransFlag::NONE, plan)?;
-            self.commit_locked(config, &mut transaction, swap, &first, |transaction| {
-                transaction.add_named(&keyrings)
-            })?;
+            self.commit_locked(
+                config,
+                &mut transaction,
+                swap,
+                (&first, &[]),
+                |transaction| transaction.add_named(&keyrings),
+            )?;
         }
         // libalpm lets its lock go between transactions. Another package
         // manager taking it in that moment finds keyrings installed from
         // the plan's databases, as pacman leaves a system whose upgrade
         // failed after its keyrings.
         let mut transaction = handle.begin(TransFlag::NONE, plan)?;
-        self.commit_locked(config, &mut transaction, swap, expected, |transaction| {
-            transaction.add_plan(plan, &archived)
-        })?;
+        self.commit_locked(
+            config,
+            &mut transaction,
+            swap,
+            (expected, &added),
+            |transaction| transaction.add_plan(plan, &archived),
+        )?;
         if let Err(error) = transaction.mark_dependencies(&added) {
             self.report(Progress::Warning(format!(
                 "cannot mark the packages added as dependencies: {error}"
@@ -1235,17 +1350,18 @@ impl<'u> Run<'u> {
 
     /// Under the lock `transaction` holds: makes the plan's databases the
     /// system's unless they are already, adds what `add` adds, prepares,
-    /// checks against `expected` and commits. When it fails before a
-    /// package installs, the system's databases go back before the lock.
+    /// checks against `expected` and commits, `dependencies` among what it
+    /// adds to be marked as such. When it fails before a package installs,
+    /// the system's databases go back before the lock.
     fn commit_locked(
         &self,
         config: &Config,
         transaction: &mut Transaction<'_>,
         swap: &mut Swap,
-        expected: &Expected,
-        add: impl FnOnce(&Transaction<'_>) -> Result<(), Error>,
+        (expected, dependencies): (&Expected, &[String]),
+        add: impl FnOnce(&mut Transaction<'_>) -> Result<(), Error>,
     ) -> Result<(), Error> {
-        let result = self.commit_steps(config, transaction, swap, expected, add);
+        let result = self.commit_steps(config, transaction, swap, (expected, dependencies), add);
         if result.is_err() && !lock(&self.shared).installing {
             self.undo(swap);
         }
@@ -1257,15 +1373,242 @@ impl<'u> Run<'u> {
         config: &Config,
         transaction: &mut Transaction<'_>,
         swap: &mut Swap,
-        expected: &Expected,
-        add: impl FnOnce(&Transaction<'_>) -> Result<(), Error>,
+        (expected, dependencies): (&Expected, &[String]),
+        add: impl FnOnce(&mut Transaction<'_>) -> Result<(), Error>,
     ) -> Result<(), Error> {
         if swap.replaced.is_none() {
             swap.replaced = Some(self.replace_databases(config)?);
         }
         add(transaction)?;
         transaction.prepare(expected)?;
-        transaction.commit().map_err(Error::Install)
+        self.commit(transaction, dependencies, None)
+    }
+
+    /// Commits `transaction`, prepared, keeping what it is to do until
+    /// libalpm returns and what it wrote is on disk, for the next start to
+    /// find should it be cut short. `dependencies` names what it adds that
+    /// is marked as a dependency once it has. A replay of `original` keeps
+    /// where that began.
+    fn commit(
+        &self,
+        transaction: &mut Transaction<'_>,
+        dependencies: &[String],
+        original: Option<&Installing>,
+    ) -> Result<(), Error> {
+        let path = Installing::path(&self.target.state_dir);
+        let mut installing = transaction
+            .installing(dependencies, now())
+            .map_err(|source| Error::State {
+                path: path.clone(),
+                source,
+            })?;
+        if let Some(original) = original {
+            installing.carry(original);
+        }
+        installing.keep(&path)?;
+        let begun = lock(&self.shared).begun;
+        let committed = transaction.commit().map_err(Error::Install);
+        // libalpm syncs nothing it writes: forgotten before this, a cut
+        // could still lose files it had finished, with nothing to say so.
+        rustix::fs::sync();
+        // A commit that failed partway skipped the hooks as a cut would,
+        // and is left for the next start to finish.
+        if committed.is_err() && lock(&self.shared).begun != begun {
+            self.tell(
+                "What it was installing installs again at the next start, with what follows an \
+                 install, which a failed install skips."
+                    .to_owned(),
+            );
+            return committed;
+        }
+        if let Err(error) = Installing::forget(&path) {
+            let kept = if committed.is_ok() {
+                installing.keep_done(&path).err()
+            } else {
+                None
+            };
+            self.report(Progress::Warning(format!(
+                "cannot remove {}: {error}{}",
+                path.display(),
+                kept.map_or_else(String::new, |kept| format!(
+                    "; the next start may install it again: {}",
+                    chain(&kept)
+                ))
+            )));
+        }
+        committed
+    }
+
+    /// Keeps the machine from shutting down or sleeping on its own while
+    /// packages install, if logind lets it.
+    fn inhibit(&self) -> Option<Inhibitor> {
+        Inhibitor::take("Installing updates")
+            .map_err(|error| {
+                self.report(Progress::Warning(format!(
+                    "the machine may shut down or sleep while updates install: {error}"
+                )));
+            })
+            .ok()
+    }
+
+    /// Finishes what a run cut short while it installed left, if one was:
+    /// the outcome to record, or none when none was. The run's lock must be
+    /// held.
+    fn finish_interrupted(&mut self, config: &Config) -> Result<Option<Outcome>, Error> {
+        let path = Installing::path(&self.target.state_dir);
+        let installing = match Installing::load(&path) {
+            Ok(Some(installing)) => installing,
+            Ok(None) => return Ok(None),
+            Err(why) => {
+                let written = fs::metadata(&path)
+                    .and_then(|metadata| metadata.modified())
+                    .ok()
+                    .and_then(|modified| modified.duration_since(UNIX_EPOCH).ok())
+                    .map(|since| since.as_secs());
+                return Err(unfinished(config, written, why));
+            }
+        };
+        let lock_path = Path::new(&config.db_path).join("db.lck");
+        let boot = Boot::current().map_err(|source| Error::Unreadable {
+            path: PathBuf::from("/proc"),
+            source,
+        })?;
+        let found = {
+            let alpm = configured_alpm(config, Path::new(&config.db_path))
+                .map_err(|error| unfinished(config, Some(installing.started), chain(&error)))?;
+            let local = alpm.localdb();
+            installing.found(
+                |name| {
+                    local
+                        .pkg(name)
+                        .ok()
+                        .map(|package| package.version().to_string())
+                },
+                &Path::new(&config.db_path).join("local"),
+            )
+        };
+        let started = moment(installing.started);
+        // A lock removed since tells only that nothing holds it: what is
+        // installed, and what the repositories offer, are checked all the
+        // same, and the transaction takes the lock anew.
+        let left = installing.lock(FileId::of(&lock_path), &boot);
+        match (left, found) {
+            (Lock::Held, _) => Err(Error::Refused(Refusal::Locked(lock_path))),
+            _ if installing.done => {
+                self.not_a_snapshot().map_err(Error::Refused)?;
+                if left == Lock::Stale {
+                    remove(&lock_path)?;
+                }
+                forget(&path)?;
+                Ok(None)
+            }
+            (_, Found::Unreadable(why)) => Err(unfinished(config, Some(installing.started), why)),
+            (_, Found::Untouched) => {
+                self.not_a_snapshot().map_err(Error::Refused)?;
+                if left == Lock::Stale {
+                    remove(&lock_path)?;
+                }
+                forget(&path)?;
+                self.tell(format!(
+                    "An update was cut short on {started} before it changed anything, or the \
+                     system was since put back as it was before it. Nothing needed finishing: \
+                     the next update installs it."
+                ));
+                Ok(Some(Outcome::Interrupted))
+            }
+            (_, Found::Changed { leftovers }) => {
+                // Only the snapshot is refused: what installs comes from
+                // pacman's cache, so neither a download command nor a low
+                // battery stands in the way of finishing.
+                self.not_a_snapshot().map_err(Error::Refused)?;
+                for leftover in &leftovers {
+                    fs::remove_dir_all(leftover).map_err(|source| Error::State {
+                        path: leftover.clone(),
+                        source,
+                    })?;
+                }
+                if left == Lock::Stale {
+                    remove(&lock_path)?;
+                }
+                // Failing before anything changed, it is left for the next
+                // start to try again: what kept it from finishing may be put
+                // right by then.
+                self.again(config, &installing).map_err(|error| {
+                    if lock(&self.shared).installing {
+                        error
+                    } else {
+                        unfinished(config, Some(installing.started), chain(&error))
+                    }
+                })?;
+                self.tell(format!(
+                    "An update was cut short on {started}. It was finished at this start: what \
+                     it was installing installed again from pacman's cache, and what follows an \
+                     install ran, such as rebuilding the boot images."
+                ));
+                Ok(Some(Outcome::Finished))
+            }
+        }
+    }
+
+    /// Discards what a run cut short left. The run's lock must be held.
+    fn discard(&self, config: &Config) -> Result<bool, Error> {
+        let path = Installing::path(&self.target.state_dir);
+        if fs::symlink_metadata(&path).is_err() {
+            return Ok(false);
+        }
+        // A lock beside a record that cannot be read is left, as any lock
+        // whose holder cannot be told.
+        if let Ok(Some(installing)) = Installing::load(&path) {
+            let lock_path = Path::new(&config.db_path).join("db.lck");
+            let boot = Boot::current().map_err(|source| Error::Unreadable {
+                path: PathBuf::from("/proc"),
+                source,
+            })?;
+            match installing.lock(FileId::of(&lock_path), &boot) {
+                Lock::Held => return Err(Error::Refused(Refusal::Locked(lock_path))),
+                Lock::Stale => remove(&lock_path)?,
+                Lock::Gone => {}
+            }
+        }
+        forget(&path)?;
+        Ok(true)
+    }
+
+    /// Does again what `installing` was doing when it was cut short.
+    fn again(&self, config: &Config, installing: &Installing) -> Result<(), Error> {
+        let mut handle = Handle::open(config, Path::new(&config.db_path), &self.shared)?;
+        let local = handle.alpm().localdb();
+        let expected = Expected::again(installing, |name, version| {
+            local
+                .pkg(name)
+                .is_ok_and(|package| package.version().as_str() == version)
+        });
+        self.report(Progress::Step(Step::Installing));
+        let _inhibitor = self.inhibit();
+        handle.log("Running 'saferupdate finish'");
+        let mut transaction = handle.begin_again(installing)?;
+        transaction
+            .add_again(installing)
+            .map_err(|why| Error::Refused(Refusal::Unprepared(why)))?;
+        transaction.prepare(&expected)?;
+        let dependencies: Vec<String> = installing
+            .adds
+            .iter()
+            .filter(|add| add.dependency)
+            .map(|add| add.name.clone())
+            .collect();
+        self.commit(&mut transaction, &dependencies, Some(installing))?;
+        if let Err(error) = transaction.keep_reasons(installing) {
+            self.report(Progress::Warning(format!(
+                "cannot mark the packages installed again as they were: {error}"
+            )));
+        }
+        Ok(())
+    }
+
+    /// Tells the person reading the record `what`.
+    fn tell(&self, what: String) {
+        lock(&self.shared).errors.push(what);
     }
 
     fn undo(&self, swap: &mut Swap) {
@@ -1491,6 +1834,38 @@ impl RunLock {
         }
         Ok(Self { _held: file })
     }
+}
+
+/// The refusal for a run cut short on `started`, if that can be told,
+/// that cannot be finished for the reason `why`.
+fn unfinished(config: &Config, started: Option<u64>, why: String) -> Error {
+    let snapshot = started.and_then(|started| {
+        snapshots::before(
+            Path::new(&config.root_dir),
+            i64::try_from(started).unwrap_or(i64::MAX),
+        )
+    });
+    Error::Refused(Refusal::Unfinished {
+        started,
+        why,
+        snapshot,
+    })
+}
+
+/// Removes the file at `path`, left by a run cut short.
+fn remove(path: &Path) -> Result<(), Error> {
+    fs::remove_file(path).map_err(|source| Error::State {
+        path: path.to_owned(),
+        source,
+    })
+}
+
+/// Takes away what a run cut short kept at `path`.
+fn forget(path: &Path) -> Result<(), Error> {
+    Installing::forget(path).map_err(|source| Error::State {
+        path: path.to_owned(),
+        source,
+    })
 }
 
 fn file_length(path: &Path) -> u64 {

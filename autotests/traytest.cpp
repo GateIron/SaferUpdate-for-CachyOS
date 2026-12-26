@@ -245,6 +245,18 @@ private Q_SLOTS:
         QVERIFY(shown.actions.contains(u"default"_s));
     }
 
+    void anUpdateCutShortAndFinishedAtTheStartIsAnnouncedOnSigningIn()
+    {
+        m_mock->setLastRunJustFinished(u"installed.last-run.json"_s, 5);
+        QTRY_VERIFY(m_backend->lastRun()->valid());
+        m_mock->setLastRunJustFinished(u"finished.last-run.json"_s, 5);
+        QTRY_COMPARE(m_notifications->shown.size(), 1);
+        const Shown shown = m_notifications->shown.first();
+        QCOMPARE(shown.summary, u"Interrupted Update Finished"_s);
+        QVERIFY(shown.body.contains(u"It was finished at this start"_s));
+        QVERIFY(shown.actions.contains(u"default"_s));
+    }
+
     void runsThatAreNotNewsAreNotAnnounced()
     {
         m_mock->setLastRun(u"installed.last-run.json"_s);

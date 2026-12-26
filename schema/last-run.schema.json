@@ -12,7 +12,7 @@
       }
     },
     "errors": {
-      "description": "Why it stopped, refused or failed, for a person to read.",
+      "description": "Why it stopped, refused or failed, or what it found of a run cut short, for a person to read.",
       "type": "array",
       "items": {
         "type": "string"
@@ -896,6 +896,16 @@
           "description": "It failed. What installed before it failed is listed.",
           "type": "string",
           "const": "failed"
+        },
+        {
+          "description": "It finished a run cut short while it installed: what that run was installing installed again, as listed, and the hooks that follow an install ran.",
+          "type": "string",
+          "const": "finished"
+        },
+        {
+          "description": "A run was cut short while it installed, before it changed anything, so nothing needed finishing, as the errors say. Nothing installed.",
+          "type": "string",
+          "const": "interrupted"
         }
       ]
     },

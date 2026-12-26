@@ -44,6 +44,8 @@ public:
         Cancelled,
         Refused,
         Failed,
+        Finished,
+        Interrupted,
     };
     Q_ENUM(Outcome)
 

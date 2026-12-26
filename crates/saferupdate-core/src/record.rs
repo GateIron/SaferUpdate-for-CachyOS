@@ -40,7 +40,8 @@ pub struct LastRun {
     pub held: Vec<Held>,
     /// The older builds from CachyOS's archive that it installed.
     pub archived: Vec<ArchivedBuild>,
-    /// Why it stopped, refused or failed, for a person to read.
+    /// Why it stopped, refused or failed, or what it found of a run cut
+    /// short, for a person to read.
     pub errors: Vec<String>,
     /// Whether the machine must restart for what installed to take effect:
     /// the running kernel's package, or a package the rules name as starting
@@ -85,6 +86,13 @@ pub enum Outcome {
     Refused,
     /// It failed. What installed before it failed is listed.
     Failed,
+    /// It finished a run cut short while it installed: what that run was
+    /// installing installed again, as listed, and the hooks that follow an
+    /// install ran.
+    Finished,
+    /// A run was cut short while it installed, before it changed anything,
+    /// so nothing needed finishing, as the errors say. Nothing installed.
+    Interrupted,
 }
 
 /// A package a run installed, upgraded or downgraded.

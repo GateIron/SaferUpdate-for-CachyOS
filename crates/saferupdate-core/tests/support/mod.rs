@@ -71,6 +71,8 @@ pub struct Pkg {
     files: Vec<String>,
     contents: Vec<(String, Vec<u8>)>,
     claimed_size: Option<u64>,
+    install: Option<String>,
+    backup: Vec<String>,
 }
 
 /// A package with no relations to any other.
@@ -89,6 +91,8 @@ pub fn pkg(name: &str, version: &str) -> Pkg {
         files: Vec::new(),
         contents: Vec::new(),
         claimed_size: None,
+        install: None,
+        backup: Vec::new(),
     }
 }
 
@@ -183,6 +187,19 @@ impl Pkg {
         self.file(&path, noise)
     }
 
+    /// Runs `script` as its install scriptlet, which defines the functions
+    /// libalpm calls, such as `pre_upgrade`.
+    pub fn scriptlet(mut self, script: &str) -> Self {
+        self.install = Some(script.to_owned());
+        self
+    }
+
+    /// Keeps a person's changes to its file `path`, as a configuration file.
+    pub fn backup(mut self, path: &str) -> Self {
+        self.backup.push(path.to_owned());
+        self
+    }
+
     /// Says it installs `bytes`, whatever it holds.
     pub fn claiming(mut self, bytes: u64) -> Self {
         self.claimed_size = Some(bytes);
@@ -242,6 +259,7 @@ impl Pkg {
             ("provides", &self.provides),
             ("conflict", &self.conflicts),
             ("replaces", &self.replaces),
+            ("backup", &self.backup),
         ] {
             for value in values {
                 writeln!(pkginfo, "{key} = {value}").unwrap();
@@ -258,6 +276,9 @@ impl Pkg {
             archive.append_data(&mut header, path, contents).unwrap();
         };
         append(".PKGINFO", pkginfo.as_bytes(), 0o644);
+        if let Some(script) = &self.install {
+            append(".INSTALL", script.as_bytes(), 0o644);
+        }
         for (path, contents) in &files {
             let executable = path.starts_with("usr/bin/") || path.starts_with("usr/lib/");
             append(path, contents, if executable { 0o755 } else { 0o644 });
@@ -593,6 +614,30 @@ impl Sandbox {
             .collect()
     }
 
+    /// Gives the root a shell, busybox's, for scriptlets and hooks, which
+    /// libalpm runs inside it. Arch's busybox is linked statically, so it
+    /// needs nothing else there. Arch's libalpm runs scriptlets with bash,
+    /// which here hands them to that shell: busybox has no bash of its own.
+    pub fn with_shell(&self) {
+        let busybox = Path::new("/usr/bin/busybox");
+        assert!(
+            busybox.exists(),
+            "scriptlets and hooks here run busybox: pacman -S busybox"
+        );
+        let bin = self.root().join("usr/bin");
+        fs::create_dir_all(&bin).unwrap();
+        fs::copy(busybox, bin.join("busybox")).unwrap();
+        std::os::unix::fs::symlink("usr/bin", self.root().join("bin")).unwrap();
+        std::os::unix::fs::symlink("busybox", bin.join("sh")).unwrap();
+        fs::write(bin.join("bash"), "#!/bin/sh\nexec /bin/sh \"$@\"\n").unwrap();
+        fs::set_permissions(bin.join("bash"), fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    /// Puts the hook `text` in pacman's hook directory as `name`.hook.
+    pub fn hook(&self, name: &str, text: &str) {
+        fs::write(self.path("hooks").join(format!("{name}.hook")), text).unwrap();
+    }
+
     /// Every libalpm lock left, in the machine's database path or the
     /// private copy's.
     pub fn locks_left(&self) -> Vec<PathBuf> {
@@ -664,22 +709,27 @@ impl Machine {
             }
         }
         fs::write(path("pacman.conf"), conf).unwrap();
-        let target = Target {
-            pacman_conf: path("pacman.conf"),
-            state_dir: path("state"),
-            mountinfo: path("mountinfo"),
-            power_supplies: path("power"),
-            build_account: "saferupdate-build".to_owned(),
-            // Builds run in systemd's sandbox where systemd runs, as in a
-            // container started with it, and plainly where it does not.
-            sandbox: Path::new("/run/systemd/system").is_dir(),
-            aur_git: None,
-        };
         Sandbox {
+            target: target_in(dir.path()),
             dir,
-            target,
             servers,
         }
+    }
+}
+
+/// Where a run finds the machine made up in `dir`.
+pub fn target_in(dir: &Path) -> Target {
+    let path = |name: &str| dir.join(name);
+    Target {
+        pacman_conf: path("pacman.conf"),
+        state_dir: path("state"),
+        mountinfo: path("mountinfo"),
+        power_supplies: path("power"),
+        build_account: "saferupdate-build".to_owned(),
+        // Builds run in systemd's sandbox where systemd runs, as in a
+        // container started with it, and plainly where it does not.
+        sandbox: Path::new("/run/systemd/system").is_dir(),
+        aur_git: None,
     }
 }
 

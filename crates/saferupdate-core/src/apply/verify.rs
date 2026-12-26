@@ -7,6 +7,7 @@
 //! files, and remove exactly what those replace. libalpm prepares the
 //! transaction on databases that may have moved since the plan was made.
 
+use super::interrupted::{Installing, Source};
 use crate::plan::{ForeignUpdate, Plan, Status};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -60,6 +61,34 @@ impl Expected {
             installs: BTreeMap::new(),
             removes: names.iter().cloned().collect(),
         }
+    }
+
+    /// What `installing` was doing, done again: each package it adds, at
+    /// its version from where it came, and each it removes that is still
+    /// `installed`, by name and version.
+    pub(super) fn again(installing: &Installing, installed: impl Fn(&str, &str) -> bool) -> Self {
+        let installs = installing
+            .adds
+            .iter()
+            .map(|add| {
+                let repository = match &add.source {
+                    Source::Repository { name } => Some(name.clone()),
+                    Source::File { .. } => None,
+                };
+                let build = Build {
+                    version: add.version.clone(),
+                    repository,
+                };
+                (add.name.clone(), build)
+            })
+            .collect();
+        let removes = installing
+            .removes
+            .iter()
+            .filter(|removal| installed(&removal.name, &removal.version))
+            .map(|removal| removal.name.clone())
+            .collect();
+        Self { installs, removes }
     }
 
     pub(super) fn of(plan: &Plan) -> Self {

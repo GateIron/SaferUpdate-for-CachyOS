@@ -6,6 +6,7 @@
 
 use super::Refusal;
 use super::cancel::uid_of;
+use super::interrupted::{Add, Boot, Checked, FileId, Installing, Process, Removal, Source};
 use super::progress::{Meter, Progress, Reporter};
 use super::verify::{Build, Expected};
 use crate::Error;
@@ -16,6 +17,7 @@ use alpm::{
     Progress as AlpmProgress, TransFlag,
 };
 use pacmanconf::Config;
+use std::collections::HashSet;
 use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -28,6 +30,8 @@ pub(super) struct Shared {
     /// Whether libalpm has started changing packages: from then on nothing
     /// can be put back.
     pub(super) installing: bool,
+    /// How many packages libalpm has started changing, in every commit.
+    pub(super) begun: usize,
     /// The errors libalpm logged, for the record.
     pub(super) errors: Vec<String>,
 }
@@ -38,6 +42,7 @@ impl Shared {
             meter: Meter::new(0, 0),
             reporter,
             installing: false,
+            begun: 0,
             errors: Vec::new(),
         }))
     }
@@ -84,6 +89,7 @@ impl Handle {
             if changes && percent == 0 {
                 let mut shared = lock(&packages);
                 shared.installing = true;
+                shared.begun += 1;
                 shared.reporter.send(Progress::Package {
                     name: name.to_owned(),
                     done,
@@ -126,17 +132,37 @@ impl Handle {
         flags: TransFlag,
         plan: &Plan,
     ) -> Result<Transaction<'_>, Error> {
-        let held = plan
+        let held: Vec<String> = plan
             .packages()
             .iter()
             .filter(|entry| entry.status != Status::Install)
-            .map(|entry| entry.package.name.clone());
-        let ignored: Vec<String> = self.ignored.iter().cloned().chain(held).collect();
+            .map(|entry| entry.package.name.clone())
+            .collect();
+        self.begin_with(flags, &held, &plan.assumed())
+    }
+
+    /// Starts a transaction to do again what `installing` was doing, which
+    /// was cut short.
+    pub(super) fn begin_again(
+        &mut self,
+        installing: &Installing,
+    ) -> Result<Transaction<'_>, Error> {
+        self.begin_with(TransFlag::NONE, &[], &installing.assumed)
+    }
+
+    /// Starts a transaction that ignores what pacman's configuration
+    /// ignores and `held`, and takes the sonames `assumed` as installed.
+    fn begin_with(
+        &mut self,
+        flags: TransFlag,
+        held: &[String],
+        assumed: &[String],
+    ) -> Result<Transaction<'_>, Error> {
+        let ignored: Vec<&String> = self.ignored.iter().chain(held).collect();
         self.alpm
-            .set_ignorepkgs(ignored.iter())
+            .set_ignorepkgs(ignored.iter().map(|name| name.as_str()))
             .map_err(Error::Transaction)?;
-        let assumed: Vec<Depend> = plan
-            .assumed()
+        let assumed: Vec<Depend> = assumed
             .iter()
             .map(|soname| Depend::new(soname.as_str()))
             .collect();
@@ -144,7 +170,10 @@ impl Handle {
             .set_assume_installed(assumed.iter())
             .map_err(Error::Transaction)?;
         match self.alpm.trans_init(flags) {
-            Ok(()) => Ok(Transaction(&mut self.alpm)),
+            Ok(()) => Ok(Transaction {
+                alpm: &mut self.alpm,
+                loaded: Vec::new(),
+            }),
             Err(alpm::Error::HandleLock) => Err(Error::Refused(Refusal::Locked(
                 Path::new(self.alpm.dbpath()).join("db.lck"),
             ))),
@@ -176,7 +205,12 @@ impl Handle {
 }
 
 /// A transaction, released however it ends, which also takes out the lock.
-pub(super) struct Transaction<'a>(&'a mut Alpm);
+pub(super) struct Transaction<'a> {
+    alpm: &'a mut Alpm,
+    /// The packages added from files of their own, by path, and the level
+    /// each was checked at.
+    loaded: Vec<(String, Checked)>,
+}
 
 /// What a prepared transaction needs.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -206,7 +240,7 @@ pub(super) struct Added {
 impl Transaction<'_> {
     /// Adds what the plan installs: the upgrade, the packages it adds, and
     /// the archived builds and GateIron's releases, from their files.
-    pub(super) fn add_plan(&self, plan: &Plan, archived: &[String]) -> Result<(), Error> {
+    pub(super) fn add_plan(&mut self, plan: &Plan, archived: &[String]) -> Result<(), Error> {
         self.sync_sysupgrade(false).map_err(Error::Transaction)?;
         let added: Vec<String> = plan
             .packages()
@@ -218,36 +252,42 @@ impl Transaction<'_> {
             .map(|entry| entry.package.name.clone())
             .collect();
         self.add_named(&added)?;
-        let level = self.remote_file_siglevel();
         for path in archived {
-            let package = self
-                .pkg_load(path.as_str(), true, level)
+            self.add_file(path, Checked::Remote)
                 .map_err(Error::Download)?;
-            self.trans_add_pkg(package)
-                .map_err(|refused| Error::Transaction(refused.error))?;
         }
         // Downloaded from a release, but loaded as pacman -U loads a file:
         // its signature by GateIron's own key, which pacman's keyring has
         // no reason to hold, was checked while planning.
-        let level = self.local_file_siglevel();
         for path in plan
             .gateiron_installs()
             .filter_map(|update| update.file.as_ref())
         {
-            let file = path.to_string_lossy();
-            let package = self
-                .pkg_load(&*file, true, level)
+            self.add_file(&path.to_string_lossy(), Checked::Local)
                 .map_err(Error::Download)?;
-            self.trans_add_pkg(package)
-                .map_err(|refused| Error::Transaction(refused.error))?;
         }
+        Ok(())
+    }
+
+    /// Adds the package in the file at `path`, checked at the level
+    /// `checked` names.
+    fn add_file(&mut self, path: &str, checked: Checked) -> Result<(), alpm::Error> {
+        let level = match checked {
+            Checked::Remote => self.remote_file_siglevel(),
+            Checked::Local => self.local_file_siglevel(),
+        };
+        let package = self.alpm.pkg_load(path, true, level)?;
+        self.alpm
+            .trans_add_pkg(package)
+            .map_err(|refused| refused.error)?;
+        self.loaded.push((path.to_owned(), checked));
         Ok(())
     }
 
     /// Adds the packages among the files `built` that are named among
     /// `names`, and refuses one whose file names another.
     pub(super) fn add_built<'n>(
-        &self,
+        &mut self,
         names: impl IntoIterator<Item = &'n str>,
         built: &[PathBuf],
     ) -> Result<(), Error> {
@@ -255,15 +295,119 @@ impl Transaction<'_> {
         let level = self.local_file_siglevel();
         for path in built {
             let file = path.to_string_lossy();
-            let package = self.pkg_load(&*file, true, level).map_err(Error::Install)?;
+            let package = self
+                .alpm
+                .pkg_load(&*file, true, level)
+                .map_err(Error::Install)?;
             // makepkg's debug packages, and split packages not installed.
             if !names.contains(&package.name()) {
                 continue;
             }
-            self.trans_add_pkg(package)
+            self.alpm
+                .trans_add_pkg(package)
                 .map_err(|refused| Error::Transaction(refused.error))?;
+            self.loaded.push((file.into_owned(), Checked::Local));
         }
         Ok(())
+    }
+
+    /// Adds and removes again what `installing` was doing when it was cut
+    /// short, each package at the version it was to have and from where it
+    /// came, its file already downloaded: a repository's from pacman's
+    /// cache. Refused, says why.
+    pub(super) fn add_again(&mut self, installing: &Installing) -> Result<(), String> {
+        for add in &installing.adds {
+            if let Source::File { path, checked } = &add.source {
+                let file = path.to_string_lossy();
+                if !path.exists() {
+                    return Err(format!("{file} is gone"));
+                }
+                self.add_file(&file, *checked)
+                    .map_err(|error| format!("{file}: {error}"))?;
+            }
+        }
+        for add in &installing.adds {
+            if let Source::Repository { name: repository } = &add.source {
+                let package = self
+                    .syncdbs()
+                    .iter()
+                    .find(|db| db.name() == repository)
+                    .and_then(|db| db.pkg(add.name.as_str()).ok())
+                    .filter(|package| package.version().as_str() == add.version)
+                    .ok_or_else(|| {
+                        format!("{repository} no longer has {} {}", add.name, add.version)
+                    })?;
+                let file = package.filename().unwrap_or_default();
+                if cached(self, file).is_none() {
+                    return Err(format!("{file} is gone from pacman's cache"));
+                }
+                self.trans_add_pkg(package)
+                    .map_err(|refused| refused.error.to_string())?;
+            }
+        }
+        for removal in &installing.removes {
+            if let Ok(package) = self.localdb().pkg(removal.name.as_str())
+                && package.version().as_str() == removal.version
+            {
+                self.trans_remove_pkg(package)
+                    .map_err(|error| error.to_string())?;
+            }
+        }
+        let overwritten = self.left_behind(installing);
+        self.set_overwrite_files(overwritten.iter().map(String::as_str))
+            .map_err(|error| error.to_string())
+    }
+
+    /// The files of the packages `installing` adds that the database no
+    /// longer lists, as patterns that match each alone, that are on disk
+    /// and owned by no package installed. libalpm checked before the commit
+    /// that no such file was there, so each is one the commit itself wrote
+    /// before it was cut short.
+    fn left_behind(&self, installing: &Installing) -> Vec<String> {
+        let local = self.localdb();
+        let owned: HashSet<&[u8]> = local
+            .pkgs()
+            .iter()
+            .flat_map(|package| package.files().files().iter().map(alpm::File::name))
+            .collect();
+        let root = Path::new(self.root());
+        let mut left = Vec::new();
+        for add in installing
+            .adds
+            .iter()
+            .filter(|add| local.pkg(add.name.as_str()).is_err())
+        {
+            let file = match &add.source {
+                Source::File { path, .. } => Some(path.clone()),
+                Source::Repository { .. } => self
+                    .trans_add()
+                    .iter()
+                    .find(|package| package.name() == add.name)
+                    .and_then(|package| cached(self, package.filename().unwrap_or_default())),
+            };
+            // Read for its list of files alone: it is checked as it installs.
+            let Some(package) = file.and_then(|file| {
+                self.pkg_load(file.to_string_lossy().as_ref(), true, alpm::SigLevel::NONE)
+                    .ok()
+            }) else {
+                continue;
+            };
+            left.extend(
+                package
+                    .files()
+                    .files()
+                    .iter()
+                    .map(alpm::File::name)
+                    .filter(|name| !owned.contains(name))
+                    // A name that is not UTF-8 cannot be given to libalpm
+                    // here, and conflicts: the commit then refuses.
+                    .filter_map(|name| std::str::from_utf8(name).ok())
+                    .filter(|name| !name.ends_with('/'))
+                    .filter(|name| root.join(name).symlink_metadata().is_ok())
+                    .map(literal),
+            );
+        }
+        left
     }
 
     /// Removes the installed packages `names`.
@@ -382,6 +526,93 @@ impl Transaction<'_> {
             .collect()
     }
 
+    /// What it is to do, prepared, to keep while it commits from
+    /// `started`: `dependencies` names those it adds that are marked as
+    /// dependencies once it has.
+    pub(super) fn installing(
+        &self,
+        dependencies: &[String],
+        started: u64,
+    ) -> std::io::Result<Installing> {
+        let local = self.localdb();
+        let (lock, _) = FileId::of(&Path::new(self.dbpath()).join("db.lck"))
+            .ok_or_else(|| std::io::Error::other("pacman's lock is gone"))?;
+        let adds = self
+            .trans_add()
+            .iter()
+            .map(|package| {
+                let installed = local.pkg(package.name()).ok();
+                let source = if let Some(name) = repository(package) {
+                    Source::Repository { name }
+                } else {
+                    let path = package.filename().unwrap_or_default();
+                    let checked = self
+                        .loaded
+                        .iter()
+                        .find(|(loaded, _)| loaded == path)
+                        .map_or(Checked::Local, |(_, checked)| *checked);
+                    Source::File {
+                        path: PathBuf::from(path),
+                        checked,
+                    }
+                };
+                let dependency = installed.map_or_else(
+                    || {
+                        package.reason() == PackageReason::Depend
+                            || dependencies.iter().any(|name| name == package.name())
+                    },
+                    |installed| installed.reason() == PackageReason::Depend,
+                );
+                Add {
+                    name: package.name().to_owned(),
+                    version: package.version().to_string(),
+                    from: installed.map(|installed| installed.version().to_string()),
+                    source,
+                    dependency,
+                }
+            })
+            .collect();
+        let removes = self
+            .trans_remove()
+            .iter()
+            .map(|package| Removal {
+                name: package.name().to_owned(),
+                version: package.version().to_string(),
+            })
+            .collect();
+        Ok(Installing {
+            started,
+            boot: Boot::current()?.id,
+            process: Process::current()?,
+            lock,
+            adds,
+            removes,
+            assumed: self
+                .assume_installed()
+                .iter()
+                .map(ToString::to_string)
+                .collect(),
+            done: false,
+        })
+    }
+
+    /// Sets each package `installing` adds as a dependency or not, as it
+    /// was to be kept.
+    pub(super) fn keep_reasons(&self, installing: &Installing) -> Result<(), alpm::Error> {
+        for add in &installing.adds {
+            let reason = if add.dependency {
+                PackageReason::Depend
+            } else {
+                PackageReason::Explicit
+            };
+            let package = self.localdb().pkg(add.name.as_str())?;
+            if package.reason() != reason {
+                package.set_reason(reason)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Commits it. Before its download libalpm checks nothing; after it,
     /// every checksum and signature, then the files, then installs.
     pub(super) fn commit(&mut self) -> Result<(), alpm::Error> {
@@ -404,20 +635,44 @@ impl Deref for Transaction<'_> {
     type Target = Alpm;
 
     fn deref(&self) -> &Alpm {
-        self.0
+        self.alpm
     }
 }
 
 impl DerefMut for Transaction<'_> {
     fn deref_mut(&mut self) -> &mut Alpm {
-        self.0
+        self.alpm
     }
 }
 
 impl Drop for Transaction<'_> {
     fn drop(&mut self) {
-        let _ = self.0.trans_release();
+        let _ = self.alpm.trans_release();
     }
+}
+
+/// Where in pacman's cache the file `name` is, if it is there.
+fn cached(alpm: &Alpm, name: &str) -> Option<PathBuf> {
+    if name.is_empty() {
+        return None;
+    }
+    alpm.cachedirs()
+        .iter()
+        .map(|dir| Path::new(dir).join(name))
+        .find(|path| path.exists())
+}
+
+/// A pattern, as libalpm's `--overwrite` matches with fnmatch, that matches
+/// the path `name` and nothing else.
+fn literal(name: &str) -> String {
+    let mut pattern = String::with_capacity(name.len());
+    for character in name.chars() {
+        if matches!(character, '\\' | '*' | '?' | '[') {
+            pattern.push('\\');
+        }
+        pattern.push(character);
+    }
+    pattern
 }
 
 /// The repository a package comes from: none for one loaded from its file.

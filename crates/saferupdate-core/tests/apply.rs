@@ -1307,3 +1307,480 @@ fn news_acknowledged_holds_the_update_no_more() {
 
     assert_eq!(support::installs(&plan, "editor").version, "2-1");
 }
+
+// --- A run cut short while it installs, as by a power cut.
+
+/// Set, in the process a test starts to run an update in, to the sandbox's
+/// directory.
+const CUT_SHORT: &str = "SAFERUPDATE_TEST_CUT_SHORT";
+/// Set there to the package whose install kills that process as it starts.
+const CUT_AT: &str = "SAFERUPDATE_TEST_CUT_AT";
+/// Set there when that process finishes a run cut short rather than updates.
+const CUT_FINISHING: &str = "SAFERUPDATE_TEST_CUT_FINISHING";
+
+/// Kills the process running it, the run, the first time only.
+const CUT: &str = "[ -e /cut ] || { echo > /cut; kill -9 $PPID; }";
+
+/// Builds the kernel's boot image from it, as mkinitcpio's hook does.
+const BOOT_IMAGE_HOOK: &str = "[Trigger]\nType = Path\nOperation = Install\n\
+    Operation = Upgrade\nTarget = usr/share/linux/version\n\n[Action]\n\
+    Description = Building the boot image\nWhen = PostTransaction\n\
+    Exec = /bin/sh -c 'read version < /usr/share/linux/version; \
+    echo $version > /boot/initramfs-linux.img'\n";
+
+/// A hook that cuts the run short `when`, `PreTransaction` or `PostTransaction`,
+/// before any other runs.
+fn cut_hook(sandbox: &Sandbox, when: &str) {
+    sandbox.hook(
+        "00-cut",
+        &format!(
+            "[Trigger]\nType = Package\nOperation = Upgrade\nTarget = *\n\n[Action]\n\
+             When = {when}\nExec = /bin/sh -c '{CUT}'\n"
+        ),
+    );
+}
+
+/// The kernel and `editor` upgrading, with a hook that builds the kernel's
+/// boot image.
+fn kernel_machine(editor: support::Pkg) -> Sandbox {
+    let sandbox = Machine::new()
+        .installed([pkg("linux", "1-1"), pkg("editor", "1-1")])
+        .repo("core", [pkg("linux", "1-1"), pkg("editor", "1-1")])
+        .mirror("core", [pkg("linux", "2-1"), editor])
+        .sandbox(&[None], &[]);
+    sandbox.with_shell();
+    fs::create_dir_all(sandbox.root().join("boot")).unwrap();
+    sandbox.hook("90-boot-image", BOOT_IMAGE_HOOK);
+    sandbox
+}
+
+/// The editor's next build, which installs after the kernel it needs.
+fn editor_2() -> support::Pkg {
+    pkg("editor", "2-1").depends("linux")
+}
+
+/// The kernel version the boot image was built for, if it was built.
+fn boot_image(sandbox: &Sandbox) -> Option<String> {
+    fs::read_to_string(sandbox.root().join("boot/initramfs-linux.img"))
+        .ok()
+        .map(|version| version.trim().to_owned())
+}
+
+/// Runs an update of `sandbox` in a process of its own, which the sandbox
+/// kills partway, or which kills itself as package `at` starts to install.
+fn cut_short(sandbox: &Sandbox, at: Option<&str>) {
+    cut_short_in(sandbox, at, false);
+}
+
+/// Runs an update of `sandbox`, or `finishing` one cut short, in a process
+/// of its own, which the sandbox kills partway, or which kills itself as
+/// package `at` starts to install.
+fn cut_short_in(sandbox: &Sandbox, at: Option<&str>, finishing: bool) {
+    use std::os::unix::process::ExitStatusExt;
+    let mut child = Command::new(std::env::current_exe().unwrap());
+    if finishing {
+        child.env(CUT_FINISHING, "1");
+    }
+    let status = child
+        .args([
+            "cut_short_run",
+            "--exact",
+            "--include-ignored",
+            "--nocapture",
+        ])
+        .env(CUT_SHORT, sandbox.dir.path())
+        .env(CUT_AT, at.unwrap_or_default())
+        .status()
+        .unwrap();
+    assert_eq!(
+        status.signal(),
+        Some(9),
+        "the run was to be killed: {status}"
+    );
+    assert!(sandbox.path("state/installing.json").exists());
+    assert!(sandbox.db().join("db.lck").exists());
+}
+
+/// The update `cut_short` runs, in its own process; elsewhere, nothing.
+#[test]
+#[ignore = "installs packages: root in a throwaway container only"]
+fn cut_short_run() {
+    let Some(dir) = std::env::var_os(CUT_SHORT) else {
+        return;
+    };
+    let at = std::env::var(CUT_AT).unwrap_or_default();
+    let (sender, progress) = mpsc::channel();
+    thread::spawn(move || {
+        for event in progress {
+            if matches!(&event, Progress::Package { name, .. } if *name == at) {
+                let _ = rustix::process::kill_process(
+                    rustix::process::getpid(),
+                    rustix::process::Signal::KILL,
+                );
+            }
+        }
+    });
+    let rules = Rules::default();
+    let update = Update::new(support::target_in(Path::new(&dir)), &rules).with_progress(sender);
+    let record = if std::env::var_os(CUT_FINISHING).is_some() {
+        update.finish()
+    } else {
+        Some(update.run(Recorded::new().sources()))
+    };
+    panic!("the run was to be cut short, and ended: {record:#?}");
+}
+
+/// What finishing `sandbox` records, checked against the record's schema.
+fn finish(sandbox: &Sandbox) -> LastRun {
+    let rules = Rules::default();
+    let record = update(sandbox, &rules)
+        .finish()
+        .expect("a run was cut short");
+    assert_follows_schema(&record);
+    record
+}
+
+/// The kernel and the editor at 2-1, the boot image built for that kernel,
+/// and nothing left of the run cut short.
+fn assert_finished(sandbox: &Sandbox, record: &LastRun) {
+    assert_eq!(record.outcome, Outcome::Finished, "{record:#?}");
+    assert!(
+        record.errors[0].contains("It was finished at this start"),
+        "{record:#?}"
+    );
+    let mut names: Vec<&str> = record
+        .installed
+        .iter()
+        .map(|package| package.name.as_str())
+        .collect();
+    names.sort_unstable();
+    assert_eq!(names, ["editor", "linux"]);
+    assert_eq!(sandbox.installed("linux").as_deref(), Some("2-1"));
+    assert_eq!(sandbox.installed("editor").as_deref(), Some("2-1"));
+    assert_eq!(
+        fs::read_to_string(sandbox.root().join("usr/share/editor/version")).unwrap(),
+        "2-1"
+    );
+    assert_eq!(boot_image(sandbox).as_deref(), Some("2-1"));
+    assert!(!sandbox.installed_as_dependency("editor"));
+    assert_eq!(sandbox.locks_left(), Vec::<std::path::PathBuf>::new());
+    assert!(!sandbox.path("state/installing.json").exists());
+}
+
+#[test]
+#[ignore = "installs packages: root in a throwaway container only"]
+fn a_run_cut_short_before_it_changed_anything_needs_nothing_finished() {
+    let _serial = installing();
+    let sandbox = kernel_machine(editor_2());
+    cut_hook(&sandbox, "PreTransaction");
+
+    cut_short(&sandbox, None);
+    let record = finish(&sandbox);
+    let next = run(&sandbox, &mut Recorded::new());
+
+    assert_eq!(record.outcome, Outcome::Interrupted, "{record:#?}");
+    assert!(
+        record.errors[0].contains("before it changed anything"),
+        "{record:#?}"
+    );
+    assert_eq!(record.installed, []);
+    assert_eq!(next.outcome, Outcome::Installed, "{next:#?}");
+    assert_eq!(boot_image(&sandbox).as_deref(), Some("2-1"));
+    assert_eq!(sandbox.locks_left(), Vec::<std::path::PathBuf>::new());
+}
+
+#[test]
+#[ignore = "installs packages: root in a throwaway container only"]
+fn a_run_cut_short_between_packages_is_finished_at_the_next_start() {
+    let _serial = installing();
+    let sandbox = kernel_machine(editor_2().scriptlet(&format!("pre_upgrade() {{ {CUT}; }}")));
+
+    cut_short(&sandbox, None);
+    assert_eq!(sandbox.installed("linux").as_deref(), Some("2-1"));
+    assert_eq!(sandbox.installed("editor").as_deref(), Some("1-1"));
+    assert_eq!(boot_image(&sandbox), None, "no hook ran");
+    let record = finish(&sandbox);
+
+    assert_finished(&sandbox, &record);
+}
+
+#[test]
+#[ignore = "installs packages: root in a throwaway container only"]
+fn a_run_cut_short_writing_a_package_is_finished_over_what_it_wrote() {
+    let _serial = installing();
+    let sandbox = kernel_machine(editor_2().payload(32 << 20));
+
+    cut_short(&sandbox, Some("editor"));
+    assert_eq!(sandbox.installed("linux").as_deref(), Some("2-1"));
+    // libalpm removes the old entry, then makes the new one's directory,
+    // writing what it holds only once the files are in place.
+    assert!(!sandbox.db().join("local/editor-1-1").exists());
+    assert!(!sandbox.db().join("local/editor-2-1/desc").exists());
+    let record = finish(&sandbox);
+
+    assert_finished(&sandbox, &record);
+}
+
+#[test]
+#[ignore = "installs packages: root in a throwaway container only"]
+fn a_run_cut_short_before_its_hooks_is_finished_with_them() {
+    let _serial = installing();
+    let sandbox = kernel_machine(editor_2());
+    cut_hook(&sandbox, "PostTransaction");
+
+    cut_short(&sandbox, None);
+    assert_eq!(sandbox.installed("linux").as_deref(), Some("2-1"));
+    assert_eq!(sandbox.installed("editor").as_deref(), Some("2-1"));
+    assert_eq!(boot_image(&sandbox), None, "no hook ran after it");
+    let record = finish(&sandbox);
+
+    assert_finished(&sandbox, &record);
+}
+
+#[test]
+#[ignore = "installs packages: root in a throwaway container only"]
+fn an_update_finishes_a_run_cut_short_and_ends_there() {
+    let _serial = installing();
+    let sandbox = kernel_machine(editor_2().scriptlet(&format!("pre_upgrade() {{ {CUT}; }}")));
+
+    cut_short(&sandbox, None);
+    let record = run(&sandbox, &mut Recorded::new());
+
+    assert_finished(&sandbox, &record);
+}
+
+/// Snapper's record of a pre snapshot taken now, as snap-pac takes one as
+/// a commit starts.
+fn pre_snapshot(sandbox: &Sandbox, number: u64) {
+    let dir = sandbox.root().join(".snapshots").join(number.to_string());
+    fs::create_dir_all(&dir).unwrap();
+    let date = jiff::Timestamp::now().strftime("%Y-%m-%d %H:%M:%S");
+    fs::write(
+        dir.join("info.xml"),
+        format!(
+            "<?xml version=\"1.0\"?>\n<snapshot>\n  <type>pre</type>\n  <num>{number}</num>\n  \
+             <date>{date}</date>\n  <description>saferupdated</description>\n</snapshot>\n"
+        ),
+    )
+    .unwrap();
+}
+
+#[test]
+#[ignore = "installs packages: root in a throwaway container only"]
+fn a_run_cut_short_whose_package_left_the_cache_is_finished_once_it_is_back() {
+    let _serial = installing();
+    let sandbox = kernel_machine(editor_2().scriptlet(&format!("pre_upgrade() {{ {CUT}; }}")));
+    cut_short(&sandbox, None);
+    pre_snapshot(&sandbox, 7);
+    let cached = sandbox.path("cache/editor-2-1-any.pkg.tar.zst");
+    let aside = sandbox.path("editor-2-1-any.pkg.tar.zst");
+    fs::rename(&cached, &aside).unwrap();
+
+    let refused = finish(&sandbox);
+    fs::rename(&aside, &cached).unwrap();
+    let record = finish(&sandbox);
+
+    assert_eq!(refused.outcome, Outcome::Refused, "{refused:#?}");
+    let said = refused.errors.join("\n");
+    assert!(said.contains("cannot be finished safely"), "{said}");
+    assert!(
+        said.contains("editor-2-1-any.pkg.tar.zst is gone from pacman's cache"),
+        "{said}"
+    );
+    assert!(said.contains("start it from snapshot 7, of "), "{said}");
+    assert_finished(&sandbox, &record);
+}
+
+/// The lock removed since, as pacman's documentation tells a person to,
+/// says only that nothing holds it now.
+#[test]
+#[ignore = "installs packages: root in a throwaway container only"]
+fn a_run_cut_short_whose_lock_was_removed_since_is_finished_all_the_same() {
+    let _serial = installing();
+    let sandbox = kernel_machine(editor_2().scriptlet(&format!("pre_upgrade() {{ {CUT}; }}")));
+    cut_short(&sandbox, None);
+    fs::remove_file(sandbox.db().join("db.lck")).unwrap();
+
+    let record = finish(&sandbox);
+
+    assert_finished(&sandbox, &record);
+}
+
+#[test]
+#[ignore = "installs packages: root in a throwaway container only"]
+fn with_no_run_cut_short_finishing_records_nothing() {
+    let _serial = installing();
+    let sandbox = editor_machine().sandbox(&[None], &[]);
+    let rules = Rules::default();
+
+    assert!(update(&sandbox, &rules).finish().is_none());
+    assert!(!sandbox.target.last_run().exists());
+}
+
+/// Finishing cut short in its turn, before it changed anything, still
+/// finishes at the start after, from where the first run began.
+#[test]
+#[ignore = "installs packages: root in a throwaway container only"]
+fn a_run_cut_short_twice_is_finished_at_the_next_start() {
+    let _serial = installing();
+    let sandbox = kernel_machine(editor_2().scriptlet(&format!("pre_upgrade() {{ {CUT}; }}")));
+    sandbox.hook(
+        "00-cut-again",
+        "[Trigger]\nType = Package\nOperation = Upgrade\nTarget = *\n\n[Action]\n\
+         When = PreTransaction\nExec = /bin/sh -c '[ ! -e /cut ] || [ -e /cut-again ] || \
+         { echo > /cut-again; kill -9 $PPID; }'\n",
+    );
+
+    cut_short(&sandbox, None);
+    cut_short_in(&sandbox, None, true);
+    assert!(sandbox.root().join("cut-again").exists());
+    let record = finish(&sandbox);
+
+    assert_finished(&sandbox, &record);
+}
+
+/// An install that fails partway skips the hooks, as a cut does, and is
+/// finished at the next start too. Here a file where libalpm makes the
+/// editor's database entry stops it, after the kernel installed.
+#[test]
+#[ignore = "installs packages: root in a throwaway container only"]
+fn a_run_that_failed_partway_is_finished_at_the_next_start() {
+    let _serial = installing();
+    let sandbox = kernel_machine(editor_2());
+    let obstacle = sandbox.db().join("local/editor-2-1");
+    fs::write(&obstacle, "a file where libalpm makes a directory").unwrap();
+
+    let failed = run(&sandbox, &mut Recorded::new());
+    assert_eq!(failed.outcome, Outcome::Failed, "{failed:#?}");
+    assert!(
+        failed
+            .errors
+            .iter()
+            .any(|error| error.contains("installs again at the next start")),
+        "{failed:#?}"
+    );
+    assert_eq!(sandbox.installed("linux").as_deref(), Some("2-1"));
+    assert_eq!(boot_image(&sandbox), None, "no hook ran");
+    assert!(sandbox.path("state/installing.json").exists());
+    fs::remove_file(&obstacle).unwrap();
+    let record = finish(&sandbox);
+
+    assert_finished(&sandbox, &record);
+}
+
+/// A configuration file changed since stays, with the package's beside it,
+/// as pacman leaves it.
+#[test]
+#[ignore = "installs packages: root in a throwaway container only"]
+fn finishing_keeps_a_changed_configuration_file() {
+    let _serial = installing();
+    let sandbox = Machine::new()
+        .installed([pkg("editor", "1-1")
+            .file("etc/editor.conf", b"stock".to_vec())
+            .backup("etc/editor.conf")])
+        .repo("core", [pkg("editor", "1-1")])
+        .mirror(
+            "core",
+            [pkg("editor", "2-1")
+                .file("etc/editor.conf", b"new".to_vec())
+                .backup("etc/editor.conf")
+                .payload(32 << 20)],
+        )
+        .sandbox(&[None], &[]);
+    sandbox.with_shell();
+    fs::create_dir_all(sandbox.root().join("etc")).unwrap();
+    fs::write(sandbox.root().join("etc/editor.conf"), "mine").unwrap();
+
+    cut_short(&sandbox, Some("editor"));
+    let record = finish(&sandbox);
+
+    assert_eq!(record.outcome, Outcome::Finished, "{record:#?}");
+    assert_eq!(sandbox.installed("editor").as_deref(), Some("2-1"));
+    assert_eq!(
+        fs::read_to_string(sandbox.root().join("etc/editor.conf")).unwrap(),
+        "mine"
+    );
+    assert_eq!(
+        fs::read_to_string(sandbox.root().join("etc/editor.conf.pacnew")).unwrap(),
+        "new"
+    );
+}
+
+/// What finishing `sandbox` refuses, for the reason the record gives.
+fn refused(sandbox: &Sandbox) -> String {
+    let record = finish(sandbox);
+    assert_eq!(record.outcome, Outcome::Refused, "{record:#?}");
+    record.errors.join("\n")
+}
+
+/// A lock taken since the run was cut short, here on the inode its own had,
+/// is another program's, and is never broken.
+#[test]
+#[ignore = "installs packages: root in a throwaway container only"]
+fn a_lock_taken_since_a_run_was_cut_short_is_left_alone() {
+    let _serial = installing();
+    let sandbox = kernel_machine(editor_2().scriptlet(&format!("pre_upgrade() {{ {CUT}; }}")));
+    cut_short(&sandbox, None);
+    let lock = sandbox.db().join("db.lck");
+    fs::remove_file(&lock).unwrap();
+    thread::sleep(Duration::from_millis(20));
+    fs::write(&lock, "").unwrap();
+
+    let said = refused(&sandbox);
+
+    assert!(said.contains("pacman's database is locked"), "{said}");
+    assert!(lock.exists());
+    assert_eq!(sandbox.installed("editor").as_deref(), Some("1-1"));
+    assert!(sandbox.path("state/installing.json").exists());
+}
+
+#[test]
+#[ignore = "installs packages: root in a throwaway container only"]
+fn a_record_that_cannot_be_read_is_refused_and_can_be_discarded() {
+    let _serial = installing();
+    let sandbox = kernel_machine(editor_2().scriptlet(&format!("pre_upgrade() {{ {CUT}; }}")));
+    cut_short(&sandbox, None);
+    fs::write(sandbox.path("state/installing.json"), "{").unwrap();
+    let rules = Rules::default();
+
+    let said = refused(&sandbox);
+    let discarded = update(&sandbox, &rules).discard().unwrap();
+
+    assert!(said.contains("cannot be finished safely"), "{said}");
+    assert!(said.contains("saferupdate finish --discard"), "{said}");
+    assert!(!said.contains("1970"), "{said}");
+    assert!(discarded);
+    assert!(!sandbox.path("state/installing.json").exists());
+    assert!(
+        sandbox.db().join("db.lck").exists(),
+        "whose lock it is cannot be told"
+    );
+}
+
+#[test]
+#[ignore = "installs packages: root in a throwaway container only"]
+fn a_package_moved_to_a_third_version_is_refused_and_can_be_discarded() {
+    let _serial = installing();
+    let sandbox = kernel_machine(editor_2().scriptlet(&format!("pre_upgrade() {{ {CUT}; }}")));
+    cut_short(&sandbox, None);
+    let local = sandbox.db().join("local");
+    let desc = fs::read_to_string(local.join("linux-2-1/desc")).unwrap();
+    fs::write(
+        local.join("linux-2-1/desc"),
+        desc.replace("%VERSION%\n2-1", "%VERSION%\n3-1"),
+    )
+    .unwrap();
+    fs::rename(local.join("linux-2-1"), local.join("linux-3-1")).unwrap();
+    let rules = Rules::default();
+
+    let said = refused(&sandbox);
+    let discarded = update(&sandbox, &rules).discard().unwrap();
+
+    assert!(
+        said.contains("linux is at 3-1, which it was neither before nor to be"),
+        "{said}"
+    );
+    assert!(discarded);
+    assert_eq!(sandbox.locks_left(), Vec::<std::path::PathBuf>::new());
+    assert!(update(&sandbox, &rules).finish().is_none());
+}

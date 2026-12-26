@@ -72,6 +72,7 @@ getent passwd saferupdate-build | grep -q ':/usr/bin/nologin$'
 if id -nG saferupdate-build | grep -qw -e wheel -e root; then exit 1; fi
 test -e /usr/lib/systemd/system/timers.target.wants/saferupdate-check.timer
 test -e /usr/lib/systemd/system/timers.target.wants/saferupdate-mirrors.timer
+test -e /usr/lib/systemd/system/multi-user.target.wants/saferupdate-finish.service
 systemd-analyze verify --man=no /usr/lib/systemd/system/saferupdated.service \
     /usr/lib/systemd/system/saferupdate-*.service /usr/lib/systemd/system/saferupdate-*.timer
 
@@ -82,6 +83,7 @@ test ! -e /etc/xdg/autostart/com.gateiron.saferupdate-tray.desktop
 test ! -e /usr/share/saferupdate
 test ! -e /usr/lib/systemd/system/saferupdated.service
 test ! -e /usr/lib/systemd/system/timers.target.wants/saferupdate-check.timer
+test ! -e /usr/lib/systemd/system/multi-user.target.wants/saferupdate-finish.service
 test ! -e /usr/share/polkit-1/actions/com.gateiron.saferupdate.policy
 test ! -e /usr/lib/sysusers.d/saferupdate.conf
 

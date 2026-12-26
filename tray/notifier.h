@@ -43,6 +43,8 @@ private:
     QWindow *const m_window;
     // Runs that finished before this are not news.
     QDateTime m_since;
+    // Nor, before this, a run cut short and finished at the computer's start.
+    QDateTime m_booted;
     QPointer<KNotification> m_countdown;
     QPointer<KNotification> m_restart;
     QPointer<KNotification> m_problem;

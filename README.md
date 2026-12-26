@@ -26,6 +26,8 @@ saferupdate schedule on [HH:MM]   update every night, at 03:00 unless given
 saferupdate schedule off
 saferupdate acknowledge           the news the plan shows is read and acted on
 saferupdate approve [PACKAGE...]  install now what waits to be trusted
+saferupdate finish [--discard]    finish an update cut short, as each start does;
+                                  --discard gives up on one that cannot be finished
 ```
 
 A service, started when asked, does the work; polkit asks for an
@@ -35,6 +37,33 @@ stop either, mask its timer (`systemctl mask saferupdate-check.timer`,
 `saferupdate-mirrors.timer`). Once a schedule is on, anyone signed in has
 30 seconds to postpone the update when it starts. A night missed while the
 machine was off is made up only once the last update is three days old.
+
+While packages install, the window and the tray say to leave the
+computer on until it finishes. An update cut short then, by a power cut
+or the service killed, leaves a record of what it was installing in
+`/var/lib/saferupdate/installing.json`, written before the first package
+changes and removed after the last hook; an install that fails partway,
+and so skips the hooks, keeps it too. It sits beside pacman's database,
+so a snapshot put back puts back the record that goes with it. At the
+next start `saferupdate-finish.service` finds it with nothing holding
+pacman's lock, and sign-in waits, half an hour at most, while it installs
+again from pacman's cache all that update was
+installing, as the Arch wiki says to recover by hand: the hooks that
+follow an install run with it, the boot images among them. A package
+whose database entry libalpm was writing is taken as not installed, and
+the files it left that no other package owns are written over, but for a
+configuration file changed since, which stays, the package's beside it
+as `.pacnew`, as pacman does. The
+window and a notification then say what was finished. An update cut
+short before it changed anything is only forgotten. Should what is
+installed be at a version that update neither had nor installed, should
+a package it needs have left pacman's cache, or should another program
+hold pacman's lock, nothing is guessed: it is said plainly, and the
+snapshot to start from in the boot menu is named, which
+`sudo limine-snapper-restore` then keeps. One that cannot be finished is
+tried again at the next start, and no update runs meanwhile; once the
+system is set right by other means, `saferupdate finish --discard` lets
+them run.
 
 Packages from the AUR update after the rest, and only once it has
 installed. Each is cloned from the AUR's git, over https, and built by

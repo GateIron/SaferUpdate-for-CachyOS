@@ -77,6 +77,28 @@ SPDX-License-Identifier: GPL-3.0-or-later
     <annotate key="org.freedesktop.policykit.imply">com.gateiron.saferupdate.cancel</annotate>
   </action>
 
+  <!-- Its unit's, as root, at every start. -->
+  <action id="com.gateiron.saferupdate.finish">
+    <description>Finish an update cut short</description>
+    <message>Authentication is required to finish an update cut short.</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>no</allow_active>
+    </defaults>
+  </action>
+
+  <!-- Gives up on what may be half installed: asked every time. -->
+  <action id="com.gateiron.saferupdate.discard">
+    <description>Discard an update cut short</description>
+    <message>Authentication is required to discard an update cut short that cannot be finished.</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+  </action>
+
   <action id="com.gateiron.saferupdate.rank-mirrors">
     <description>Rank the mirrors</description>
     <message>Authentication is required to rank the mirrors.</message>

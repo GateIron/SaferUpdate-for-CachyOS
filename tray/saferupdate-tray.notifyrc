@@ -24,6 +24,12 @@ Comment=An update installed what takes effect once the computer restarts
 Action=Popup
 Urgency=Normal
 
+[Event/cutShort]
+Name=Update cut short
+Comment=An update cut short while it installed was finished as the computer started, or needed nothing finished
+Action=Popup
+Urgency=Normal
+
 [Event/problem]
 Name=Update problem
 Comment=A check or an update failed, or was refused

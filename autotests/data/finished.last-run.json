@@ -1,0 +1,25 @@
+{
+  "format_version": 1,
+  "started": 1798196405,
+  "finished": 1798196441,
+  "outcome": "finished",
+  "installed": [
+    {
+      "name": "editor",
+      "from": "1.0-1",
+      "version": "1.0-2"
+    },
+    {
+      "name": "linux-cachyos",
+      "from": "7.3.6-1",
+      "version": "7.3.6-2"
+    }
+  ],
+  "removed": [],
+  "archived": [],
+  "held": [],
+  "errors": [
+    "An update was cut short on 2026-12-26 03:00 UTC. It was finished at this start: what it was installing installed again from pacman's cache, and what follows an install ran, such as rebuilding the boot images."
+  ],
+  "restart": false
+}

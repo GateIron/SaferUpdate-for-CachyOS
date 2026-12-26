@@ -13,7 +13,20 @@
 
 #include <QWindow>
 
+#include <ctime>
+
 using namespace Qt::StringLiterals;
+
+namespace
+{
+// When the computer started, which counts the time it was suspended.
+QDateTime bootTime()
+{
+    timespec sinceBoot{};
+    clock_gettime(CLOCK_BOOTTIME, &sinceBoot);
+    return QDateTime::fromSecsSinceEpoch(QDateTime::currentSecsSinceEpoch() - sinceBoot.tv_sec);
+}
+}
 
 Notifier::Notifier(Backend *backend, QWindow *window, QObject *parent)
     : QObject(parent)
@@ -21,6 +34,8 @@ Notifier::Notifier(Backend *backend, QWindow *window, QObject *parent)
     , m_window(window)
     // Records count whole seconds.
     , m_since(QDateTime::fromSecsSinceEpoch(QDateTime::currentSecsSinceEpoch()))
+    // A run cut short is finished as the computer starts, before anyone signs in.
+    , m_booted(bootTime())
 {
     connect(backend->lastRun(), &LastRun::changed, this, &Notifier::onLastRunChanged);
     connect(backend->client(), &ServiceClient::stateChanged, this, &Notifier::onCountdown);
@@ -31,10 +46,12 @@ Notifier::Notifier(Backend *backend, QWindow *window, QObject *parent)
 void Notifier::onLastRunChanged()
 {
     const LastRun *run = m_backend->lastRun();
-    if (!run->valid() || run->finished() < m_since) {
+    const bool cutShort = run->outcome() == LastRun::Outcome::Finished || run->outcome() == LastRun::Outcome::Interrupted;
+    if (!run->valid() || run->finished() < (cutShort ? m_booted : m_since)) {
         return;
     }
     m_since = run->finished().addSecs(1);
+    m_booted = m_since;
     if (windowInFront()) {
         return;
     }
@@ -73,6 +90,17 @@ void Notifier::onLastRunChanged()
                    u"update-high"_s);
         offerOpen(notification);
         replace(m_problem, notification);
+        break;
+    }
+    case LastRun::Outcome::Finished:
+    case LastRun::Outcome::Interrupted: {
+        KNotification *notification = notify(u"cutShort"_s,
+                                             run->outcome() == LastRun::Outcome::Finished ? i18nc("@title notification", "Interrupted Update Finished")
+                                                                                          : i18nc("@title notification", "Interrupted Update"),
+                                             run->errors().join(u'\n'),
+                                             u"update-medium"_s);
+        offerOpen(notification);
+        notification->sendEvent();
         break;
     }
     case LastRun::Outcome::NothingToInstall:

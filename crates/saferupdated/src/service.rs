@@ -245,6 +245,58 @@ impl Service {
         installed.map(drop)
     }
 
+    #[zbus(out_args("outcome"))]
+    async fn finish(
+        &self,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] connection: &Connection,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+    ) -> Result<String, Error> {
+        let _call = self.admit(connection, &header, Action::Finish).await?;
+        let operation = self.begin(State::Updating, &emitter).await?;
+        let record = self
+            .work(
+                &operation,
+                &emitter,
+                self.settings.rules.clone(),
+                |update, _| update.finish(),
+            )
+            .await;
+        let outcome = match record {
+            None => Ok("nothing"),
+            Some(record) => self.recorded(record, &emitter).await.map(|outcome| {
+                if outcome == Outcome::Finished {
+                    "finished"
+                } else {
+                    "interrupted"
+                }
+            }),
+        };
+        self.end(operation, &emitter).await;
+        outcome.map(str::to_owned)
+    }
+
+    #[zbus(out_args("discarded"))]
+    async fn discard(
+        &self,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] connection: &Connection,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+    ) -> Result<bool, Error> {
+        let _call = self.admit(connection, &header, Action::Discard).await?;
+        let operation = self.begin(State::Updating, &emitter).await?;
+        let discarded = self
+            .work(
+                &operation,
+                &emitter,
+                self.settings.rules.clone(),
+                |update, _| update.discard(),
+            )
+            .await;
+        self.end(operation, &emitter).await;
+        Ok(discarded?)
+    }
+
     #[zbus(property)]
     fn state(&self) -> String {
         self.activity.state().name().to_owned()
@@ -433,6 +485,16 @@ impl Service {
                 update.with_approved(approved).run(web.sources())
             })
             .await;
+        self.recorded(record, emitter).await
+    }
+
+    /// Tells what the run whose `record` was kept changed, and how it
+    /// ended.
+    async fn recorded(
+        &self,
+        record: LastRun,
+        emitter: &SignalEmitter<'_>,
+    ) -> Result<Outcome, Error> {
         // A run that failed partway may still have changed packages.
         let changed = !record.installed.is_empty() || !record.removed.is_empty();
         if changed {
@@ -450,7 +512,10 @@ impl Service {
             self.restart_needed_changed(emitter).await?;
         }
         match record.outcome {
-            Outcome::Installed | Outcome::NothingToInstall => Ok(record.outcome),
+            Outcome::Installed
+            | Outcome::NothingToInstall
+            | Outcome::Finished
+            | Outcome::Interrupted => Ok(record.outcome),
             Outcome::Cancelled => Err(Error::Cancelled),
             Outcome::Refused => Err(Error::Refused(record.errors.join("; "))),
             Outcome::Failed => Err(Error::Failed(record.errors.join("; "))),
@@ -497,6 +562,8 @@ impl Service {
                 .await?
             {
                 Outcome::Installed => "updated",
+                Outcome::Finished => "finished",
+                Outcome::Interrupted => "interrupted",
                 _ => "nothing_to_install",
             },
         )

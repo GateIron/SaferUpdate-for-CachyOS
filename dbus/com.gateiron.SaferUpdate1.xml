@@ -39,7 +39,8 @@ Cancel. Both changes come with PropertiesChanged.
     <!-- Plans with the sync databases refreshed into the service's own
          copy, and keeps the plan in Plan. Installs nothing. -->
     <method name="Check"/>
-    <!-- Plans and installs the plan, and keeps the record in LastRun. With
+    <!-- Plans and installs the plan, and keeps the record in LastRun; or
+         finishes an update cut short instead, as Finish does. With
          skip_wait, packages wait for no time: a build reported not to start
          the machine, or one that could not be checked, still waits. -->
     <method name="Update">
@@ -58,7 +59,8 @@ Cancel. Both changes come with PropertiesChanged.
     <method name="Postpone"/>
     <!-- The scheduled update, as its timer runs it. outcome is "updated",
          "nothing_to_install", "postponed", or "not_due" for a night made up
-         too soon after the last update. -->
+         too soon after the last update; or, as Finish says, "finished" or
+         "interrupted" when it finished an update cut short instead. -->
     <method name="RunSchedule">
       <arg name="outcome" type="s" direction="out"/>
     </method>
@@ -87,6 +89,27 @@ Cancel. Both changes come with PropertiesChanged.
          longer waits as shown: what a person approved is what they saw. -->
     <method name="InstallSetAside">
       <arg name="shown" type="s" direction="in"/>
+    </method>
+
+    <!-- Finishes an update cut short while it installed, by a power cut or
+         the service killed, as its unit does at every start, and keeps the
+         record in LastRun: what that update was installing installs again
+         from pacman's cache, and the hooks that follow an install run.
+         outcome is "finished"; "interrupted" when it had changed nothing,
+         so nothing needed finishing; or "nothing" when no update was cut
+         short, keeping LastRun as it was.
+         Fails with Error.Refused when what was left cannot be finished for
+         sure; the message says why, and names the snapshot to start from.
+         Update does the same before anything else, and then ends. -->
+    <method name="Finish">
+      <arg name="outcome" type="s" direction="out"/>
+    </method>
+    <!-- Gives up on an update cut short that Finish refuses, once the
+         system is set right by other means, so that updates run again,
+         removing pacman's lock with it when that update left it. Installs
+         nothing. discarded is whether there was one. -->
+    <method name="Discard">
+      <arg name="discarded" type="b" direction="out"/>
     </method>
 
     <!-- What runs: "idle", "checking", "countdown", "updating",

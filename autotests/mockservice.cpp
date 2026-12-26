@@ -114,10 +114,10 @@ void MockService::setLastRun(const QString &file)
     propertiesChanged({}, {u"LastRun"_s});
 }
 
-void MockService::setLastRunJustFinished(const QString &file)
+void MockService::setLastRunJustFinished(const QString &file, int secondsAgo)
 {
     QJsonObject record = QJsonDocument::fromJson(read(file).toUtf8()).object();
-    const qint64 now = QDateTime::currentSecsSinceEpoch();
+    const qint64 now = QDateTime::currentSecsSinceEpoch() - secondsAgo;
     record[u"started"_s] = now - 60;
     record[u"finished"_s] = now;
     m_lastRun = QString::fromUtf8(QJsonDocument(record).toJson(QJsonDocument::Compact));
@@ -224,6 +224,18 @@ void MockService::InstallSetAside(const QString &shown)
 void MockService::Postpone()
 {
     admit(u"Postpone"_s);
+}
+
+QString MockService::Finish()
+{
+    admit(u"Finish"_s);
+    return u"nothing"_s;
+}
+
+bool MockService::Discard()
+{
+    admit(u"Discard"_s);
+    return false;
 }
 
 QString MockService::RunSchedule()

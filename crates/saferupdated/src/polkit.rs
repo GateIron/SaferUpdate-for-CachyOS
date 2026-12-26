@@ -25,6 +25,8 @@ pub enum Action {
     TestMirrors,
     AcknowledgeNews,
     InstallSetAside,
+    Finish,
+    Discard,
 }
 
 impl Action {
@@ -40,6 +42,8 @@ impl Action {
             Self::TestMirrors => "com.gateiron.saferupdate.test-mirrors",
             Self::AcknowledgeNews => "com.gateiron.saferupdate.acknowledge-news",
             Self::InstallSetAside => "com.gateiron.saferupdate.install-set-aside",
+            Self::Finish => "com.gateiron.saferupdate.finish",
+            Self::Discard => "com.gateiron.saferupdate.discard",
         }
     }
 }
@@ -170,6 +174,8 @@ mod tests {
             Action::TestMirrors,
             Action::AcknowledgeNews,
             Action::InstallSetAside,
+            Action::Finish,
+            Action::Discard,
         ]
         .into_iter()
         .map(Action::id)

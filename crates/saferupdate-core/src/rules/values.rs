@@ -53,6 +53,16 @@ impl TryFrom<String> for HttpsUrl {
     }
 }
 
+impl HttpsUrl {
+    /// Its scheme and host, and the slash after them, which an address on
+    /// the same site starts with: `https://cachyos.org/`.
+    pub(super) fn origin(&self) -> String {
+        let rest = &self.0["https://".len()..];
+        let host = rest.split('/').next().unwrap_or(rest);
+        format!("https://{host}/")
+    }
+}
+
 impl Deref for HttpsUrl {
     type Target = str;
 
@@ -153,7 +163,7 @@ impl TryFrom<u32> for FreshMinutes {
 /// Words a title is searched for, in lower case. An empty one would be
 /// found in every title, and one with space at either end would miss a
 /// title's start or end, or never sit flush against a build.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
 #[serde(try_from = "String")]
 pub(super) struct Phrase(String);
 

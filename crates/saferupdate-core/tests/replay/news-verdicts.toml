@@ -1,0 +1,898 @@
+# SPDX-FileCopyrightText: 2026 GateIron, LLC
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Whether each item in news-corpus.json asks a person with the packages it
+# names to do something, before or after the update, without which the
+# update fails or something they use stops working; read by hand. Advice
+# to update, what is offered, and what concerns only packagers, the AUR's
+# maintainers or new installations do not count. packages are what a
+# machine it concerns has besides the desktop.
+
+[[item]]
+title = "gcc-libs to be replaced by libgcc, libstdc++, etc. by next gcc release"
+id = "tag:archlinux.org,2026-12-24:/news/gcc-libs-to-be-replaced-by-libgcc-libstdc-etc-by-next-gcc-release/"
+asks = false
+packages = ["gcc-libs"]
+why = "asks AUR maintainers to stop depending on gcc-libs; pacman replaces it on its own"
+
+[[item]]
+title = "Delays in onboarding"
+id = "tag:archlinux.org,2026-12-08:/news/delays-in-onboarding/"
+asks = false
+packages = []
+why = "about Arch's GitLab accounts"
+
+[[item]]
+title = "Update to php \u2265 8.5.12 and/or php-legacy \u2265 8.3.36 to prevent remote code execution"
+id = "tag:archlinux.org,2026-10-21:/news/update-to-php-8512-andor-php-legacy-8336-to-prevent-remote-code-execution/"
+asks = false
+packages = ["php"]
+why = "asks to update, which the update does"
+
+[[item]]
+title = "Update to ca-certificates-mozilla \u2265 3.131.1-1 to prevent man-in-the-middle attacks"
+id = "tag:archlinux.org,2026-10-21:/news/update-to-ca-certificates-mozilla-31311-1-to-prevent-man-in-the-middle-attacks/"
+asks = false
+packages = ["ca-certificates-mozilla"]
+why = "asks to update, which the update does"
+
+[[item]]
+title = "Mkinitcpio >=42 requires manual intervention for TPM2-based unlocking of LUKS devices"
+id = "tag:archlinux.org,2026-09-22:/news/mkinitcpio-42-requires-manual-intervention-for-tpm2-based-unlocking-of-luks-devices/"
+asks = true
+packages = ["mkinitcpio"]
+why = "a TPM2-unlocked disk needs its TPM2 enrolled again"
+
+[[item]]
+title = "virtualbox-ext-vnc >= 7.2.12-2 requires manual intervention"
+id = "tag:archlinux.org,2026-07-21:/news/virtualbox-ext-vnc-7212-2-requires-manual-intervention/"
+asks = true
+packages = ["virtualbox-ext-vnc"]
+why = "the update fails on unowned files unless the extension pack is uninstalled first"
+
+[[item]]
+title = "Active AUR malicious packages incident"
+id = "tag:archlinux.org,2026-06-12:/news/active-aur-malicious-packages-incident/"
+asks = false
+packages = []
+why = "asks AUR users to review builds; no update step"
+
+[[item]]
+title = "Arch Linux 2026 Leader Election Results"
+id = "tag:archlinux.org,2026-06-04:/news/arch-linux-2026-leader-election-results/"
+asks = false
+packages = []
+why = "an election"
+
+[[item]]
+title = "Breaking changes for all users of `varnish`, which is renamed to `vinyl-cache`"
+id = "tag:archlinux.org,2026-05-25:/news/breaking-changes-for-all-users-of-varnish-which-is-renamed-to-vinyl-cache/"
+asks = true
+packages = ["varnish"]
+why = "directories, users and units are renamed by hand"
+
+[[item]]
+title = "kea >= 1:3.0.3-6 update requires manual intervention"
+id = "tag:archlinux.org,2026-04-07:/news/kea-1303-6-update-requires-manual-intervention/"
+asks = true
+packages = ["kea"]
+why = "runtime files need chown and the services a restart"
+
+[[item]]
+title = "iptables now defaults to the nft backend"
+id = "tag:archlinux.org,2026-04-05:/news/iptables-now-defaults-to-the-nft-backend/"
+asks = true
+packages = ["iptables-nft"]
+why = "saved rules are moved aside as .pacsave and must be restored"
+
+[[item]]
+title = "NVIDIA 590 driver drops Pascal and lower support; main packages switch to Open Kernel Modules"
+id = "tag:archlinux.org,2025-12-20:/news/nvidia-590-driver-drops-pascal-support-main-packages-switch-to-open-kernel-modules/"
+asks = true
+packages = ["nvidia-utils", "linux-cachyos-nvidia"]
+why = "a Pascal or older card loses its driver unless the 580xx branch is installed first"
+
+[[item]]
+title = ".NET packages may require manual intervention"
+id = "tag:archlinux.org,2025-12-11:/news/net-packages-may-require-manual-intervention/"
+asks = true
+packages = ["dotnet-runtime"]
+why = "the upgrade cannot resolve until the 9.0 packages are installed by hand"
+
+[[item]]
+title = "waydroid >= 1.5.4-3 update may require manual intervention"
+id = "tag:archlinux.org,2025-11-06:/news/waydroid-154-3-update-may-require-manual-intervention/"
+asks = true
+packages = ["waydroid"]
+why = "the update fails on unowned files without --overwrite"
+
+[[item]]
+title = "dovecot >= 2.4 requires manual intervention"
+id = "tag:archlinux.org,2025-10-31:/news/dovecot-24-requires-manual-intervention/"
+asks = true
+packages = ["dovecot"]
+why = "the service does not start until its configuration is migrated"
+
+[[item]]
+title = "Recent service outages"
+id = "tag:archlinux.org,2025-08-21:/news/recent-services-outages/"
+asks = false
+packages = []
+why = "about outages of Arch's servers"
+
+[[item]]
+title = "zabbix >= 7.4.1-2 may require manual intervention"
+id = "tag:archlinux.org,2025-08-04:/news/zabbix-741-2-may-requires-manual-intervention/"
+asks = true
+packages = ["zabbix-agent"]
+why = "custom files owned by the old users must be moved to the new one"
+
+[[item]]
+title = "linux-firmware >= 20250613.12fe085f-5 upgrade requires manual intervention"
+id = "tag:archlinux.org,2025-06-21:/news/linux-firmware-2025061312fe085f-5-upgrade-requires-manual-intervention/"
+asks = true
+packages = ["linux-firmware"]
+why = "the update fails until linux-firmware is removed and reinstalled"
+
+[[item]]
+title = "Plasma 6.4.0 will need manual intervention if you are on X11"
+id = "tag:archlinux.org,2025-06-20:/news/plasma-640-will-need-manual-intervention-if-you-are-on-x11/"
+asks = true
+packages = []
+why = "an X11 session cannot sign in until plasma-x11-session is installed"
+
+[[item]]
+title = "Transition to the new WoW64 wine and wine-staging"
+id = "tag:archlinux.org,2025-06-16:/news/transition-to-the-new-wow64-wine-and-wine-staging/"
+asks = true
+packages = ["wine"]
+why = "32-bit prefixes must be recreated"
+
+[[item]]
+title = "Valkey to replace Redis in the [extra] Repository"
+id = "tag:archlinux.org,2025-04-17:/news/valkey-to-replace-redis-in-the-extra-repository/"
+asks = false
+packages = ["redis"]
+why = "redis moves to the AUR later; the update changes nothing"
+
+[[item]]
+title = "Cleaning up old repositories"
+id = "tag:archlinux.org,2025-02-17:/news/cleaning-up-old-repositories/"
+asks = true
+packages = []
+why = "pacman.conf must lose the old repositories before they are removed"
+
+[[item]]
+title = "Glibc 2.41 corrupting Discord installation"
+id = "tag:archlinux.org,2025-02-03:/news/glibc-241-corrupting-discord-installation/"
+asks = false
+packages = ["discord"]
+why = "Discord breaks until its fix; there is nothing to do but wait"
+
+[[item]]
+title = "Critical rsync security release 3.4.0"
+id = "tag:archlinux.org,2025-01-16:/news/critical-rsync-security-release-340/"
+asks = false
+packages = ["rsync"]
+why = "asks to update, which the update does"
+
+[[item]]
+title = "Providing a license for package sources"
+id = "tag:archlinux.org,2024-11-19:/news/providing-a-license-for-package-sources/"
+asks = false
+packages = []
+why = "about the licence of package sources"
+
+[[item]]
+title = "Manual intervention for pacman 7.0.0 and local repositories required"
+id = "tag:archlinux.org,2024-09-14:/news/manual-intervention-for-pacman-700-and-local-repositories-required/"
+asks = true
+packages = []
+why = "a local repository needs its owner changed for the download user"
+
+[[item]]
+title = "The sshd service needs to be restarted after upgrading to openssh-9.8p1"
+id = "tag:archlinux.org,2024-07-01:/news/the-sshd-service-needs-to-be-restarted-after-upgrading-to-openssh-98p1/"
+asks = true
+packages = []
+why = "sshd must be restarted or it refuses new connections"
+
+[[item]]
+title = "Arch Linux 2024 Leader Election Results"
+id = "tag:archlinux.org,2024-04-15:/news/arch-linux-2024-leader-election-results/"
+asks = false
+packages = []
+why = "an election"
+
+[[item]]
+title = "Increasing the default vm.max_map_count value"
+id = "tag:archlinux.org,2024-04-07:/news/increasing-the-default-vmmax_map_count-value/"
+asks = false
+packages = []
+why = "a sysctl file named as usual keeps its value; nothing breaks"
+
+[[item]]
+title = "The xz package has been backdoored"
+id = "tag:archlinux.org,2024-03-29:/news/the-xz-package-has-been-backdoored/"
+asks = false
+packages = ["xz"]
+why = "asks to update, which the update does"
+
+[[item]]
+title = "mkinitcpio hook migration and early microcode"
+id = "tag:archlinux.org,2024-03-04:/news/mkinitcpio-hook-migration-and-early-microcode/"
+asks = false
+packages = []
+why = "the packages upgrade together in a full update"
+
+[[item]]
+title = "Making dbus-broker our default D-Bus daemon"
+id = "tag:archlinux.org,2024-01-09:/news/making-dbus-broker-our-default-d-bus-daemon/"
+asks = false
+packages = ["dbus"]
+why = "pacman's default choice is the one advised"
+
+[[item]]
+title = "Bugtracker migration to GitLab completed"
+id = "tag:archlinux.org,2023-12-03:/news/bugtracker-migration-to-gitlab-completed/"
+asks = false
+packages = []
+why = "about Arch's bug tracker"
+
+[[item]]
+title = "Incoming changes in JDK / JRE 21 packages may require manual intervention"
+id = "tag:archlinux.org,2023-11-02:/news/incoming-changes-in-jdk-jre-21-packages-may-require-manual-intervention/"
+asks = true
+packages = ["jdk-openjdk", "jre-openjdk"]
+why = "with both installed, the update conflicts until the JDK is installed by hand"
+
+[[item]]
+title = "Changes to default password hashing algorithm and umask settings"
+id = "tag:archlinux.org,2023-09-22:/news/changes-to-default-password-hashing-algorithm-and-umask-settings/"
+asks = false
+packages = ["shadow"]
+why = "says no manual intervention is needed"
+
+[[item]]
+title = "ansible-core >= 2.15.3-1 update may require manual intervention"
+id = "tag:archlinux.org,2023-08-19:/news/ansible-core-2153-1-update-may-require-manual-intervention/"
+asks = true
+packages = ["ansible-core"]
+why = "a custom ansible.cfg is moved aside as .pacsave and must be restored"
+
+[[item]]
+title = "budgie-desktop >= 10.7.2-6 update requires manual intervention"
+id = "tag:archlinux.org,2023-08-11:/news/budgie-desktop-1072-6-update-requires-manual-intervention/"
+asks = true
+packages = ["budgie-desktop", "mutter43"]
+why = "mutter43 must be removed before the update"
+
+[[item]]
+title = "TeX Live package reorganization"
+id = "tag:archlinux.org,2023-06-18:/news/tex-live-package-reorganization/"
+asks = true
+packages = ["texlive-core"]
+why = "files split into new packages are gone until those are installed"
+
+[[item]]
+title = "OpenBLAS >= 0.3.23-2 update requires manual intervention"
+id = "tag:archlinux.org,2023-06-14:/news/openblas-0323-2-update-requires-manual-intervention/"
+asks = true
+packages = ["openblas", "cblas", "lapack"]
+why = "the update fails until a BLAS provider is named"
+
+[[item]]
+title = "Git migration completed"
+id = "tag:archlinux.org,2023-05-21:/news/git-migration-completed/"
+asks = true
+packages = []
+why = "pacman.conf.pacnew must be merged for the repositories moved into extra"
+
+[[item]]
+title = "Git migration announcement"
+id = "tag:archlinux.org,2023-05-15:/news/git-migration-announcement/"
+asks = false
+packages = []
+why = "only machines on Arch's testing repositories, which CachyOS's do not use"
+
+[[item]]
+title = "Switch to the base-devel meta package requires manual intervention"
+id = "tag:archlinux.org,2023-02-12:/news/switch-to-the-base-devel-meta-package-requires-manual-intervention/"
+asks = true
+packages = []
+why = "base-devel must be installed again as a package"
+
+[[item]]
+title = "PHP 8.2 update and introduction of legacy branch"
+id = "tag:archlinux.org,2023-01-13:/news/php-82-update-and-introduction-of-legacy-branch/"
+asks = false
+packages = ["php"]
+why = "php7 stays as installed; nothing breaks"
+
+[[item]]
+title = "In memory of Jonathon Fernyhough"
+id = "tag:archlinux.org,2023-01-12:/news/in-memory-of-jonathon-fernyhough/"
+asks = false
+packages = []
+why = "an obituary"
+
+[[item]]
+title = "Removing python2 from the repositories"
+id = "tag:archlinux.org,2022-09-23:/news/removing-python2-from-the-repositories/"
+asks = false
+packages = ["python2"]
+why = "python2 stays as installed; nothing breaks"
+
+[[item]]
+title = "Arch Linux mailing list changes"
+id = "tag:archlinux.org,2022-09-16:/news/arch-linux-mailing-list-changes/"
+asks = false
+packages = []
+why = "about mailing lists"
+
+[[item]]
+title = "Grub bootloader upgrade and configuration incompatibilities"
+id = "tag:archlinux.org,2022-08-30:/news/grub-bootloader-upgrade-and-configuration-incompatibilities/"
+asks = true
+packages = []
+why = "grub must be installed again and its configuration regenerated, or the machine may not boot"
+
+[[item]]
+title = "wxWidgets 3.2 update may need manual intervention"
+id = "tag:archlinux.org,2022-07-14:/news/wxwidgets-32-update-may-need-manual-intervention/"
+asks = true
+packages = ["wxgtk2", "wxgtk-common", "wxwidgets-common"]
+why = "the update fails until wxgtk2 is removed"
+
+[[item]]
+title = "Undone replacement of pipewire-media-session with wireplumber"
+id = "tag:archlinux.org,2022-05-12:/news/undone-replacement-of-pipewire-media-session-with-wireplumber/"
+asks = true
+packages = []
+why = "audio breaks unless pipewire-media-session is installed again"
+
+[[item]]
+title = "QEMU >= 7.0.0 changes split package setup"
+id = "tag:archlinux.org,2022-05-09:/news/qemu-700-changes-split-package-setup/"
+asks = false
+packages = ["qemu"]
+why = "pacman replaces the packages on its own"
+
+[[item]]
+title = "Keycloak 17.0.1-2 update requires manual reconfiguration"
+id = "tag:archlinux.org,2022-03-25:/news/keycloak-1701-2-update-requires-manual-reconfiguration/"
+asks = true
+packages = ["keycloak"]
+why = "the configuration must be migrated before the service starts"
+
+[[item]]
+title = "Arch Linux Leader Election Results"
+id = "tag:archlinux.org,2022-02-23:/news/arch-linux-leader-election-results/"
+asks = false
+packages = []
+why = "an election"
+
+[[item]]
+title = "Debug packages and debuginfod"
+id = "tag:archlinux.org,2022-02-02:/news/debug-packages-and-debuginfod/"
+asks = false
+packages = []
+why = "debug packages are new; nothing to do"
+
+[[item]]
+title = "linux-firmware 20220119.0c6a7b3-2 requires kernel >=5.3 and package splitting"
+id = "tag:archlinux.org,2022-01-21:/news/linux-firmware-202201190c6a7b3-2-requires-kernel-53-and-package-splitting/"
+asks = true
+packages = []
+why = "firmware split into new packages is gone until those are installed"
+
+[[item]]
+title = "libxml2>=2.9.12-6 update may require manual intervention"
+id = "tag:archlinux.org,2021-12-27:/news/libxml22912-6-update-may-require-manual-intervention/"
+asks = true
+packages = ["libxml2"]
+why = "the update fails on unowned files without --overwrite"
+
+[[item]]
+title = "Sorting out old password hashes"
+id = "tag:archlinux.org,2021-06-08:/news/sorting-out-old-password-hashes/"
+asks = true
+packages = ["libxcrypt"]
+why = "an account with an old hash cannot sign in graphically until it does on a console"
+
+[[item]]
+title = "Move of official IRC channels to libera.chat"
+id = "tag:archlinux.org,2021-05-24:/news/move-of-official-irc-channels-to-liberachat/"
+asks = false
+packages = []
+why = "about IRC"
+
+[[item]]
+title = "Installation medium with installer"
+id = "tag:archlinux.org,2021-04-01:/news/installation-medium-with-installer/"
+asks = false
+packages = []
+why = "about the installation medium"
+
+[[item]]
+title = "Moving to Zstandard images by default on mkinitcpio"
+id = "tag:archlinux.org,2021-02-19:/news/moving-to-zstandard-images-by-default-on-mkinitcpio/"
+asks = false
+packages = []
+why = "only kernels older than 5.9, which no supported machine runs"
+
+[[item]]
+title = "Chromium losing Sync support in early March"
+id = "tag:archlinux.org,2021-02-03:/news/chromium-losing-sync-support-in-early-march/"
+asks = false
+packages = ["chromium"]
+why = "Google ends sync; there is nothing to do at the update"
+
+[[item]]
+title = "PHP 8.0 and PHP 7 legacy packages are available"
+id = "tag:archlinux.org,2021-01-28:/news/php-80-and-php-7-legacy-packages-are-available/"
+asks = true
+packages = ["php"]
+why = "applications not ready for PHP 8 need php7 installed and its configuration"
+
+[[item]]
+title = "Manual pages indexing service"
+id = "tag:archlinux.org,2021-01-14:/news/manual-pages-indexing-service/"
+asks = false
+packages = []
+why = "about Arch's manual pages site"
+
+[[item]]
+title = "Arch Linux mailing list id changes"
+id = "tag:archlinux.org,2020-12-31:/news/arch-linux-mailing-list-id-changes/"
+asks = false
+packages = []
+why = "about mailing lists"
+
+[[item]]
+title = "Accessible installation medium"
+id = "tag:archlinux.org,2020-11-01:/news/accessible-installation-medium/"
+asks = false
+packages = []
+why = "about the installation medium"
+
+[[item]]
+title = "libtraceevent>=5.9-1 update requires manual intervention"
+id = "tag:archlinux.org,2020-10-23:/news/libtraceevent59-1-update-requires-manual-intervention/"
+asks = true
+packages = ["libtraceevent"]
+why = "the update fails on unowned files without --overwrite"
+
+[[item]]
+title = "nvidia 455.28 is incompatible with linux >= 5.9"
+id = "tag:archlinux.org,2020-10-21:/news/nvidia-45528-is-incompatible-with-linux-59/"
+asks = true
+packages = ["nvidia"]
+why = "CUDA and OpenCL break until the LTS kernel is used"
+
+[[item]]
+title = "ghostpcl>=9.53.2-2 and ghostxps>=9.53.2-2 updates require manual intervention"
+id = "tag:archlinux.org,2020-10-01:/news/ghostpcl9532-2-and-ghostxps9532-2-updates-require-manual-intervention/"
+asks = true
+packages = ["ghostpcl", "ghostxps"]
+why = "the update fails on unowned files without --overwrite"
+
+[[item]]
+title = "Arch Conf 2020 schedule"
+id = "tag:archlinux.org,2020-09-23:/news/arch-conf-2020-schedule/"
+asks = false
+packages = []
+why = "a conference"
+
+[[item]]
+title = "Kill Arch Bugs: Help us on the 13th of September!"
+id = "tag:archlinux.org,2020-09-09:/news/kill-arch-bugs-help-us-on-the-13th-of-september/"
+asks = false
+packages = []
+why = "a bug day"
+
+[[item]]
+title = "AUR Migration: New SSH HostKeys"
+id = "tag:archlinux.org,2020-07-28:/news/aur-migration-new-ssh-hostkeys/"
+asks = false
+packages = []
+why = "only people who push to the AUR"
+
+[[item]]
+title = "zn_poly 0.9.2-2 update requires manual intervention"
+id = "tag:archlinux.org,2020-04-14:/news/zn_poly-092-2-update-requires-manual-intervention/"
+asks = true
+packages = ["zn_poly"]
+why = "the update fails on unowned files without --overwrite"
+
+[[item]]
+title = "nss>=3.51.1-1 and lib32-nss>=3.51.1-1 updates require manual intervention"
+id = "tag:archlinux.org,2020-04-13:/news/nss3511-1-and-lib32-nss3511-1-updates-require-manual-intervention/"
+asks = true
+packages = ["nss", "lib32-nss"]
+why = "the update fails on unowned files without --overwrite"
+
+[[item]]
+title = "hplip 3.20.3-2 update requires manual intervention"
+id = "tag:archlinux.org,2020-03-19:/news/hplip-3203-2-update-requires-manual-intervention/"
+asks = true
+packages = ["hplip"]
+why = "the update fails on unowned files without --overwrite"
+
+[[item]]
+title = "firewalld>=0.8.1-2 update requires manual intervention"
+id = "tag:archlinux.org,2020-03-01:/news/firewalld081-2-update-requires-manual-intervention/"
+asks = true
+packages = ["firewalld"]
+why = "the update fails on unowned files without --overwrite"
+
+[[item]]
+title = "The Future of the Arch Linux Project Leader"
+id = "tag:archlinux.org,2020-02-24:/news/the-future-of-the-arch-linux-project-leader/"
+asks = false
+packages = []
+why = "about the project's leader"
+
+[[item]]
+title = "Planet Arch Linux migration"
+id = "tag:archlinux.org,2020-02-22:/news/planet-arch-linux-migration/"
+asks = false
+packages = []
+why = "about Planet Arch"
+
+[[item]]
+title = "sshd needs restarting after upgrading to openssh-8.2p1"
+id = "tag:archlinux.org,2020-02-17:/news/sshd-needs-restarting-after-upgrading-to-openssh-82p1/"
+asks = true
+packages = []
+why = "sshd must be restarted or it refuses new connections"
+
+[[item]]
+title = "rsync compatibility"
+id = "tag:archlinux.org,2020-01-15:/news/rsync-compatibility/"
+asks = false
+packages = []
+why = "old rsync servers elsewhere; nothing to do here"
+
+[[item]]
+title = "Now using Zstandard instead of xz for package compression"
+id = "tag:archlinux.org,2020-01-04:/news/now-using-zstandard-instead-of-xz-for-package-compression/"
+asks = false
+packages = []
+why = "says no manual intervention is required"
+
+[[item]]
+title = "Xorg cleanup requires manual intervention"
+id = "tag:archlinux.org,2019-12-20:/news/xorg-cleanup-requires-manual-intervention/"
+asks = true
+packages = ["libdmx", "libxxf86dga", "libxxf86misc", "xorg-server"]
+why = "the update fails until the old protocol libraries are removed"
+
+[[item]]
+title = "primus_vk>=1.3-1 update requires manual intervention"
+id = "tag:archlinux.org,2019-11-25:/news/primus_vk13-1-update-requires-manual-intervention/"
+asks = true
+packages = ["primus_vk"]
+why = "the update fails on unowned files without --overwrite"
+
+[[item]]
+title = "New kernel packages and mkinitcpio hooks"
+id = "tag:archlinux.org,2019-11-10:/news/new-kernel-packages-and-mkinitcpio-hooks/"
+asks = false
+packages = []
+why = "says there is no need for manual intervention"
+
+[[item]]
+title = "Clarification regarding recent email activity on the arch-announce list"
+id = "tag:archlinux.org,2019-10-25:/news/clarification-regarding-recent-email-activity-on-the-arch-announce-list/"
+asks = false
+packages = []
+why = "about the announcement list"
+
+[[item]]
+title = "Required update to recent libarchive"
+id = "tag:archlinux.org,2019-10-16:/news/required-update-to-recent-libarchive/"
+asks = false
+packages = ["libarchive"]
+why = "asks to update, which the update does"
+
+[[item]]
+title = "`base` group replaced by mandatory `base` package - manual intervention required"
+id = "tag:archlinux.org,2019-10-06:/news/base-group-replaced-by-mandatory-base-package-manual-intervention-required/"
+asks = true
+packages = []
+why = "base must be installed as a package"
+
+[[item]]
+title = "astyle>=3.1-2 update requires manual intervention"
+id = "tag:archlinux.org,2019-08-26:/news/astyle31-2-update-requires-manual-intervention/"
+asks = true
+packages = ["astyle"]
+why = "the update fails on unowned files without --overwrite"
+
+[[item]]
+title = "tensorflow>=1.14.0-5 update requires manual intervention"
+id = "tag:archlinux.org,2019-08-20:/news/tensorflow1140-5-update-requires-manual-intervention/"
+asks = true
+packages = ["tensorflow"]
+why = "the update fails on unowned files without --overwrite"
+
+[[item]]
+title = "libbloom>=1.6-2 update requires manual intervention"
+id = "tag:archlinux.org,2019-07-11:/news/libbloom16-2-update-requires-manual-intervention/"
+asks = true
+packages = ["libbloom"]
+why = "the update fails on unowned files without --overwrite"
+
+[[item]]
+title = "mariadb 10.4.x update requires manual intervention"
+id = "tag:archlinux.org,2019-06-27:/news/mariadb-104x-update-requires-manual-intervention/"
+asks = true
+packages = ["mariadb"]
+why = "the configuration moves and the data directory must be upgraded"
+
+[[item]]
+title = "libutf8proc>=2.1.1-3 update requires manual intervention"
+id = "tag:archlinux.org,2018-07-14:/news/libutf8proc211-3-update-requires-manual-intervention/"
+asks = true
+packages = ["libutf8proc"]
+why = "the update fails on unowned files without --overwrite"
+
+[[item]]
+title = "js52 52.7.3-2 upgrade requires intervention"
+id = "tag:archlinux.org,2018-05-04:/news/js52-5273-2-upgrade-requires-intervention/"
+asks = true
+packages = ["js52"]
+why = "the update fails until an unowned file is removed"
+
+[[item]]
+title = "glibc 2.27-2 and pam 1.3.0-2 may require manual intervention"
+id = "tag:archlinux.org,2018-04-20:/news/glibc-227-2-and-pam-130-2-may-require-manual-intervention/"
+asks = true
+packages = []
+why = "PAM configuration naming removed modules must be changed first"
+
+[[item]]
+title = "zita-resampler 1.6.0-1 -> 2 update requires manual intervention"
+id = "tag:archlinux.org,2018-02-22:/news/zita-resampler-160-1-2-update-requires-manual-intervention/"
+asks = true
+packages = ["zita-resampler"]
+why = "the update fails until an unowned file is removed"
+
+[[item]]
+title = "CachyOS Recap 2026 and Merry Christmas"
+id = "https://cachyos.org/blog/2026-christmas-new-year/"
+asks = false
+packages = []
+why = "not about updating"
+
+[[item]]
+title = "CachyOS November 2026 Release"
+id = "https://cachyos.org/blog/2611-november-release/"
+asks = true
+packages = []
+why = "driver profiles must be reinstalled with chwd after the update"
+
+[[item]]
+title = "CachyOS August 2026 Release"
+id = "https://cachyos.org/blog/2608-august-release/"
+asks = false
+packages = []
+why = "a release post asking for nothing but the update"
+
+[[item]]
+title = "CachyOS June 2026 Release"
+id = "https://cachyos.org/blog/2606-june-release/"
+asks = false
+packages = []
+why = "a release post asking for nothing but the update"
+
+[[item]]
+title = "CachyOS April 2026 Release"
+id = "https://cachyos.org/blog/2604-april-release/"
+asks = false
+packages = []
+why = "a release post asking for nothing but the update"
+
+[[item]]
+title = "CachyOS March 2026 Release"
+id = "https://cachyos.org/blog/2603-march-release/"
+asks = false
+packages = []
+why = "a release post asking for nothing but the update"
+
+[[item]]
+title = "CachyOS January 2026 Release"
+id = "https://cachyos.org/blog/2601-january-release/"
+asks = false
+packages = []
+why = "the move to plasma-login-manager is offered, not needed"
+
+[[item]]
+title = "CachyOS Recap 2025 and Merry Christmas"
+id = "https://cachyos.org/blog/2025-christmas-new-year/"
+asks = false
+packages = []
+why = "not about updating"
+
+[[item]]
+title = "CachyOS November 2025 Release"
+id = "https://cachyos.org/blog/2511-november-release/"
+asks = false
+packages = ["steam-native-runtime"]
+why = "says steam-native-runtime is deprecated and links a discussion; asks nothing"
+
+[[item]]
+title = "CachyOS August 2025 Release"
+id = "https://cachyos.org/blog/2508-august-release/"
+asks = false
+packages = []
+why = "a release post asking for nothing but the update"
+
+[[item]]
+title = "CachyOS July 2025 Release"
+id = "https://cachyos.org/blog/2507-july-release/"
+asks = false
+packages = []
+why = "a release post asking for nothing but the update"
+
+[[item]]
+title = "CachyOS May 2025 Release"
+id = "https://cachyos.org/blog/2505-may-release/"
+asks = false
+packages = []
+why = "the new boot animation is offered, not needed"
+
+[[item]]
+title = "CachyOS April 2025 Fixup Release"
+id = "https://cachyos.org/blog/2504-april-release/"
+asks = false
+packages = []
+why = "a release post asking for nothing but the update"
+
+[[item]]
+title = "CachyOS March 2025 Release"
+id = "https://cachyos.org/blog/2503-march-release/"
+asks = true
+packages = []
+why = "mkinitcpio.conf must lose crc32c-intel before the alias that keeps it working goes"
+
+[[item]]
+title = "CachyOS February 2025 Release"
+id = "https://cachyos.org/blog/2502-february-release/"
+asks = false
+packages = []
+why = "a release post asking for nothing but the update"
+
+[[item]]
+title = "CachyOS Recap 2024"
+id = "https://cachyos.org/blog/2024-christmas-new-year/"
+asks = false
+packages = []
+why = "not about updating"
+
+[[item]]
+title = "CachyOS December 2024 Release"
+id = "https://cachyos.org/blog/2412-december-release/"
+asks = false
+packages = []
+why = "wireless-regdb is advised; nothing breaks without it"
+
+[[item]]
+title = "CachyOS November 2024 Release"
+id = "https://cachyos.org/blog/2411-november-release/"
+asks = false
+packages = []
+why = "nvidia-powerd is advised for some laptops; nothing breaks without it"
+
+[[item]]
+title = "Optimizing the Kernel with AutoFDO on CachyOS"
+id = "https://cachyos.org/blog/2411-kernel-autofdo/"
+asks = false
+packages = []
+why = "not about updating"
+
+[[item]]
+title = "CachyOS October 2024 Release"
+id = "https://cachyos.org/blog/2410-october-release/"
+asks = true
+packages = ["nvidia-470xx-utils"]
+why = "a legacy NVIDIA card must lose cachyos-kde-settings or its session breaks"
+
+[[item]]
+title = "CachyOS September 2024 Release"
+id = "https://cachyos.org/blog/2409-september-release/"
+asks = true
+packages = ["nvidia-470xx-utils"]
+why = "a legacy NVIDIA card must lose cachyos-kde-settings or its session breaks"
+
+[[item]]
+title = "CachyOS on the Linux Plumbers Conference in Vienna"
+id = "https://cachyos.org/blog/2409-linux-plumbers-conference/"
+asks = false
+packages = []
+why = "not about updating"
+
+[[item]]
+title = "CachyOS August 2024 Release"
+id = "https://cachyos.org/blog/2408-august-release/"
+asks = false
+packages = []
+why = "the open NVIDIA module is offered, not needed"
+
+[[item]]
+title = "CachyOS July 2024 Release"
+id = "https://cachyos.org/blog/2407-july-release/"
+asks = false
+packages = []
+why = "the Zen 4 repository is offered, not needed"
+
+[[item]]
+title = "CachyOS June 2024 Release"
+id = "https://cachyos.org/blog/2406-june-release/"
+asks = false
+packages = []
+why = "a release post asking for nothing but the update"
+
+[[item]]
+title = "CachyOS May 2024 Release"
+id = "https://cachyos.org/blog/2405-may-release/"
+asks = false
+packages = []
+why = "a release post asking for nothing but the update"
+
+[[item]]
+title = "CachyOS April 2024 Release"
+id = "https://cachyos.org/blog/2404-april-release/"
+asks = false
+packages = []
+why = "a release post asking for nothing but the update"
+
+[[item]]
+title = "CachyOS March 2024 Fixup Release"
+id = "https://cachyos.org/blog/24031-march-release/"
+asks = false
+packages = []
+why = "a release post asking for nothing but the update"
+
+[[item]]
+title = "CachyOS March 2024 Release"
+id = "https://cachyos.org/blog/2403-march-release/"
+asks = false
+packages = []
+why = "a release post asking for nothing but the update"
+
+[[item]]
+title = "CachyOS February 2024 Release"
+id = "https://cachyos.org/blog/2402-february-release/"
+asks = false
+packages = []
+why = "a release post asking for nothing but the update"
+
+[[item]]
+title = "CachyOS January 2024 Release"
+id = "https://cachyos.org/blog/2401-january-release/"
+asks = false
+packages = []
+why = "a release post asking for nothing but the update"
+
+[[item]]
+title = "Happy new Year, CachyOS Recap 2023 and Plans for 2024"
+id = "https://cachyos.org/blog/2023-happy-new-year/"
+asks = false
+packages = []
+why = "not about updating"
+
+[[item]]
+title = "CachyOS x86-64-v4 Repository testing"
+id = "https://cachyos.org/blog/x86-64-v4-testing/"
+asks = false
+packages = []
+why = "the x86-64-v4 repository is offered for testing"
+
+[[item]]
+title = "CachyOS November Update Released"
+id = "https://cachyos.org/blog/2311-november-release/"
+asks = false
+packages = []
+why = "a release post asking for nothing but the update"

@@ -968,6 +968,8 @@ impl RecordedAur {
 #[derive(Default)]
 pub struct RecordedNews {
     items: BTreeMap<String, Vec<NewsItem>>,
+    /// The text of each page, by its address; one not here cannot be read.
+    pages: BTreeMap<String, String>,
     down: bool,
     /// How many times a feed was asked for.
     pub reads: usize,
@@ -1231,6 +1233,12 @@ impl Recorded {
         self
     }
 
+    /// The text of the page at `url`.
+    pub fn page(mut self, url: &str, text: &str) -> Self {
+        self.news.pages.insert(url.to_owned(), text.to_owned());
+        self
+    }
+
     /// News that cannot be read.
     pub fn news_down(mut self) -> Self {
         self.news.down = true;
@@ -1341,6 +1349,13 @@ impl News for RecordedNews {
             return Err(Unavailable::new(url, "offline"));
         }
         Ok(self.items.get(url).cloned().unwrap_or_default())
+    }
+
+    fn page(&mut self, url: &str) -> Result<String, Unavailable> {
+        self.pages
+            .get(url)
+            .cloned()
+            .ok_or_else(|| Unavailable::new(url, "offline"))
     }
 }
 

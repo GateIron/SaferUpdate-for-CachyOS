@@ -356,6 +356,13 @@ pub trait News {
     ///
     /// When the feed cannot be read.
     fn items(&mut self, url: &str) -> Result<Vec<NewsItem>, Unavailable>;
+
+    /// The text of the page at `url`, its tags left out.
+    ///
+    /// # Errors
+    ///
+    /// When the page cannot be read.
+    fn page(&mut self, url: &str) -> Result<String, Unavailable>;
 }
 
 /// A device on the machine's PCI bus.

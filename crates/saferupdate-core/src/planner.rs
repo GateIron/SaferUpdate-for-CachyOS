@@ -744,6 +744,10 @@ mod tests {
         fn items(&mut self, _: &str) -> Result<Vec<NewsItem>, Unavailable> {
             Ok(Vec::new())
         }
+
+        fn page(&mut self, url: &str) -> Result<String, Unavailable> {
+            Err(Unavailable::new(url, "silent"))
+        }
     }
 
     impl Hardware for Silent {

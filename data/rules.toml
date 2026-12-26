@@ -129,22 +129,58 @@ series = 390
 ids = "/var/lib/chwd/ids/nvidia-390.ids"
 instead = "nouveau"
 
-# Arch's news and CachyOS's announce updates that need a person's hands. An
-# item counts for recent_days after it is published when its title or text
-# has one of the phrases, as words of their own, in any case, and its title
-# names a package installed or offered ("kea >= 1:3.0.3-6 update requires
-# manual intervention"). Until it is acknowledged in the window, everything
-# waits, packages from the AUR too. A feed that cannot be read is a
-# warning, not a hold.
+# Arch's news and CachyOS's blog announce updates that need a person's
+# hands. An item counts for recent_days after it is published when its
+# title or text has one of the phrases, as words of their own, in any case,
+# not said in the same clause to be unneeded, and its title names a package
+# installed or offered: by name, by name and version ("openssh-9.8p1"), or
+# by one of the families, which names each package whose name starts with
+# what it is mapped to and a hyphen ("NVIDIA" for nvidia-utils, ".NET" for
+# dotnet-runtime). A phrase is unneeded when one of the negations is among
+# the four words before it, with none of negations_undone_by after the
+# negation: "no need for manual intervention" asks nothing, "no upgrade
+# works without manual intervention" does. A feed in pages gives a post's
+# subtitle alone, so its items are read on their pages, if they are on the
+# feed's own site: one counts when the text from section to section_end
+# has one of that feed's phrases. Until an item is acknowledged in the
+# window, everything waits, packages from the AUR too. A feed or page that
+# cannot be read is a warning, not a hold.
+#
+# Measured against every item in both since 2018 (tests/replay/news.rs).
+# What the rules miss names no phrase, as "TeX Live package
+# reorganization": a phrase that caught it would hold items that ask
+# nothing. A negation is a way of saying a step is not needed, not any
+# "not": "do not forget that manual intervention is required" asks. A
+# family is a word Arch's titles use for many packages; taking every word
+# as one held a title saying "nss" on a machine with nss-mdns. CachyOS's
+# posts say since mid-2024, in the section, whether steps are needed,
+# usually that none are. Its phrases are the verbs of the steps asked for:
+# "deprecated" announced without asking, and "need to" held nothing those
+# do not. The section's packages are not read, since it names pacman in
+# every post, so a post asking for steps holds every machine, which was 4
+# of 34 posts.
 [news]
 feeds = ["https://archlinux.org/feeds/news/", "https://cachyos.org/rss.xml"]
 recent_days = 30
 phrases = [
     "manual intervention",
     "intervention is required",
+    "intervention required",
+    "requires intervention",
     "breaking change",
     "breaking changes",
+    "needs to be restarted",
+    "needs restarting",
 ]
+negations = ["no", "no need", "not need", "not require", "doesn't require", "don't require"]
+negations_undone_by = ["without", "unless"]
+families = { ".net" = "dotnet", jdk = "jdk", jre = "jre", nvidia = "nvidia", plasma = "plasma", wxwidgets = "wxwidgets", xorg = "xorg", zabbix = "zabbix" }
+
+[[news.pages]]
+feed = "https://cachyos.org/rss.xml"
+section = "manual changes for existing users"
+section_end = "download:"
+phrases = ["reinstall", "remove"]
 
 # Packages no repository has, installed from the AUR, update once the rest
 # of the update has installed, and never after it fails. Each is cloned from

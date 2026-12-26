@@ -102,6 +102,7 @@ pub fn replay(corpus: &Corpus, rules: &Rules, nights: &[Timestamp]) -> Vec<Night
                 rules,
                 pending(&packages, &installed, at),
                 Recorded { corpus, at },
+                &mut Nothing,
                 at,
             );
             for (name, version) in installs(&plan) {
@@ -142,8 +143,50 @@ fn installs(plan: &Plan) -> impl Iterator<Item = (&str, &str)> {
         )
 }
 
-/// The plan for `pending` at `at`, with `sources` answering for every source.
-fn plan<S>(rules: &Rules, pending: Pending, sources: S, at: Timestamp) -> Plan
+/// The plan at `at` for a machine with each of `packages` offered a new
+/// build, with `news` the only source that knows anything.
+pub fn plan_with_news(
+    rules: &Rules,
+    packages: &BTreeSet<String>,
+    news: &mut dyn News,
+    at: Timestamp,
+) -> Plan {
+    let build = |version: &str| InstalledBuild {
+        version: version.to_owned(),
+        depends: Vec::new(),
+        provides: Vec::new(),
+    };
+    let pending = Pending {
+        offers: packages
+            .iter()
+            .map(|name| Offer {
+                package: PendingUpgrade {
+                    name: name.clone(),
+                    version: "2-1".to_owned(),
+                    repository: "extra".to_owned(),
+                    build_date: at.as_second(),
+                    download_size: 0,
+                    change: Change::Upgrade {
+                        from: "1-1".to_owned(),
+                    },
+                    replaces: Vec::new(),
+                },
+                relations: Relations {
+                    base: name.clone(),
+                    ..Relations::default()
+                },
+                installed: Some(build("1-1")),
+                kernel: false,
+            })
+            .collect(),
+        kept: Vec::new(),
+    };
+    plan(rules, pending, Nothing, news, at)
+}
+
+/// The plan for `pending` at `at`, with `sources` answering for the
+/// tracker, the archive and the history, and `news` for the news.
+fn plan<S>(rules: &Rules, pending: Pending, sources: S, news: &mut dyn News, at: Timestamp) -> Plan
 where
     S: Tracker + Archive + History + Copy,
 {
@@ -155,7 +198,7 @@ where
         archive: &mut archive,
         history: &mut history,
         aur: &mut Nothing,
-        news: &mut Nothing,
+        news,
         hardware: &mut Nothing,
         releases: &mut Nothing,
     };
@@ -195,7 +238,7 @@ pub fn reports(rules: &Rules, corpus: &Corpus, package: &Package, build: &Build)
         .built
         .checked_add((365 * 24).hours())
         .expect("a moment in range");
-    let plan = plan(rules, pending, EveryIssue(corpus), later);
+    let plan = plan(rules, pending, EveryIssue(corpus), &mut Nothing, later);
     match &plan.packages()[0].status {
         Status::Hold {
             reason: HoldReason::ReportedBootBuild { reports },
@@ -343,8 +386,32 @@ impl PackageManager for Offered {
 }
 
 /// The sources the corpus does not cover: no package is foreign, no news
-/// asks for steps, and the machine has no NVIDIA card.
+/// asks for steps, and the machine has no NVIDIA card; and for the news
+/// replay, no report, archived build or upload either.
+#[derive(Clone, Copy)]
 struct Nothing;
+
+impl Tracker for Nothing {
+    fn open_issues(&mut self) -> Result<Vec<Issue>, Unavailable> {
+        Ok(Vec::new())
+    }
+}
+
+impl Archive for Nothing {
+    fn builds(&mut self, _: &str, _: &str) -> Result<Vec<ArchivedBuild>, Unavailable> {
+        Ok(Vec::new())
+    }
+
+    fn relations(&mut self, archived: &ArchivedBuild) -> Result<Relations, Unavailable> {
+        Err(Unavailable::new(&archived.url, "not replayed"))
+    }
+}
+
+impl History for Nothing {
+    fn published(&mut self, _: &str) -> Result<Vec<Published>, Unavailable> {
+        Ok(Vec::new())
+    }
+}
 
 impl Aur for Nothing {
     fn info(&mut self, _: &[String]) -> Result<Vec<AurPackage>, Unavailable> {
@@ -359,6 +426,10 @@ impl Aur for Nothing {
 impl News for Nothing {
     fn items(&mut self, _: &str) -> Result<Vec<NewsItem>, Unavailable> {
         Ok(Vec::new())
+    }
+
+    fn page(&mut self, url: &str) -> Result<String, Unavailable> {
+        Err(Unavailable::new(url, "not replayed"))
     }
 }
 

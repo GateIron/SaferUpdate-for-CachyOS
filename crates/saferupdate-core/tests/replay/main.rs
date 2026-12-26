@@ -10,10 +10,14 @@
 //! in the plan's own words. After changing the rules or the corpus,
 //! regenerate it with `SAFERUPDATE_WRITE_REPLAY=1 cargo test --test replay`
 //! and read the difference.
+//!
+//! The news since 2018 is replayed too, in `news`.
 
 mod blocked_nights;
 mod corpus;
 mod machine;
+mod news;
+mod news_corpus;
 
 use alpm::vercmp;
 use corpus::Corpus;
@@ -45,22 +49,27 @@ static YEAR: LazyLock<Vec<Night>> =
 
 #[test]
 fn the_year_decides_as_recorded() {
-    let decisions = decisions(&YEAR);
-    let path = format!("{DIR}/decisions.txt");
+    as_recorded("decisions.txt", &decisions(&YEAR));
+}
+
+/// Fails unless `text` is what the file `name` beside this one records;
+/// writes it there first with `SAFERUPDATE_WRITE_REPLAY` set.
+fn as_recorded(name: &str, text: &str) {
+    let path = format!("{DIR}/{name}");
     if env::var_os("SAFERUPDATE_WRITE_REPLAY").is_some() {
-        fs::write(&path, &decisions).expect("the decisions are written");
+        fs::write(&path, text).expect("the record is written");
     }
     let recorded = fs::read_to_string(&path).unwrap_or_default();
     if let Some((line, (recorded, now))) = recorded
         .lines()
         .chain(std::iter::repeat(""))
-        .zip(decisions.lines().chain(std::iter::repeat("")))
-        .take(recorded.lines().count().max(decisions.lines().count()))
+        .zip(text.lines().chain(std::iter::repeat("")))
+        .take(recorded.lines().count().max(text.lines().count()))
         .enumerate()
         .find(|(_, (recorded, now))| recorded != now)
     {
         panic!(
-            "tests/replay/decisions.txt differs at line {}:\n  recorded: {recorded}\n  now:      \
+            "tests/replay/{name} differs at line {}:\n  recorded: {recorded}\n  now:      \
              {now}\nregenerate it with SAFERUPDATE_WRITE_REPLAY=1 cargo test --test replay \
              and read the difference",
             line + 1

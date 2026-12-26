@@ -54,6 +54,16 @@ const TIMEOUT: Duration = Duration::from_secs(60);
 /// The longest a package from a release may take to download.
 const PACKAGE_TIMEOUT: Duration = Duration::from_secs(600);
 
+/// The most read of a news item's page; CachyOS's run to 50 KiB.
+const MAX_PAGE_BYTES: usize = 1024 * 1024;
+
+/// The longest a news item's page may take, which a plan waits for.
+const PAGE_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// How long a news item's page sent with no version is used again without
+/// asking, in seconds: a post edited in its window is seen the next day.
+const PAGE_FRESH_FOR: i64 = 24 * 3600;
+
 /// GitHub's REST API, where the tracker is read and its pages lead.
 const GITHUB_API: &str = "https://api.github.com/";
 
@@ -111,6 +121,14 @@ impl Web {
             news: Feeds {
                 http: Http::default(),
                 read: HashMap::new(),
+                pages: Http {
+                    timeout: PAGE_TIMEOUT,
+                    max_body: MAX_PAGE_BYTES,
+                    ..Http::default()
+                },
+                kept: None,
+                last_run: None,
+                texts: BTreeMap::new(),
             },
             hardware: Sysfs::default(),
             releases: GitHubReleases {
@@ -128,11 +146,13 @@ impl Web {
 
     /// Keeps the tracker's pages in `dir` between runs, so that they are
     /// used again while fresh, and a page is sent again only when it has
-    /// changed; and keeps there what GateIron's releases download, so that
-    /// each downloads once.
+    /// changed; keeps there the news items' pages, which are sent again only
+    /// when they have changed; and keeps there what GateIron's releases
+    /// download, so that each downloads once.
     #[must_use]
     pub fn keeping_in(mut self, dir: &Path) -> Self {
         self.tracker.kept = Some(dir.join("tracker.json"));
+        self.news.kept = Some(dir.join("news-pages.json"));
         self.releases.kept = Some(dir.join("gateiron"));
         self
     }
@@ -158,6 +178,7 @@ impl Web {
         let relations = self.archive.relations.values();
         let history = self.history.read.values();
         let news = self.news.read.values();
+        let pages = self.news.texts.values();
         let mut failures: Vec<&Unavailable> = tracker
             .filter_map(|read| read.as_ref().err())
             .chain(listings.filter_map(|read| read.as_ref().err()))
@@ -165,6 +186,7 @@ impl Web {
             .chain(history.filter_map(|read| read.as_ref().err()))
             .chain(&self.aur.failed)
             .chain(news.filter_map(|read| read.as_ref().err()))
+            .chain(pages.filter_map(|read| read.as_ref().err()))
             .chain(&self.releases.failed)
             .collect();
         failures.sort_by(|a, b| a.location.cmp(&b.location));
@@ -639,15 +661,37 @@ fn forget_other_releases(dir: &Path, tag: &str, name: &str) {
     }
 }
 
-/// News feeds, in RSS.
+/// News feeds, in RSS, and their items' pages.
+///
+/// A page is used as kept while it is fresh, or while the server says it
+/// has not changed since; one kept with no version is fresh for
+/// [`PAGE_FRESH_FOR`]. The pages asked for in a run are kept for the next,
+/// and no others.
 struct Feeds {
     http: Http,
     read: HashMap<String, Result<Vec<NewsItem>, Unavailable>>,
+    pages: Http,
+    /// Where the pages are kept between runs.
+    kept: Option<PathBuf>,
+    /// The pages kept by the last run, once read.
+    last_run: Option<BTreeMap<String, KeptPage>>,
+    /// Each page asked for in this run, by its address.
+    texts: BTreeMap<String, Result<KeptPage, Unavailable>>,
+}
+
+/// A news item's page as last sent.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct KeptPage {
+    /// The version the server gave it, to ask whether it has changed.
+    etag: Option<String>,
+    /// When it was sent, in seconds since the Unix epoch.
+    sent: i64,
+    text: String,
 }
 
 impl News for Feeds {
     fn items(&mut self, url: &str) -> Result<Vec<NewsItem>, Unavailable> {
-        let Self { http, read } = self;
+        let Self { http, read, .. } = self;
         read.entry(url.to_owned())
             .or_insert_with(|| {
                 let response = http.get(url, &[]).map_err(|failure| failure.at(url))?;
@@ -655,6 +699,90 @@ impl News for Feeds {
                     .map_err(|error| Unavailable::new(url, error))
             })
             .clone()
+    }
+
+    fn page(&mut self, url: &str) -> Result<String, Unavailable> {
+        if let Some(read) = self.texts.get(url) {
+            return read.clone().map(|page| page.text);
+        }
+        let kept_path = self.kept.as_deref();
+        let kept = self
+            .last_run
+            .get_or_insert_with(|| {
+                kept_path
+                    .and_then(|path| fs::read(path).ok())
+                    .and_then(|json| serde_json::from_slice(&json).ok())
+                    .unwrap_or_default()
+            })
+            .remove(url);
+        let pages = &mut self.pages;
+        let read = KeptPage::read(url, kept, now(), |headers| {
+            pages.get_if_changed(url, headers)
+        });
+        self.texts.insert(url.to_owned(), read.clone());
+        read.map(|page| page.text)
+    }
+}
+
+impl KeptPage {
+    /// The page at `url` at `now`: `kept` while it is fresh, or when `ask`,
+    /// given the headers that ask whether it has changed, says it has not;
+    /// otherwise as `ask` gives it, its tags left out.
+    fn read(
+        url: &str,
+        kept: Option<Self>,
+        now: i64,
+        ask: impl FnOnce(&[&str]) -> Result<Option<Response>, Failure>,
+    ) -> Result<Self, Unavailable> {
+        let if_changed = match &kept {
+            Some(page) => match &page.etag {
+                Some(etag) => vec![format!("If-None-Match: {etag}")],
+                None if now - page.sent < PAGE_FRESH_FOR => return Ok(page.clone()),
+                None => Vec::new(),
+            },
+            None => Vec::new(),
+        };
+        let headers: Vec<&str> = if_changed.iter().map(String::as_str).collect();
+        match ask(&headers) {
+            Ok(Some(response)) => Ok(Self {
+                etag: response.etag,
+                sent: now,
+                text: without_tags(&String::from_utf8_lossy(&response.body)),
+            }),
+            Ok(None) => {
+                kept.ok_or_else(|| Unavailable::new(url, "unchanged from a page never sent"))
+            }
+            Err(failure) => Err(failure.at(url)),
+        }
+    }
+}
+
+/// The planner asks for pages one at a time and never says it is done, so
+/// the pages are kept as the run's sources are let go.
+impl Drop for Feeds {
+    fn drop(&mut self) {
+        if let Some(path) = &self.kept
+            && !self.texts.is_empty()
+        {
+            // A page that could not be kept is only asked for again.
+            let _ = self.keep(path);
+        }
+    }
+}
+
+impl Feeds {
+    /// Writes the pages read in this run to `path`.
+    fn keep(&self, path: &Path) -> io::Result<()> {
+        let pages: BTreeMap<&String, &KeptPage> = self
+            .texts
+            .iter()
+            .filter_map(|(url, read)| Some((url, read.as_ref().ok()?)))
+            .collect();
+        if let Some(dir) = path.parent() {
+            fs::create_dir_all(dir)?;
+        }
+        let json = serde_json::to_vec(&pages).map_err(io::Error::other)?;
+        crate::atomic::write(path, &json, 0o644)
     }
 }
 
@@ -992,6 +1120,8 @@ struct Http {
     form: Option<String>,
     /// The longest a request may take.
     timeout: Duration,
+    /// The most of an answer read.
+    max_body: usize,
 }
 
 impl Default for Http {
@@ -1000,6 +1130,7 @@ impl Default for Http {
             easy: Easy::new(),
             form: None,
             timeout: TIMEOUT,
+            max_body: MAX_BODY_BYTES,
         }
     }
 }
@@ -1131,11 +1262,12 @@ impl Http {
     /// and it has not.
     fn get_if_changed(&mut self, url: &str, headers: &[&str]) -> Result<Option<Response>, Failure> {
         let mut body = Vec::new();
+        let max_body = self.max_body;
         let fetched = self.request(url, headers, None, &mut |data| {
             body.extend_from_slice(data);
-            body.len() <= MAX_BODY_BYTES
+            body.len() <= max_body
         })?;
-        if body.len() > MAX_BODY_BYTES {
+        if body.len() > max_body {
             return Err(Failure::unavailable(url, "the answer is too large"));
         }
         Ok(match fetched {
@@ -1329,9 +1461,9 @@ fn now() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::{
-        Failure, Headers, Http, Listed, Page, Pages, PkgInfo, PkgInfoReader, autoindex_listing,
-        fancy_listing, forget_other_releases, next_link, parse_aur_answer, parse_issues, parse_rss,
-        percent_decode, percent_encode, version_of, without_tags,
+        Failure, Headers, Http, KeptPage, Listed, Page, Pages, PkgInfo, PkgInfoReader, Response,
+        autoindex_listing, fancy_listing, forget_other_releases, next_link, parse_aur_answer,
+        parse_issues, parse_rss, percent_decode, percent_encode, version_of, without_tags,
     };
     use crate::planner::Relations;
     use crate::sources::Issue;
@@ -1459,6 +1591,53 @@ mod tests {
     }
 
     /// A tag parts words, as a browser shows it.
+    #[test]
+    fn a_news_page_is_asked_for_again_with_its_version_or_once_stale() {
+        let sent = |etag: Option<&str>, html: &str| {
+            Ok(Some(Response {
+                body: html.as_bytes().to_vec(),
+                next: None,
+                etag: etag.map(str::to_owned),
+            }))
+        };
+        let url = "https://cachyos.org/blog/2611-november-release/";
+        let day = 24 * 3600;
+        let mut asked = Vec::new();
+
+        let first = KeptPage::read(url, None, 0, |headers| {
+            asked.push(headers.join(""));
+            sent(Some("\"1\""), "<p>Manual changes</p>")
+        })
+        .unwrap();
+        let unchanged = KeptPage::read(url, Some(first.clone()), 2 * day, |headers| {
+            asked.push(headers.join(""));
+            Ok(None)
+        })
+        .unwrap();
+        let unversioned = KeptPage {
+            etag: None,
+            sent: 0,
+            text: "kept".to_owned(),
+        };
+        let fresh = KeptPage::read(url, Some(unversioned.clone()), day - 1, |_| {
+            panic!("a page kept with no version is not asked for while fresh")
+        })
+        .unwrap();
+        let stale = KeptPage::read(url, Some(unversioned), day, |headers| {
+            asked.push(headers.join(""));
+            sent(None, "edited")
+        })
+        .unwrap();
+        let failed = KeptPage::read(url, None, 0, |_| Err(Failure::NotFound));
+
+        assert_eq!(first.text, " Manual changes ");
+        assert_eq!(unchanged, first);
+        assert_eq!(fresh.text, "kept");
+        assert_eq!((stale.text.as_str(), stale.sent), ("edited", day));
+        assert_eq!(asked, ["", "If-None-Match: \"1\"", ""]);
+        assert!(failed.is_err());
+    }
+
     #[test]
     fn html_is_read_as_its_text() {
         let text = without_tags("<p>Run <code>pacman -Syu</code> first.</p><p>Then</p>");

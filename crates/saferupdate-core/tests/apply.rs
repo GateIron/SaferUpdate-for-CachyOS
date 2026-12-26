@@ -297,6 +297,104 @@ fn the_run_installs_as_pacman_does() {
     assert_eq!(ours.alpm_log(), pacmans.alpm_log());
 }
 
+/// A machine where a person ran `pacman -Sy editor`: the system's
+/// databases are the mirrors', and the editor is upgraded, with the library
+/// it gained, while the rest of what they offer is not; with `offered`
+/// besides.
+fn upgraded_by_hand(offered: &[support::Pkg]) -> Machine {
+    let mut mirror = vec![
+        pkg("editor", "2-1").depends("libnew"),
+        pkg("libnew", "1-1"),
+        pkg("tool", "2-1"),
+        pkg("viewer", "2-1").depends("libnew"),
+    ];
+    mirror.extend_from_slice(offered);
+    Machine::new()
+        .installed([
+            pkg("editor", "2-1").depends("libnew"),
+            pkg("libnew", "1-1"),
+            pkg("tool", "1-1"),
+            pkg("viewer", "1-1"),
+        ])
+        .repo("core", mirror.clone())
+        .mirror("core", mirror)
+}
+
+/// What the person left half done is finished: the rest of the upgrade
+/// installs, as pacman would upgrade it, and what they installed stays.
+#[test]
+#[ignore = "installs packages: root in a throwaway container only"]
+fn a_partial_upgrade_made_by_hand_catches_up() {
+    let _serial = installing();
+    let ours = upgraded_by_hand(&[]).sandbox(&[None], &[]);
+    let pacmans = upgraded_by_hand(&[]).sandbox(&[None], &[]);
+
+    let record = run(&ours, &mut Recorded::new());
+    // The sandbox writes the system's databases without the files to
+    // download; the run's copy is the mirrors'.
+    fs::copy(
+        ours.db().join("sync/core.db"),
+        pacmans.db().join("sync/core.db"),
+    )
+    .unwrap();
+    let status = Command::new("pacman")
+        .arg("--config")
+        .arg(&pacmans.target.pacman_conf)
+        .args(["-Su", "--noconfirm"])
+        .status()
+        .unwrap();
+
+    assert_eq!(record.outcome, Outcome::Installed, "{record:#?}");
+    assert_eq!(
+        record.installed,
+        [
+            installed("tool", Some("1-1"), "2-1"),
+            installed("viewer", Some("1-1"), "2-1"),
+        ]
+    );
+    assert!(status.success());
+    assert_eq!(ours.local_packages(), pacmans.local_packages());
+}
+
+/// While the rest of the upgrade waits, here on glibc, nothing installs:
+/// not the rest, and not the editor again or as it was.
+#[test]
+#[ignore = "installs packages: root in a throwaway container only"]
+fn a_partial_upgrade_made_by_hand_keeps_waiting() {
+    let _serial = installing();
+    let glibc = pkg("glibc", "2.45-1").built(days_ago(0));
+    let sandbox = upgraded_by_hand(&[glibc])
+        .installed([pkg("glibc", "2.44-1")])
+        .sandbox(&[None], &[]);
+    let local = sandbox.local_packages();
+    let system_sync = sandbox.system_sync();
+
+    let record = run(
+        &sandbox,
+        &mut Recorded::new().published("glibc", "2.45-1", days_ago(0)),
+    );
+
+    assert_eq!(record.outcome, Outcome::NothingToInstall, "{record:#?}");
+    let held: Vec<(&str, &HoldReason)> = record
+        .held
+        .iter()
+        .map(|held| (held.name.as_str(), &held.reason))
+        .collect();
+    let everything_waits = HoldReason::EverythingWaits {
+        waits_for: "glibc".to_owned(),
+    };
+    assert!(
+        matches!(held[0], ("glibc", HoldReason::NewSeries { .. })),
+        "{held:?}"
+    );
+    assert_eq!(
+        held[1..],
+        [("tool", &everything_waits), ("viewer", &everything_waits)]
+    );
+    assert_eq!(sandbox.local_packages(), local);
+    assert_eq!(sandbox.system_sync(), system_sync);
+}
+
 /// The tracker, asked once planning has refreshed the private copy, which
 /// then changes the private copy's database: the mirrors moving under the
 /// plan.

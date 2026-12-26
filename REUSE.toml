@@ -29,6 +29,19 @@ SPDX-FileCopyrightText = "2026 GateIron, LLC"
 SPDX-License-Identifier = "GPL-3.0-or-later"
 
 [[annotations]]
+# Short quotations from Arch's news and CachyOS's posts, each cited by its
+# address, recorded by examples/news-corpus.rs for testing.
+path = "crates/saferupdate-core/tests/replay/news-corpus.json"
+SPDX-FileCopyrightText = ["Arch Linux contributors", "CachyOS contributors"]
+SPDX-License-Identifier = "LicenseRef-Quotation"
+
+[[annotations]]
+# What the news replay makes of those items.
+path = "crates/saferupdate-core/tests/replay/news-table.txt"
+SPDX-FileCopyrightText = "2026 GateIron, LLC"
+SPDX-License-Identifier = "GPL-3.0-or-later"
+
+[[annotations]]
 # Plans and records as the service writes them, for the tray's tests.
 path = "autotests/data/**"
 SPDX-FileCopyrightText = "2026 GateIron, LLC"

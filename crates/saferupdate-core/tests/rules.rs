@@ -1405,6 +1405,102 @@ fn news_about_a_package_the_machine_lacks_holds_nothing() {
     installs(&plan, "editor");
 }
 
+const CACHYOS_BLOG: &str = "https://cachyos.org/rss.xml";
+const NOVEMBER: &str = "https://cachyos.org/blog/2611-november-release/";
+
+/// CachyOS's November 2026 post, whose subtitle says nothing of its steps.
+fn cachyos_news() -> Recorded {
+    Recorded::new().feed(
+        CACHYOS_BLOG,
+        vec![NewsItem {
+            id: NOVEMBER.to_owned(),
+            title: "CachyOS November 2026 Release".to_owned(),
+            link: NOVEMBER.to_owned(),
+            published: days_ago(1),
+            body: "Easy Anti-Cheat Support, Recovery Environment, Package Installer Revamp"
+                .to_owned(),
+        }],
+    )
+}
+
+#[test]
+fn a_cachyos_post_asking_for_steps_on_its_page_holds_everything() {
+    let page = "Changelog ... Manual changes for existing users: Since cachyos-drm-awaiter \
+                replaces early KMS, please update your system and then reinstall your driver \
+                profiles with chwd: sudo pacman -Syu sudo chwd -a -f Download: ...";
+
+    let plan =
+        with_mkinitcpio().plan_with(&Rules::default(), &mut cachyos_news().page(NOVEMBER, page));
+
+    assert_eq!(
+        holds(&plan, "editor"),
+        &HoldReason::UnreadNews {
+            title: "CachyOS November 2026 Release".to_owned(),
+            link: NOVEMBER.to_owned(),
+        }
+    );
+}
+
+#[test]
+fn a_cachyos_post_needing_nothing_holds_nothing() {
+    let nothing = "Manual changes for existing users: No manual changes needed. Just the usual \
+                   updating: sudo pacman -Syu Download: remove the old ISO before you need to";
+    let no_section = "Thank you for choosing CachyOS! You need to download the ISO.";
+
+    for page in [nothing, no_section] {
+        let plan = with_mkinitcpio()
+            .plan_with(&Rules::default(), &mut cachyos_news().page(NOVEMBER, page));
+
+        installs(&plan, "editor");
+    }
+}
+
+#[test]
+fn a_cachyos_post_whose_page_cannot_be_read_is_a_warning_not_a_hold() {
+    let plan = with_mkinitcpio().plan_with(&Rules::default(), &mut cachyos_news());
+
+    installs(&plan, "editor");
+    assert!(
+        plan.warnings()
+            .iter()
+            .any(|warning| warning
+                .starts_with("\"CachyOS November 2026 Release\" could not be read")),
+        "{:?}",
+        plan.warnings()
+    );
+}
+
+#[test]
+fn a_cachyos_post_on_another_site_is_not_fetched() {
+    let elsewhere = "https://example.org/2611-november-release/";
+    let mut news = Recorded::new()
+        .feed(
+            CACHYOS_BLOG,
+            vec![NewsItem {
+                id: NOVEMBER.to_owned(),
+                title: "CachyOS November 2026 Release".to_owned(),
+                link: elsewhere.to_owned(),
+                published: days_ago(1),
+                body: String::new(),
+            }],
+        )
+        .page(
+            elsewhere,
+            "Manual changes for existing users: reinstall chwd Download:",
+        );
+
+    let plan = with_mkinitcpio().plan_with(&Rules::default(), &mut news);
+
+    installs(&plan, "editor");
+    assert!(
+        plan.warnings()
+            .iter()
+            .any(|warning| warning.contains("is not on https://cachyos.org/")),
+        "{:?}",
+        plan.warnings()
+    );
+}
+
 #[test]
 fn news_that_cannot_be_read_is_a_warning_not_a_hold() {
     let plan = with_mkinitcpio().plan_with(&Rules::default(), &mut Recorded::new().news_down());

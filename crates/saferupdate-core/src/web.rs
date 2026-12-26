@@ -523,7 +523,9 @@ impl Aur for AurRpc {
     }
 }
 
-/// The packages in an answer of the AUR's RPC interface of type `kind`.
+/// The packages in an answer of the AUR's RPC interface of type `kind`,
+/// which gives their number too: a package missing from it is taken as gone
+/// from the AUR, so one that came in part is an error.
 fn parse_aur_answer(body: &[u8], kind: &str) -> Result<Vec<AurPackage>, String> {
     #[derive(Deserialize)]
     struct Answer {
@@ -531,12 +533,21 @@ fn parse_aur_answer(body: &[u8], kind: &str) -> Result<Vec<AurPackage>, String> 
         kind: String,
         #[serde(default)]
         error: Option<String>,
+        #[serde(rename = "resultcount")]
+        count: usize,
         #[serde(default)]
         results: Vec<AurPackage>,
     }
     let answer: Answer = serde_json::from_slice(body).map_err(|error| error.to_string())?;
     match (answer.kind.as_str(), answer.error) {
-        (answered, _) if answered == kind => Ok(answer.results),
+        (answered, _) if answered == kind && answer.results.len() == answer.count => {
+            Ok(answer.results)
+        }
+        (answered, _) if answered == kind => Err(format!(
+            "{} of the {} packages the AUR answered with",
+            answer.results.len(),
+            answer.count
+        )),
         (_, Some(error)) => Err(format!("the AUR answered: {error}")),
         (answered, None) => Err(format!("an answer of type {answered:?}")),
     }
@@ -1543,6 +1554,16 @@ mod tests {
         assert_eq!(packages.len(), 1);
         assert_eq!(packages[0].name, "paru-bin");
         assert_eq!(packages[0].maintainer, None);
+    }
+
+    /// A package missing from an answer cut down would pass for one gone.
+    #[test]
+    fn an_answer_with_fewer_packages_than_it_says_is_an_error() {
+        let short = br#"{"resultcount":2,"results":[],"type":"multiinfo","version":5}"#;
+        let bare = br#"{"type":"multiinfo","version":5}"#;
+
+        assert!(parse_aur_answer(short, "multiinfo").is_err());
+        assert!(parse_aur_answer(bare, "multiinfo").is_err());
     }
 
     #[test]

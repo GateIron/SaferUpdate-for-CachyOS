@@ -19,7 +19,7 @@
 //! kept in the directory.
 //!
 //! It prints each plan that failed, each dependency an update left broken,
-//! each upgrade the package manager refused, and each package that stayed at
+//! each installed package removed from the way of an upgrade, each upgrade the package manager refused, and each package that stayed at
 //! one build more than [`LONG_STAY`] days while a newer one waited. Arch's
 //! news is not read: an update the news said needed manual steps is planned
 //! like any other. Nor are packages from the AUR, which keeps no history.
@@ -30,7 +30,7 @@ mod fetcher;
 #[path = "../tests/replay/recorded.rs"]
 mod recorded;
 
-use alpm::{Alpm, AlpmList, Dep, Package, SigLevel, TransFlag};
+use alpm::{Alpm, AlpmList, Dep, Package, PackageReason, SigLevel, TransFlag};
 use alpm_utils::depends::satisfies;
 use corpus::{Build, Corpus};
 use fetcher::{ARCH_ARCHIVE, Fetcher};
@@ -40,7 +40,9 @@ use jiff::{Timestamp, ToSpan};
 use pacmanconf::{Config, Repository};
 use recorded::{Nothing, Recorded, newest};
 use saferupdate_core::pacman::Pacman;
-use saferupdate_core::plan::{Change, HoldReason, Plan, PlanEntry, Status};
+use saferupdate_core::plan::{
+    Change, HoldReason, PendingUpgrade, Plan, PlanEntry, Removal, Status,
+};
 use saferupdate_core::planner::{self, Local};
 use saferupdate_core::rules::Rules;
 use saferupdate_core::sources::{History, Published, Sources, Unavailable};
@@ -173,7 +175,15 @@ fn main() -> Result<()> {
             findings.broken = desktop.broken()?;
         }
         findings.updates += 1;
-        match desktop.plan(&rules, recorded, &mut web) {
+        let mut plan = desktop.plan(&rules, recorded, &mut web);
+        // Whether a package may go unasked is read from its files, which the
+        // databases leave out: they are listed once it is in the way.
+        while let Ok(made) = &plan
+            && desktop.list_files(&mut fetcher, made)?
+        {
+            plan = desktop.plan(&rules, recorded, &mut web);
+        }
+        match plan {
             Ok(plan) => {
                 desktop.apply(&plan, &corpus)?;
                 findings.planned(day, &plan);
@@ -208,6 +218,8 @@ struct Desktop {
     config: Config,
     /// What SaferUpdate keeps on it between runs.
     local: Local,
+    /// The packages whose files are listed, by name and version.
+    listed: BTreeSet<(String, String)>,
 }
 
 impl Desktop {
@@ -224,6 +236,7 @@ impl Desktop {
             root,
             config,
             local: Local::default(),
+            listed: BTreeSet::new(),
         })
     }
 
@@ -289,7 +302,9 @@ impl Desktop {
             }
             alpm.trans_release()?;
         }
-        installs.iter().try_for_each(|entry| self.write(entry))
+        installs
+            .iter()
+            .try_for_each(|entry| self.write(entry, !targets.contains(&entry.name.as_str())))
     }
 
     /// The plan for the update, with Arch's history as it stood then.
@@ -324,6 +339,25 @@ impl Desktop {
         )
     }
 
+    /// Lists the files of each package `plan` removes, as its package has
+    /// them, and says whether there was one not listed before.
+    fn list_files(&mut self, fetcher: &mut Fetcher, plan: &Plan) -> Result<bool> {
+        let mut found = false;
+        for Removal { name, version, .. } in plan.removals() {
+            if !self.listed.insert((name.clone(), version.clone())) {
+                continue;
+            }
+            let files = fetcher.files(name, version)?;
+            let entry = format!("db/local/{name}-{version}/files");
+            fs::write(
+                self.root.path().join(entry),
+                format!("%FILES%\n{}\n\n", files.join("\n")),
+            )?;
+            found = true;
+        }
+        Ok(found)
+    }
+
     /// Leaves the databases as installing `plan` would.
     fn apply(&self, plan: &Plan, corpus: &Corpus) -> Result<()> {
         let alpm = self.alpm()?;
@@ -333,20 +367,36 @@ impl Desktop {
             .filter(|entry| entry.status == Status::Install)
             .map(|entry| &entry.package)
             .collect();
+        // A package keeps why it was installed, and one that replaces others
+        // takes theirs, as libalpm has it.
+        let local = alpm.localdb();
+        let dependency = |package: &PendingUpgrade| {
+            iter::once(&package.name)
+                .chain(&package.replaces)
+                .filter_map(|name| local.pkg(name.as_str()).ok())
+                .all(|installed| installed.reason() == PackageReason::Depend)
+        };
+        let installs: Vec<_> = installs
+            .into_iter()
+            .map(|package| (package, dependency(package)))
+            .collect();
+        for removal in plan.removals() {
+            self.remove(&removal.name)?;
+        }
         // All before the first install, as libalpm does it: a package split
         // off one that stays (breeze5 off breeze) replaces the build before
         // the split, not the new one.
-        for replaced in installs.iter().flat_map(|package| &package.replaces) {
+        for replaced in installs.iter().flat_map(|(package, _)| &package.replaces) {
             self.remove(replaced)?;
         }
-        for package in installs {
+        for (package, dependency) in installs {
             let offered = alpm
                 .syncdbs()
                 .iter()
                 .find(|db| db.name() == package.repository)
                 .ok_or("a repository that is not offered")?
                 .pkg(package.name.as_str())?;
-            self.write(&Entry::offered(offered))?;
+            self.write(&Entry::offered(offered), dependency)?;
         }
         for archived in plan.archived() {
             let entry = corpus
@@ -357,13 +407,15 @@ impl Desktop {
                 .find(|(_, build)| build.version == archived.build.version)
                 .map(|(package, build)| Entry::recorded(package, build))
                 .ok_or("an archived build that is not in the corpus")?;
-            self.write(&entry)?;
+            let installed = local.pkg(entry.name.as_str())?;
+            self.write(&entry, installed.reason() == PackageReason::Depend)?;
         }
         Ok(())
     }
 
-    /// Records a package as installed, in place of the build before it.
-    fn write(&self, entry: &Entry) -> Result<()> {
+    /// Records a package as installed, in place of the build before it, and
+    /// whether that was as a dependency.
+    fn write(&self, entry: &Entry, dependency: bool) -> Result<()> {
         self.remove(&entry.name)?;
         let dir = self
             .root
@@ -371,7 +423,8 @@ impl Desktop {
             .join("db/local")
             .join(format!("{}-{}", entry.name, entry.version));
         fs::create_dir(&dir)?;
-        fs::write(dir.join("desc"), &entry.desc)?;
+        let reason = if dependency { "%REASON%\n1\n\n" } else { "" };
+        fs::write(dir.join("desc"), format!("{}{reason}", entry.desc))?;
         let files = if KERNELS.contains(&entry.name.as_str()) {
             format!("%FILES%\nusr/lib/modules/{}/pkgbase\n\n", entry.version)
         } else {
@@ -451,6 +504,7 @@ impl Entry {
                 ),
                 ("REPLACES", relations(package.replaces())),
                 ("DEPENDS", relations(package.depends())),
+                ("OPTDEPENDS", relations(package.optdepends())),
                 ("CONFLICTS", relations(package.conflicts())),
                 ("PROVIDES", relations(package.provides())),
             ]),
@@ -578,6 +632,9 @@ impl Findings {
 
     fn planned(&mut self, day: Date, plan: &Plan) {
         self.failure = None;
+        for Removal { name, because, .. } in plan.removals() {
+            println!("{day} removes: {name}: {because}");
+        }
         let mut stays = BTreeMap::new();
         for PlanEntry { package, status } in plan.packages() {
             let Status::Hold { reason } = status else {
@@ -590,6 +647,7 @@ impl Findings {
                     | HoldReason::AmbiguousDependency { .. }
                     | HoldReason::HeldDependency { .. }
                     | HoldReason::Conflict { .. }
+                    | HoldReason::InTheWay { .. }
             );
             if refused && self.refused.insert(format!("{}: {reason}", package.name)) {
                 println!("{day} refuses: {} {waits}", package.name);

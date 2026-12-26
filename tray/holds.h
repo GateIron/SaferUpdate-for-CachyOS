@@ -27,9 +27,8 @@ struct Breakdown {
     QList<PackageList::Package> reported;
     // How many would install with the waiting period skipped.
     int liftedBySkip = 0;
-    // What the AUR has that waits until it can be trusted, which a person
-    // may install sooner. Each as a map of its name and why it waits, with
-    // how long, in a phrase.
+    // What a person may install though it waits. Each as a map of its name
+    // and why it waits, with how long if it installs by itself, in a phrase.
     QVariantList setAside;
     // The same, as the service takes them back to install: a JSON list of
     // each one's name, version and reason, exactly as shown.
@@ -41,7 +40,11 @@ Breakdown breakDown(const QList<Held> &held);
 // Why a package waits, in a sentence for a person to read.
 QString describe(const QJsonObject &reason);
 
-// Why a package from the AUR waits until it can be trusted, with how long,
-// in a phrase, or nothing when it does not.
-QString untrusted(const QJsonObject &reason);
+// Why a package waits that a person may approve, in a phrase, or nothing
+// when none may: from the AUR until it can be trusted, with how long, or in
+// place of one that would be removed.
+QString approvable(const QJsonObject &reason);
+
+// Why the update removes an installed package, in a sentence.
+QString describeRemoval(const QJsonObject &because);
 }

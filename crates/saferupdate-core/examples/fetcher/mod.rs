@@ -6,7 +6,7 @@
 // Each tool compiles this module, and none uses all of it.
 #![allow(dead_code)]
 
-use alpm::{Alpm, AlpmList, Dep, SigLevel};
+use alpm::{Alpm, AlpmList, Dep, Pkg, SigLevel};
 use curl::easy::{Easy, List};
 use saferupdate_core::planner::Relations;
 use saferupdate_core::web::{PkgInfo, PkgInfoReader};
@@ -52,6 +52,31 @@ impl Fetcher {
         let url = format!("{url}.xz");
         let package = self.get(&url)?.ok_or_else(|| format!("{url} is missing"))?;
         relations_of(&package)
+    }
+
+    /// The files of a build of `package` that Arch's archive has.
+    pub fn files(&mut self, package: &str, version: &str) -> Result<Vec<String>> {
+        let initial = package.chars().next().ok_or("a package with no name")?;
+        for file in [
+            "any.pkg.tar.zst",
+            "x86_64.pkg.tar.zst",
+            "any.pkg.tar.xz",
+            "x86_64.pkg.tar.xz",
+        ] {
+            let version = version.replace(':', "%3A");
+            let url =
+                format!("{ARCH_ARCHIVE}/packages/{initial}/{package}/{package}-{version}-{file}");
+            if let Some(contents) = self.get(&url)? {
+                return with_package(&contents, |package| {
+                    let files = package.files();
+                    let names = files.files().iter().map(alpm::File::name);
+                    names
+                        .map(|name| String::from_utf8_lossy(name).into_owned())
+                        .collect()
+                });
+            }
+        }
+        Err(format!("Arch's archive has no {package} {version}").into())
     }
 
     /// The `.PKGINFO` of the package file at `url`, read as the planner
@@ -171,6 +196,8 @@ impl Fetcher {
         let easy = &mut self.easy;
         easy.reset();
         easy.url(url)?;
+        // Arch's archive sends older packages to archive.org.
+        easy.follow_location(true)?;
         easy.useragent("saferupdate-replay-corpus")?;
         let mut headers = List::new();
         headers.append("Accept: application/vnd.github+json")?;
@@ -208,22 +235,29 @@ fn next_link(header: &str) -> Option<String> {
 
 /// When a package file was built and its relations, as libalpm reads them.
 fn relations_of(package: &[u8]) -> Result<(i64, Relations)> {
+    with_package(package, |package| {
+        let strings = |list: AlpmList<'_, &Dep>| list.iter().map(ToString::to_string).collect();
+        let relations = Relations {
+            base: package.base().unwrap_or(package.name()).to_owned(),
+            groups: package.groups().iter().map(str::to_owned).collect(),
+            depends: strings(package.depends()),
+            provides: strings(package.provides()),
+        };
+        (package.build_date(), relations)
+    })
+}
+
+/// What `read` reads of a package file, as libalpm loads it.
+fn with_package<T>(contents: &[u8], read: impl FnOnce(&Pkg) -> T) -> Result<T> {
     let dir = tempfile::tempdir()?;
     let file = dir.path().join("package");
-    fs::write(&file, package)?;
+    fs::write(&file, contents)?;
     let utf8 = |path: &Path| {
         path.to_str()
             .map(str::to_owned)
             .ok_or("a temporary path that is not UTF-8")
     };
     let alpm = Alpm::new("/", utf8(dir.path())?.as_str())?;
-    let package = alpm.pkg_load(utf8(&file)?, false, SigLevel::NONE)?;
-    let strings = |list: AlpmList<'_, &Dep>| list.iter().map(ToString::to_string).collect();
-    let relations = Relations {
-        base: package.base().unwrap_or(package.name()).to_owned(),
-        groups: package.groups().iter().map(str::to_owned).collect(),
-        depends: strings(package.depends()),
-        provides: strings(package.provides()),
-    };
-    Ok((package.build_date(), relations))
+    let package = alpm.pkg_load(utf8(&file)?, true, SigLevel::NONE)?;
+    Ok(read(package.pkg()))
 }

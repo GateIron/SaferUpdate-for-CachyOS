@@ -317,6 +317,12 @@ impl<'w, E: Fn(&mut BTreeMap<String, HoldReason>, &Keeps<'_>)> Walk<'w, E> {
             .into_iter()
             .map(|taken| Replacement {
                 build: taken.kept,
+                depends: taken
+                    .build
+                    .depends()
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect(),
                 provides: taken
                     .build
                     .provides()

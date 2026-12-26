@@ -47,6 +47,7 @@ LastRun::LastRun(QObject *parent)
     , m_held(new PackageList(this))
     , m_delayed(new PackageList(this))
     , m_reported(new PackageList(this))
+    , m_removals(new PackageList(this))
     , m_reviews(new PackageList(this))
 {
 }
@@ -96,6 +97,11 @@ PackageList *LastRun::reported() const
     return m_reported;
 }
 
+PackageList *LastRun::removals() const
+{
+    return m_removals;
+}
+
 PackageList *LastRun::reviews() const
 {
     return m_reviews;
@@ -125,6 +131,7 @@ void LastRun::load(const QString &json)
 
     QList<PackageList::Package> installed;
     QList<Holds::Held> held;
+    QList<PackageList::Package> removals;
     QList<PackageList::Package> reviews;
     if (m_valid) {
         for (const QJsonValue &value : record.value(u"installed").toArray()) {
@@ -134,6 +141,13 @@ void LastRun::load(const QString &json)
             installed << PackageList::Package{package.value(u"name").toString(),
                                               from.isString() ? i18nc("@item a version change", "%1 → %2", from.toString(), version) : version,
                                               from.isString() ? QString() : i18nc("@info a package new to the computer", "New.")};
+        }
+        for (const QJsonValue &value : record.value(u"removed").toArray()) {
+            const QJsonObject package = value.toObject();
+            // One that another replaces has no reason of its own.
+            if (const QJsonObject because = package.value(u"because").toObject(); !because.isEmpty()) {
+                removals << PackageList::Package{package.value(u"name").toString(), package.value(u"version").toString(), Holds::describeRemoval(because)};
+            }
         }
         for (const QJsonValue &value : record.value(u"held").toArray()) {
             const QJsonObject package = value.toObject();
@@ -157,6 +171,7 @@ void LastRun::load(const QString &json)
     m_held->setPackages(holds.all);
     m_delayed->setPackages(holds.delayed);
     m_reported->setPackages(holds.reported);
+    m_removals->setPackages(removals);
     m_reviews->setPackages(reviews);
     Q_EMIT changed();
 }

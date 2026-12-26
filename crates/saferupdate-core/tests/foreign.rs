@@ -9,7 +9,7 @@
 mod support;
 
 use saferupdate_core::plan::{
-    Built, Change, ForeignChange, HoldReason, Missing, Need, Plan, Rebuild, Status,
+    Built, Change, ForeignChange, HoldReason, KeptFor, Missing, Need, Plan, Rebuild, Status,
 };
 use saferupdate_core::planner::Local;
 use saferupdate_core::record::Held;
@@ -342,6 +342,53 @@ fn a_package_declaring_a_dropped_soname_is_built_again_and_lets_the_library_inst
     assert_eq!(plan.assumed(), ["libfoo.so=1-64"]);
 }
 
+/// A library nothing needs any more, in the way of an upgrade, on a machine
+/// with `app`, which no repository has, holding `program`.
+fn libfoo_makes_way(program: Vec<u8>) -> Plan {
+    Machine::new()
+        .installed([
+            pkg("player", "1-1"),
+            pkg("libfoo", "1-1")
+                .pulled_in()
+                .file("usr/lib/libfoo.so.1", Vec::new()),
+            pkg("app", "1.0-1").file("usr/bin/app", program),
+        ])
+        .repo(
+            "extra",
+            [
+                pkg("player", "2-1").conflicts("libfoo"),
+                pkg("libfoo", "1-1"),
+            ],
+        )
+        .plan()
+}
+
+/// What was built elsewhere may link to a library without saying so, and
+/// counts as linking to it when that cannot be told.
+#[test]
+fn a_library_a_foreign_package_may_link_to_is_not_removed_unasked() {
+    let mut other_class = program_linking_libfoo();
+    other_class[4] = 0;
+    let mut cut_short = program_linking_libfoo();
+    cut_short.truncate(64);
+    for program in [program_linking_libfoo(), other_class, cut_short] {
+        let plan = libfoo_makes_way(program);
+
+        let HoldReason::InTheWay { removes } = holds(&plan, "player") else {
+            panic!("{:?}", holds(&plan, "player"));
+        };
+        assert_eq!(
+            removes[0].kept_for,
+            Some(KeptFor::Linked {
+                package: "app".to_owned(),
+            })
+        );
+    }
+
+    let plan = libfoo_makes_way(b"#!/bin/sh\n".to_vec());
+    assert_eq!(plan.removals().len(), 1);
+}
+
 #[test]
 fn a_package_declaring_a_dropped_soname_the_aur_lacks_holds_the_library() {
     let app = pkg("app", "1.0-1").depends("libfoo.so=1-64");
@@ -350,7 +397,7 @@ fn a_package_declaring_a_dropped_soname_the_aur_lacks_holds_the_library() {
 
     assert!(matches!(
         holds(&plan, "libfoo"),
-        HoldReason::MissingDependency(need) if need.needed_by == "app"
+        HoldReason::InTheWay { removes } if removes[0].name == "app"
     ));
     assert_eq!(plan.foreign(), []);
 }

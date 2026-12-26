@@ -9,7 +9,7 @@ use crate::plan::HoldReason;
 use crate::planner::{InstalledBuild, Kept, Offer, Relations};
 use alpm::{Dep, DepModVer, Depend, Version};
 use alpm_utils::depends::satisfies;
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
 /// What an upgrade offers, in order of name, and the installed packages it
 /// keeps as they are.
@@ -255,6 +255,23 @@ impl<'a> Graph<'a> {
         held.offered_satisfies(dependency)
             && !held.installed_satisfies(dependency)
             && !self.satisfied_without(held, dependency, holds)
+    }
+
+    /// The installed packages that satisfy any of `dependencies`.
+    pub(crate) fn installed_for(&self, dependencies: &[Depend]) -> BTreeSet<String> {
+        let offered = self
+            .nodes
+            .iter()
+            .filter_map(|node| Some((node.name(), node.installed()?)));
+        self.kept()
+            .chain(offered)
+            .filter(|(name, build)| {
+                dependencies
+                    .iter()
+                    .any(|dependency| build.satisfies(name, dependency))
+            })
+            .map(|(name, _)| name.to_owned())
+            .collect()
     }
 
     /// Whether anything in the upgrade answers `dependency`: an installed

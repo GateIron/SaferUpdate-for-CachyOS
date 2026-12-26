@@ -21,9 +21,8 @@ Kirigami.ScrollablePage {
     readonly property Plan plan: backend.plan
     readonly property bool idle: client.state === ServiceClient.State.Idle
     readonly property bool countingDown: client.state === ServiceClient.State.Countdown
-    // What the AUR has that waits until it can be trusted, which a person
-    // may install sooner, as the service takes it: from the plan while there
-    // is one, or else from the last run's record.
+    // What waits for a person's approval, from the plan or, with none, from
+    // the last run's record.
     readonly property var setAside: plan.valid ? plan.setAside : backend.lastRun.setAside
     readonly property string setAsideShown: plan.valid ? plan.setAsideShown : backend.lastRun.setAsideShown
     // What was put off with Not Now, which shows again only should it change.
@@ -141,9 +140,9 @@ Kirigami.ScrollablePage {
             Layout.fillWidth: true
             type: Kirigami.MessageType.Information
             visible: page.idle && page.setAside.length > 0 && page.setAsideShown !== page.putOff
-            text: KI18n.i18ncp("@info %2 is a list of packages from the AUR, one a line, each with why it waits and for how long",
-                               "1 from the AUR waits, in case it was tampered with:<br/>%2",
-                               "%1 from the AUR wait, in case they were tampered with:<br/>%2",
+            text: KI18n.i18ncp("@info %2 is a list of packages, one a line, each with why it waits and for how long",
+                               "1 update waits for your approval:<br/>%2",
+                               "%1 updates wait for your approval:<br/>%2",
                                page.setAside.length,
                                page.setAside.map(held => KI18n.i18nc("@item a package and why it waits", "• %1 — %2",
                                                                      page.escaped(held.name), page.escaped(held.why))).join("<br/>"))

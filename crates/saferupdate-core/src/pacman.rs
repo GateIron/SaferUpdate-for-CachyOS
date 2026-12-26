@@ -3,14 +3,16 @@
 
 //! pacman's databases, read through libalpm.
 
-use crate::plan::{Change, Need, PendingUpgrade};
+use crate::passive::is_passive;
+use crate::plan::{Change, KeptFor, Need, PendingUpgrade};
 use crate::planner::{
     Attempt, InstalledBuild, Kept, Offer, PackageManager, Pending, Problem, Relations, Replacement,
-    Satisfiers,
+    Satisfiers, Standing,
 };
 use crate::{Error, elf};
 use alpm::{
-    Alpm, AlpmList, Db, Dep, Depend, Package, PrepareData, Question, SigLevel, TransFlag, Usage,
+    Alpm, AlpmList, Db, Dep, Depend, Package, PackageReason, PrepareData, Question, SigLevel,
+    TransFlag, Usage,
 };
 use pacmanconf::Config;
 use std::collections::{BTreeMap, BTreeSet};
@@ -18,7 +20,7 @@ use std::ffi::OsStr;
 use std::ops::{Deref, DerefMut};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::symlink;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::{fs, io};
 
@@ -61,6 +63,9 @@ pub struct Pacman {
     configured: Ignored,
     /// The packages that configuration holds back, by name.
     held_by_config: BTreeSet<String>,
+    /// The installed packages that configuration says to ask before
+    /// removing, `HoldPkg`, by name.
+    kept_by_config: BTreeSet<String>,
 }
 
 /// Package names and groups for libalpm to ignore, as patterns.
@@ -93,7 +98,7 @@ impl Pacman {
     /// When libalpm cannot open them as configured.
     pub fn open(config: &Config) -> Result<Self, Error> {
         let alpm = configured_alpm(config, Path::new(&config.db_path))?;
-        Ok(Self::new(alpm, config))
+        Self::new(alpm, config)
     }
 
     /// Opens the databases `config` describes with a private copy of its
@@ -111,15 +116,32 @@ impl Pacman {
         })?;
         let mut alpm = configured_alpm(config, dir)?;
         alpm.syncdbs_mut().update(false).map_err(Error::Refresh)?;
-        Ok(Self::new(alpm, config))
+        Self::new(alpm, config)
     }
 
-    fn new(alpm: Alpm, config: &Config) -> Self {
-        Self {
-            configured: Ignored::configured(config),
+    fn new(mut alpm: Alpm, config: &Config) -> Result<Self, Error> {
+        let configured = Ignored::configured(config);
+        // The names may be shell patterns, which libalpm matches only for
+        // what it ignores.
+        let kept = Ignored {
+            packages: config.hold_pkg.clone(),
+            groups: Vec::new(),
+        };
+        kept.apply(&mut alpm).map_err(Error::Open)?;
+        let kept_by_config = alpm
+            .localdb()
+            .pkgs()
+            .iter()
+            .filter(|package| package.should_ignore())
+            .map(|package| package.name().to_owned())
+            .collect();
+        configured.apply(&mut alpm).map_err(Error::Open)?;
+        Ok(Self {
             held_by_config: held_by_config(&alpm),
+            configured,
+            kept_by_config,
             alpm,
-        }
+        })
     }
 }
 
@@ -202,7 +224,6 @@ impl PackageManager for Pacman {
             .iter()
             .map(|offer| offer.package.name.as_str())
             .collect();
-        let syncdbs = transaction.syncdbs();
         let kept = localdb
             .pkgs()
             .iter()
@@ -210,7 +231,7 @@ impl PackageManager for Pacman {
             .map(|package| Kept {
                 name: package.name().to_owned(),
                 build: installed_build(package),
-                foreign: syncdbs.iter().all(|db| db.pkg(package.name()).is_err()),
+                foreign: is_foreign(&transaction, package),
             })
             .collect();
         Ok(Pending { offers, kept })
@@ -226,9 +247,10 @@ impl PackageManager for Pacman {
         added: &BTreeMap<String, Need>,
         archived: &[Replacement],
         assumed: &BTreeSet<String>,
+        removed: &BTreeSet<String>,
     ) -> Result<Attempt, Error> {
         let mut ignored = self.configured.clone();
-        ignored.packages.extend(held.iter().cloned());
+        ignored.packages.extend(held.union(removed).cloned());
         let assumed: Vec<Depend> = archived
             .iter()
             .flat_map(answers_for)
@@ -237,7 +259,8 @@ impl PackageManager for Pacman {
         let mut transaction = Transaction::begin(&mut self.alpm, &ignored, &assumed)?;
         transaction.sysupgrade()?;
         transaction.add(added.keys())?;
-        transaction.remove(archived.iter().map(|replacement| &replacement.build.name))?;
+        let replaced = archived.iter().map(|replacement| &replacement.build.name);
+        transaction.remove(replaced.chain(removed))?;
         let targets: BTreeSet<String> = transaction
             .trans_add()
             .iter()
@@ -249,15 +272,62 @@ impl PackageManager for Pacman {
                 .iter()
                 .map(|package| describe(&transaction, package, added))
                 .collect::<Result<Vec<_>, _>>()?;
-            account_for_removals(&transaction, &installs, archived)?;
+            account_for_removals(&transaction, &installs, archived, removed)?;
             return Ok(Attempt::Accepted(installs));
         };
         Ok(Attempt::Refused(
             refusals
                 .into_iter()
-                .map(|refusal| refusal.into_problem(&transaction, &targets))
+                .map(|refusal| refusal.into_problem(&transaction, &targets, removed))
                 .collect(),
         ))
+    }
+
+    fn standing(&self, package: &str) -> Option<Standing> {
+        let localdb = self.alpm.localdb();
+        let installed = localdb.pkg(package).ok()?;
+        let files = self.files(package);
+        let others = || {
+            localdb
+                .pkgs()
+                .iter()
+                .filter(|other| other.name() != package)
+        };
+        let configured =
+            || self.kept_by_config.contains(package) || self.held_by_config.contains(package);
+        let used = || files.iter().find(|file| !is_passive(file));
+        let optional = || {
+            others().find(|other| {
+                let mut wanted = other.optdepends().iter();
+                wanted.any(|dependency| satisfied_by(dependency, installed))
+            })
+        };
+        let linked = || {
+            let names: BTreeSet<&str> = files
+                .iter()
+                .filter_map(|file| file.rsplit('/').next())
+                .collect();
+            others().find(|other| is_foreign(&self.alpm, other) && self.may_link(other, &names))
+        };
+        let kept_for = if installed.reason() == PackageReason::Explicit {
+            Some(KeptFor::Itself)
+        } else if configured() {
+            Some(KeptFor::Configured)
+        } else if let Some(path) = used() {
+            Some(KeptFor::File { path: path.clone() })
+        } else if let Some(other) = optional() {
+            Some(KeptFor::Optional {
+                package: other.name().to_owned(),
+            })
+        } else {
+            linked().map(|other| KeptFor::Linked {
+                package: other.name().to_owned(),
+            })
+        };
+        Some(Standing {
+            version: installed.version().to_string(),
+            kept_for,
+        })
     }
 
     fn satisfiers(&self, dependency: &str) -> Satisfiers {
@@ -296,14 +366,10 @@ impl PackageManager for Pacman {
         let Ok(installed) = self.alpm.localdb().pkg(package) else {
             return BTreeSet::new();
         };
-        let root = Path::new(OsStr::from_bytes(self.alpm.root().as_bytes()));
-        installed
-            .files()
-            .files()
-            .iter()
-            .filter(|file| !file.name().ends_with(b"/"))
-            .filter_map(|file| elf::needed(&root.join(OsStr::from_bytes(file.name()))).ok())
-            .flatten()
+        self.elf_files(installed)
+            .filter_map(Result::ok)
+            .filter(|needed| needed.is_64)
+            .flat_map(|needed| needed.sonames)
             .collect()
     }
 
@@ -349,6 +415,41 @@ impl PackageManager for Pacman {
     fn requires_signed_files(&self) -> bool {
         let level = self.alpm.local_file_siglevel();
         level.contains(SigLevel::PACKAGE) && !level.contains(SigLevel::PACKAGE_OPTIONAL)
+    }
+}
+
+impl Pacman {
+    /// What each program and library that `package` installed needs, or why
+    /// that cannot be told.
+    fn elf_files<'p>(
+        &self,
+        package: &'p Package,
+    ) -> impl Iterator<Item = io::Result<elf::Needed>> + use<'p> {
+        let root = PathBuf::from(OsStr::from_bytes(self.alpm.root().as_bytes()));
+        package
+            .files()
+            .files()
+            .iter()
+            .filter(|file| !file.name().ends_with(b"/"))
+            .filter_map(move |file| {
+                match elf::needed(&root.join(OsStr::from_bytes(file.name()))) {
+                    // Deleted since, or a link to nothing, it links nothing.
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+                    needed => needed.transpose(),
+                }
+            })
+    }
+
+    /// Whether a program of `package` links a library named among `names`,
+    /// as one built elsewhere may without its package saying so, or cannot
+    /// be read to tell.
+    fn may_link(&self, package: &Package, names: &BTreeSet<&str>) -> bool {
+        self.elf_files(package).any(|needed| {
+            needed.map_or(true, |needed| {
+                let mut sonames = needed.sonames.iter();
+                sonames.any(|soname| names.contains(soname.as_str()))
+            })
+        })
     }
 }
 
@@ -426,7 +527,9 @@ impl<'a> Transaction<'a> {
         Ok(())
     }
 
-    /// Removes the installed packages of these names.
+    /// Removes the installed packages of these names. libalpm asks whether
+    /// to remove a package that conflicts with what installs only when it is
+    /// not among those already, so no answer to that question is ever yes.
     fn remove<'n>(&self, names: impl Iterator<Item = &'n String>) -> Result<(), Error> {
         let localdb = self.localdb();
         for name in names {
@@ -504,24 +607,60 @@ enum Refusal {
 }
 
 impl Refusal {
-    fn into_problem(self, alpm: &Alpm, targets: &BTreeSet<String>) -> Problem {
+    fn into_problem(
+        self,
+        alpm: &Alpm,
+        targets: &BTreeSet<String>,
+        removed: &BTreeSet<String>,
+    ) -> Problem {
         match self {
             Self::Unmet {
                 dependency,
                 target,
                 causing,
-            } => Problem::Unmet {
-                responsible: responsible(alpm, causing.as_deref().unwrap_or(&target), targets),
-                need: Need {
+            } => {
+                let wanted = Depend::new(dependency.as_str());
+                let satisfied = |name: &&String| {
+                    let installed = alpm.localdb().pkg(name.as_str());
+                    installed.is_ok_and(|installed| satisfied_by(&wanted, installed))
+                };
+                let removed = removed.iter().find(satisfied).cloned();
+                let need = Need {
                     dependency,
                     needed_by: target,
-                },
-            },
-            Self::Conflict { package, with } => Problem::Conflict {
-                responsible: responsible(alpm, &package, targets),
-                package,
-                with,
-            },
+                };
+                match removed {
+                    Some(removed) => Problem::Needed { removed, need },
+                    None => Problem::Unmet {
+                        responsible: responsible(
+                            alpm,
+                            causing.as_deref().unwrap_or(&need.needed_by),
+                            targets,
+                        ),
+                        need,
+                    },
+                }
+            }
+            Self::Conflict { package, with } => {
+                let mut pair = [package, with];
+                let installs = alpm.trans_add();
+                if installs.iter().any(|package| package.name() == pair[1]) {
+                    // libalpm names two packages that both install in any
+                    // order. The one more likely to be in the way comes
+                    // last: one installed before, and above all as a
+                    // dependency.
+                    pair.sort_by_key(|name| {
+                        let installed = alpm.localdb().pkg(name.as_str()).ok();
+                        installed.map(|installed| installed.reason() == PackageReason::Depend)
+                    });
+                }
+                let [package, with] = pair;
+                Problem::Conflict {
+                    responsible: responsible(alpm, &package, targets),
+                    package,
+                    with,
+                }
+            }
         }
     }
 }
@@ -619,6 +758,12 @@ fn installed_build(package: &Package) -> InstalledBuild {
     }
 }
 
+/// Whether no repository has `package`.
+fn is_foreign(alpm: &Alpm, package: &Package) -> bool {
+    let syncdbs = alpm.syncdbs();
+    syncdbs.iter().all(|db| db.pkg(package.name()).is_err())
+}
+
 /// Whether an installed package installs a kernel.
 pub(crate) fn installs_kernel(package: &Package) -> bool {
     package
@@ -626,6 +771,17 @@ pub(crate) fn installs_kernel(package: &Package) -> bool {
         .files()
         .iter()
         .any(|file| names_kernel_package(file.name()))
+}
+
+/// Whether `package` satisfies `dependency`, by its name or by what it
+/// provides.
+fn satisfied_by(dependency: &Dep, package: &Package) -> bool {
+    alpm_utils::depends::satisfies(
+        dependency,
+        package.name(),
+        package.version(),
+        package.provides().iter(),
+    )
 }
 
 fn strings(list: AlpmList<&Dep>) -> Vec<String> {
@@ -647,17 +803,19 @@ fn account_for_removals(
     alpm: &Alpm,
     installs: &[PendingUpgrade],
     archived: &[Replacement],
+    removed: &BTreeSet<String>,
 ) -> Result<(), Error> {
-    match alpm.trans_remove().iter().find(|removed| {
-        let name = removed.name();
-        !archived
-            .iter()
-            .any(|replacement| replacement.build.name == name)
+    match alpm.trans_remove().iter().find(|gone| {
+        let name = gone.name();
+        !removed.contains(name)
+            && !archived
+                .iter()
+                .any(|replacement| replacement.build.name == name)
             && !installs
                 .iter()
                 .any(|install| install.replaces.iter().any(|replaced| replaced == name))
     }) {
-        Some(removed) => Err(Error::Unaccounted(removed.name().to_owned())),
+        Some(gone) => Err(Error::Unaccounted(gone.name().to_owned())),
         None => Ok(()),
     }
 }

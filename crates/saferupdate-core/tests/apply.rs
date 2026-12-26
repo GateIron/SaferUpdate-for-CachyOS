@@ -20,8 +20,8 @@ mod support;
 
 use saferupdate_core::apply::{Progress, Step, Update};
 use saferupdate_core::offered::FirstOffered;
-use saferupdate_core::plan::{HoldReason, Need, Unsigned};
-use saferupdate_core::record::{Held, Installed, LastRun, Outcome};
+use saferupdate_core::plan::{HoldReason, InTheWay, Need, Unsigned};
+use saferupdate_core::record::{Held, Installed, LastRun, Outcome, Removed};
 use saferupdate_core::rules::Rules;
 use saferupdate_core::sources::{Issue, Maintainers, Sources, Tracker, Unavailable};
 use std::fs;
@@ -169,6 +169,72 @@ fn the_plan_installs_and_its_record_says_so() {
     let kept: serde_json::Value =
         serde_json::from_slice(&fs::read(sandbox.target.last_run()).unwrap()).unwrap();
     assert_eq!(kept, serde_json::to_value(&record).unwrap());
+}
+
+/// The player's next build, which needs no codec and conflicts with it.
+fn player_2() -> support::Pkg {
+    pkg("player", "2-1").conflicts("codec")
+}
+
+/// A machine on which `player`, the player's next build, conflicts with
+/// `codec`, which nothing needs any more.
+fn makes_way_for(player: support::Pkg, codec: support::Pkg) -> Machine {
+    Machine::new()
+        .installed([pkg("player", "1-1").depends("codec"), codec])
+        .repo("extra", [pkg("player", "1-1"), pkg("codec", "1-1")])
+        .mirror("extra", [player, pkg("codec", "1-1")])
+}
+
+/// A package holding a library alone.
+fn library(name: &str, version: &str) -> support::Pkg {
+    pkg(name, version).file(&format!("usr/lib/lib{name}.so.1"), Vec::new())
+}
+
+fn assert_made_way(sandbox: &Sandbox, record: &LastRun) {
+    assert_eq!(
+        record.removed,
+        [Removed {
+            name: "codec".to_owned(),
+            version: "1-1".to_owned(),
+            because: Some(InTheWay::Conflict {
+                with: "player".to_owned(),
+            }),
+        }]
+    );
+    assert_eq!(sandbox.installed("player").as_deref(), Some("2-1"));
+    assert_eq!(sandbox.installed("codec"), None);
+}
+
+#[test]
+#[ignore = "installs packages: root in a throwaway container only"]
+fn a_dependency_nothing_needs_any_more_makes_way() {
+    let _serial = installing();
+    let sandbox =
+        makes_way_for(player_2(), library("codec", "1-1").pulled_in()).sandbox(&[None], &[]);
+
+    let record = run(&sandbox, &mut Recorded::new());
+
+    assert_eq!(record.outcome, Outcome::Installed, "{record:#?}");
+    assert_made_way(&sandbox, &record);
+}
+
+#[test]
+#[ignore = "installs packages: root in a throwaway container only"]
+fn a_package_installed_for_itself_makes_way_once_approved() {
+    let _serial = installing();
+    let sandbox = makes_way_for(player_2(), pkg("codec", "1-1")).sandbox(&[None], &[]);
+    let rules = Rules::default();
+    let mut recorded = Recorded::new();
+
+    let waited = run(&sandbox, &mut recorded);
+    assert_eq!(waited.outcome, Outcome::NothingToInstall, "{waited:#?}");
+    assert_eq!(sandbox.installed("codec").as_deref(), Some("1-1"));
+    let record = update(&sandbox, &rules)
+        .with_approved(waited.set_aside())
+        .run(recorded.sources());
+
+    assert_eq!(record.outcome, Outcome::Installed, "{record:#?}");
+    assert_made_way(&sandbox, &record);
 }
 
 /// pacman's keyring installs first, on its own; a package merely named like
@@ -1742,6 +1808,33 @@ fn with_no_run_cut_short_finishing_records_nothing() {
 
     assert!(update(&sandbox, &rules).finish().is_none());
     assert!(!sandbox.target.last_run().exists());
+}
+
+/// What a run cut short had already removed, the run that finishes it says.
+#[test]
+#[ignore = "installs packages: root in a throwaway container only"]
+fn a_removal_before_a_run_was_cut_short_is_in_the_record_of_its_finish() {
+    let _serial = installing();
+    let codec = || library("codec", "1-1").pulled_in();
+
+    let cut = player_2().scriptlet(&format!("pre_upgrade() {{ {CUT}; }}"));
+    let partway = makes_way_for(cut, codec()).sandbox(&[None], &[]);
+    partway.with_shell();
+    cut_short(&partway, None);
+    assert_eq!(partway.installed("codec"), None);
+    assert_eq!(partway.installed("player").as_deref(), Some("1-1"));
+    let record = finish(&partway);
+    assert_eq!(record.outcome, Outcome::Finished, "{record:#?}");
+    assert_made_way(&partway, &record);
+
+    let in_hooks = makes_way_for(player_2(), codec()).sandbox(&[None], &[]);
+    in_hooks.with_shell();
+    cut_hook(&in_hooks, "PostTransaction");
+    cut_short(&in_hooks, None);
+    assert_eq!(in_hooks.installed("player").as_deref(), Some("2-1"));
+    let record = finish(&in_hooks);
+    assert_eq!(record.outcome, Outcome::Finished, "{record:#?}");
+    assert_made_way(&in_hooks, &record);
 }
 
 /// Finishing cut short in its turn, before it changed anything, still

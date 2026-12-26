@@ -13,6 +13,7 @@
 //! may be half done, and how to do it again.
 
 use crate::Error;
+use crate::plan::InTheWay;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::fs::{self, File};
@@ -98,6 +99,9 @@ pub(super) enum Checked {
 pub(super) struct Removal {
     pub(super) name: String,
     pub(super) version: String,
+    /// How it was in the way, unless one added replaces it.
+    #[serde(default)]
+    pub(super) because: Option<InTheWay>,
 }
 
 /// The boot this process runs in.
@@ -219,10 +223,12 @@ impl Installing {
     }
 
     /// Takes it as a replay of `original`, cut short in its turn: as begun
-    /// when `original` began, from the versions installed before it, so
-    /// that a replay cut before it changed anything still reads as a change.
+    /// when `original` began, from the versions installed before it, and
+    /// removing what it did, which may be gone already, so that a replay cut
+    /// before it changed anything still reads as a change.
     pub(super) fn carry(&mut self, original: &Self) {
         self.started = original.started;
+        self.removes.clone_from(&original.removes);
         for add in &mut self.adds {
             if let Some(first) = original.adds.iter().find(|first| first.name == add.name) {
                 add.from.clone_from(&first.from);
@@ -369,6 +375,7 @@ mod tests {
             removes: vec![Removal {
                 name: "old-editor".to_owned(),
                 version: "1-1".to_owned(),
+                because: None,
             }],
             assumed: Vec::new(),
             done: false,

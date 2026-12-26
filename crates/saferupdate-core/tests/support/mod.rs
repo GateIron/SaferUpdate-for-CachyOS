@@ -61,6 +61,8 @@ pub struct Pkg {
     name: String,
     version: String,
     depends: Vec<String>,
+    optdepends: Vec<String>,
+    dependency: bool,
     provides: Vec<String>,
     conflicts: Vec<String>,
     replaces: Vec<String>,
@@ -81,6 +83,8 @@ pub fn pkg(name: &str, version: &str) -> Pkg {
         name: name.to_owned(),
         version: version.to_owned(),
         depends: Vec::new(),
+        optdepends: Vec::new(),
+        dependency: false,
         provides: Vec::new(),
         conflicts: Vec::new(),
         replaces: Vec::new(),
@@ -99,6 +103,18 @@ pub fn pkg(name: &str, version: &str) -> Pkg {
 impl Pkg {
     pub fn depends(mut self, dependency: &str) -> Self {
         self.depends.push(dependency.to_owned());
+        self
+    }
+
+    /// A package it can use, when that is installed.
+    pub fn optional(mut self, dependency: &str) -> Self {
+        self.optdepends.push(dependency.to_owned());
+        self
+    }
+
+    /// The same package, installed as a dependency of another.
+    pub fn pulled_in(mut self) -> Self {
+        self.dependency = true;
         self
     }
 
@@ -320,9 +336,13 @@ impl Pkg {
         if repo.is_none() {
             let installed: Vec<String> = self.install_date.iter().map(i64::to_string).collect();
             field("INSTALLDATE", &installed);
+            if self.dependency {
+                field("REASON", &["1".to_owned()]);
+            }
         }
         field("GROUPS", &self.groups);
         field("DEPENDS", &self.depends);
+        field("OPTDEPENDS", &self.optdepends);
         field("PROVIDES", &self.provides);
         field("CONFLICTS", &self.conflicts);
         field("REPLACES", &self.replaces);
@@ -338,6 +358,7 @@ pub struct Machine {
     mirrors: Vec<(String, Vec<Pkg>)>,
     ignored: Vec<String>,
     ignored_groups: Vec<String>,
+    kept: Vec<String>,
     local_file_sig_level: Vec<String>,
 }
 
@@ -379,6 +400,13 @@ impl Machine {
     /// A package pacman's configuration ignores.
     pub fn ignoring(mut self, package: &str) -> Self {
         self.ignored.push(package.to_owned());
+        self
+    }
+
+    /// A pattern of packages pacman's configuration has it ask before
+    /// removing.
+    pub fn asking_before_removing(mut self, pattern: &str) -> Self {
+        self.kept.push(pattern.to_owned());
         self
     }
 
@@ -504,6 +532,7 @@ impl Machine {
             .clone_into(&mut config.db_path);
         config.ignore_pkg.clone_from(&self.ignored);
         config.ignore_group.clone_from(&self.ignored_groups);
+        config.hold_pkg.clone_from(&self.kept);
         config
             .local_file_sig_level
             .clone_from(&self.local_file_sig_level);

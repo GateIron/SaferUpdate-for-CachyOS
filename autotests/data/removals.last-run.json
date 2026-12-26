@@ -1,0 +1,18 @@
+{
+  "format_version": 1,
+  "started": 1798196405,
+  "finished": 1798196817,
+  "outcome": "installed",
+  "installed": [
+    {"name": "geocode-glib", "from": "3.26.4-5", "version": "3.26.4-6"},
+    {"name": "example-new", "from": null, "version": "1.0-1"}
+  ],
+  "removed": [
+    {"name": "example-old", "version": "0.9-1", "because": null},
+    {"name": "geocode-glib-common", "version": "3.26.4-5", "because": {"kind": "conflict", "with": "geocode-glib"}}
+  ],
+  "archived": [],
+  "held": [],
+  "errors": [],
+  "restart": false
+}

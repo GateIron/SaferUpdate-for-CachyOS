@@ -84,6 +84,12 @@ ColumnLayout {
         title: KI18n.i18nc("@label", "From GateIron:")
         packages: section.plan.gateiron
     }
+    PackageRows {
+        objectName: "removalRows"
+        Layout.fillWidth: true
+        title: KI18n.i18nc("@label", "To be removed, being in the way:")
+        packages: section.plan.removals
+    }
     Kirigami.InlineMessage {
         Layout.fillWidth: true
         visible: section.plan.warnings.length > 0

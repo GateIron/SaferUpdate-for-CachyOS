@@ -4,7 +4,8 @@
 //! What a prepared transaction must do to be the plan: install exactly the
 //! packages the plan installs, at their versions from their repositories,
 //! and the archived builds it chose and GateIron's releases, from their
-//! files, and remove exactly what those replace. libalpm prepares the
+//! files, and remove exactly what those replace and what the plan removes
+//! from their way. libalpm prepares the
 //! transaction on databases that may have moved since the plan was made.
 
 use super::interrupted::{Installing, Source};
@@ -104,6 +105,7 @@ impl Expected {
                 removes.extend(entry.package.replaces.iter().cloned());
             }
         }
+        removes.extend(plan.removals().iter().map(|removal| removal.name.clone()));
         for archived in plan.archived() {
             let build = Build {
                 version: archived.build.version.clone(),
@@ -217,6 +219,15 @@ pub enum Difference {
     NotRemoved(String),
     /// It would remove a package the plan does not.
     AlsoRemoved(String),
+    /// It would remove another version of a package than the plan's.
+    OtherRemoved {
+        /// The package.
+        name: String,
+        /// The version the plan removes.
+        planned: String,
+        /// The version installed.
+        found: String,
+    },
 }
 
 impl fmt::Display for Difference {
@@ -235,6 +246,11 @@ impl fmt::Display for Difference {
             }
             Self::NotRemoved(name) => write!(f, "{name} would not be removed"),
             Self::AlsoRemoved(name) => write!(f, "{name} would be removed too"),
+            Self::OtherRemoved {
+                name,
+                planned,
+                found,
+            } => write!(f, "{name} would be removed at {found}, not {planned}"),
         }
     }
 }

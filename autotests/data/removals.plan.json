@@ -1,0 +1,45 @@
+{
+  "format_version": 1,
+  "created": 1798191000,
+  "download_size": 1500000,
+  "packages": [
+    {
+      "name": "geocode-glib",
+      "version": "3.26.4-6",
+      "repository": "cachyos-extra-v3",
+      "build_date": 1798018200,
+      "download_size": 1500000,
+      "replaces": [],
+      "change": "upgrade",
+      "from": "3.26.4-5",
+      "status": "install"
+    },
+    {
+      "name": "example-player",
+      "version": "2.0-1",
+      "repository": "extra",
+      "build_date": 1798018200,
+      "download_size": 900000,
+      "replaces": [],
+      "change": "upgrade",
+      "from": "1.9-1",
+      "status": "hold",
+      "reason": {
+        "kind": "in_the_way",
+        "removes": [{"name": "example-codec", "kept_for": {"kind": "itself"}}]
+      }
+    }
+  ],
+  "removals": [
+    {
+      "name": "geocode-glib-common",
+      "version": "3.26.4-5",
+      "because": {"kind": "conflict", "with": "geocode-glib"}
+    },
+    {
+      "name": "ffmpeg2.8",
+      "version": "2.8.14-1",
+      "because": {"kind": "obsolete", "dependency": "libx264.so=148-64"}
+    }
+  ]
+}

@@ -27,12 +27,12 @@ class LastRun : public QObject
     Q_PROPERTY(PackageList *reported READ reported CONSTANT)
     // The builds from the AUR it installed, each with the file of what
     // changed in it, for a person to review.
+    Q_PROPERTY(PackageList *removals READ removals CONSTANT)
     Q_PROPERTY(PackageList *reviews READ reviews CONSTANT)
     // Why it stopped, was refused or failed, for a person to read.
     Q_PROPERTY(QStringList errors READ errors NOTIFY changed)
-    // The updates from the AUR that wait until they can be trusted, which
-    // a person may install sooner: each a map of its name and why it
-    // waits, with how long, in a phrase.
+    // The updates that wait for a person's approval, each as a map of its
+    // name and why it waits.
     Q_PROPERTY(QVariantList setAside READ setAside NOTIFY changed)
     // The same, as InstallSetAside takes them back.
     Q_PROPERTY(QString setAsideShown READ setAsideShown NOTIFY changed)
@@ -61,6 +61,7 @@ public:
     PackageList *held() const;
     PackageList *delayed() const;
     PackageList *reported() const;
+    PackageList *removals() const;
     PackageList *reviews() const;
     QStringList errors() const;
     QVariantList setAside() const;
@@ -82,6 +83,7 @@ private:
     PackageList *m_held;
     PackageList *m_delayed;
     PackageList *m_reported;
+    PackageList *m_removals;
     PackageList *m_reviews;
     QStringList m_errors;
     QVariantList m_setAside;

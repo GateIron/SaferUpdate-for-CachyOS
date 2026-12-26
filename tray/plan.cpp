@@ -71,6 +71,7 @@ Plan::Plan(QObject *parent)
     , m_ready(new PackageList(this))
     , m_foreign(new PackageList(this))
     , m_gateiron(new PackageList(this))
+    , m_removals(new PackageList(this))
     , m_held(new PackageList(this))
     , m_delayed(new PackageList(this))
     , m_reported(new PackageList(this))
@@ -100,6 +101,11 @@ PackageList *Plan::foreign() const
 PackageList *Plan::gateiron() const
 {
     return m_gateiron;
+}
+
+PackageList *Plan::removals() const
+{
+    return m_removals;
 }
 
 PackageList *Plan::held() const
@@ -155,6 +161,7 @@ void Plan::load(const QString &json)
     QList<PackageList::Package> ready;
     QList<PackageList::Package> foreign;
     QList<PackageList::Package> gateiron;
+    QList<PackageList::Package> removals;
     QList<Holds::Held> held;
     if (m_valid) {
         for (const QJsonValue &value : plan.value(u"packages").toArray()) {
@@ -171,6 +178,12 @@ void Plan::load(const QString &json)
             ready << PackageList::Package{entry.value(u"name").toString(),
                                           entry.value(u"version").toString(),
                                           i18nc("@info", "An older build from CachyOS's archive, in place of the one that waits.")};
+        }
+        for (const QJsonValue &value : plan.value(u"removals").toArray()) {
+            const QJsonObject entry = value.toObject();
+            removals << PackageList::Package{entry.value(u"name").toString(),
+                                             entry.value(u"version").toString(),
+                                             Holds::describeRemoval(entry.value(u"because").toObject())};
         }
         for (const QJsonValue &value : plan.value(u"foreign").toArray()) {
             const QJsonObject entry = value.toObject();
@@ -197,6 +210,7 @@ void Plan::load(const QString &json)
     m_ready->setPackages(ready);
     m_foreign->setPackages(foreign);
     m_gateiron->setPackages(gateiron);
+    m_removals->setPackages(removals);
     m_held->setPackages(holds.all);
     m_delayed->setPackages(holds.delayed);
     m_reported->setPackages(holds.reported);

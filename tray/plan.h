@@ -26,6 +26,7 @@ class Plan : public QObject
     // From GateIron's own releases. Temporary, until its packages are on the
     // AUR.
     Q_PROPERTY(PackageList *gateiron READ gateiron CONSTANT)
+    Q_PROPERTY(PackageList *removals READ removals CONSTANT)
     Q_PROPERTY(PackageList *held READ held CONSTANT)
     Q_PROPERTY(PackageList *delayed READ delayed CONSTANT)
     Q_PROPERTY(PackageList *reported READ reported CONSTANT)
@@ -35,9 +36,8 @@ class Plan : public QObject
     // The news that asks for manual steps and holds everything until it is
     // acknowledged: each item's id, title and link.
     Q_PROPERTY(QVariantList news READ news NOTIFY changed)
-    // The updates from the AUR that wait until they can be trusted, which
-    // a person may install sooner: each a map of its name and why it
-    // waits, with how long, in a phrase.
+    // The updates that wait for a person's approval, each as a map of its
+    // name and why it waits.
     Q_PROPERTY(QVariantList setAside READ setAside NOTIFY changed)
     // The same, as InstallSetAside takes them back.
     Q_PROPERTY(QString setAsideShown READ setAsideShown NOTIFY changed)
@@ -50,6 +50,7 @@ public:
     PackageList *ready() const;
     PackageList *foreign() const;
     PackageList *gateiron() const;
+    PackageList *removals() const;
     PackageList *held() const;
     PackageList *delayed() const;
     PackageList *reported() const;
@@ -72,6 +73,7 @@ private:
     PackageList *m_ready;
     PackageList *m_foreign;
     PackageList *m_gateiron;
+    PackageList *m_removals;
     PackageList *m_held;
     PackageList *m_delayed;
     PackageList *m_reported;

@@ -47,6 +47,11 @@ ColumnLayout {
         if (installed > 0) {
             sentences.push(KI18n.i18ncp("@info", "Installed <a href=\"installed\">%1 update</a>.", "Installed <a href=\"installed\">%1 updates</a>.", installed));
         }
+        const removals = lastRun.removals.count;
+        if (removals > 0) {
+            sentences.push(KI18n.i18ncp("@info", "Removed <a href=\"removals\">%1 package</a> that was in the way.",
+                                        "Removed <a href=\"removals\">%1 packages</a> that were in the way.", removals));
+        }
         if (held > 0) {
             const heldLink = KI18n.i18ncp("@info a number of updates, as a link", "<a href=\"held\">%1 update</a>", "<a href=\"held\">%1 updates</a>", held);
             if (coreCount === 0) {
@@ -80,6 +85,9 @@ ColumnLayout {
             break;
         case "held":
             listRequested(KI18n.i18nc("@title:window", "Held"), [{ title: "", packages: lastRun.held }]);
+            break;
+        case "removals":
+            listRequested(KI18n.i18nc("@title:window", "Removed"), [{ title: "", packages: lastRun.removals }]);
             break;
         case "reviews":
             listRequested(KI18n.i18nc("@title:window", "Builds from the AUR"), [{ title: "", packages: lastRun.reviews }]);

@@ -530,7 +530,7 @@ impl Service {
         Ok(plan)
     }
 
-    /// Plans and installs by `rules`, with what waited to be trusted and was
+    /// Plans and installs by `rules`, with what waited for approval and was
     /// `approved`, and keeps the record for the `LastRun` property. The plan
     /// kept before no longer holds once anything installed.
     async fn install(
@@ -722,7 +722,7 @@ fn changed_since_shown(shown: &[Held], now: &[Held]) -> Option<Error> {
     })
 }
 
-/// What waits to be trusted as a client shows it: from the plan, while one
+/// What waits for approval as a client shows it: from the plan, while one
 /// is kept, or else from the last run's record, if there is one.
 fn set_aside(target: &Target) -> Result<Vec<Held>, Error> {
     let unreadable = |error: io::Error| Error::failed("cannot read what was set aside", error);

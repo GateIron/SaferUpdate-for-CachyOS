@@ -6,7 +6,9 @@
 
 mod support;
 
-use saferupdate_core::plan::{Change, HoldReason, Need, PendingUpgrade, Plan, PlanEntry, Status};
+use saferupdate_core::plan::{
+    Change, HoldReason, KeptFor, Need, PendingUpgrade, Plan, PlanEntry, Status, WouldRemove,
+};
 use support::{BUILD_DATE, CREATED, DOWNLOAD_SIZE, Machine, holds, installs, names, pkg};
 
 fn need(dependency: &str, needed_by: &str) -> Need {
@@ -249,7 +251,12 @@ fn a_split_runtime_that_no_repository_keeps_holds_the_runtime() {
 
     assert_eq!(
         holds(&plan, "dotnet-runtime"),
-        &HoldReason::MissingDependency(need("dotnet-runtime-10.0", "pinta"))
+        &HoldReason::InTheWay {
+            removes: vec![WouldRemove {
+                name: "pinta".to_owned(),
+                kept_for: Some(KeptFor::Itself)
+            }]
+        }
     );
     installs(&plan, "editor");
 }
@@ -266,9 +273,11 @@ fn a_conflict_holds_the_upgrade_that_brings_it() {
 
     assert_eq!(
         holds(&plan, "player"),
-        &HoldReason::Conflict {
-            package: "player".to_owned(),
-            with: "codec".to_owned(),
+        &HoldReason::InTheWay {
+            removes: vec![WouldRemove {
+                name: "codec".to_owned(),
+                kept_for: Some(KeptFor::Itself)
+            }]
         }
     );
 }
@@ -293,9 +302,11 @@ fn a_package_added_for_an_upgrade_that_cannot_come_holds_that_upgrade() {
 
     assert_eq!(
         holds(&plan, "dotnet-runtime"),
-        &HoldReason::Conflict {
-            package: "dotnet-runtime-10.0".to_owned(),
-            with: "monitor".to_owned(),
+        &HoldReason::InTheWay {
+            removes: vec![WouldRemove {
+                name: "monitor".to_owned(),
+                kept_for: Some(KeptFor::Itself)
+            }]
         }
     );
     assert!(plan.package("dotnet-runtime-10.0").is_none());
@@ -321,7 +332,7 @@ fn an_upgrade_that_needs_a_held_one_waits_with_it() {
 
     assert!(matches!(
         holds(&plan, "toolkit"),
-        HoldReason::Conflict { .. }
+        HoldReason::InTheWay { .. }
     ));
     assert_eq!(
         holds(&plan, "app"),

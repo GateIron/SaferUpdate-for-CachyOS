@@ -46,6 +46,11 @@ pub struct Plan {
     /// none.
     #[serde(default)]
     archived: Vec<ArchivedEntry>,
+    /// The installed packages it removes because they are in its way, by
+    /// name, besides those that what installs replaces. A plan from before
+    /// these were listed has none.
+    #[serde(default)]
+    removals: Vec<Removal>,
     /// Updates to packages that no repository offers, by name. A plan from
     /// before these were listed has none.
     #[serde(default)]
@@ -71,6 +76,7 @@ impl Plan {
     pub(crate) fn new(
         mut packages: Vec<PlanEntry>,
         archived: Vec<ArchivedEntry>,
+        removals: Vec<Removal>,
         mut foreign: Vec<ForeignEntry>,
         news: Vec<NewsItem>,
         created: SystemTime,
@@ -90,6 +96,7 @@ impl Plan {
             download_size,
             packages,
             archived,
+            removals,
             foreign,
             news,
             warnings: Vec::new(),
@@ -115,6 +122,13 @@ impl Plan {
     #[must_use]
     pub fn archived(&self) -> &[ArchivedEntry] {
         &self.archived
+    }
+
+    /// The installed packages it removes because they are in its way, by
+    /// name, besides those that what installs replaces.
+    #[must_use]
+    pub fn removals(&self) -> &[Removal] {
+        &self.removals
     }
 
     /// Every update to a package that no repository offers, by name.
@@ -197,20 +211,35 @@ impl Plan {
         serde_json::from_slice(&std::fs::read(path)?).map_err(io::Error::other)
     }
 
-    /// What waits until it can be trusted, which a person may install
-    /// sooner, as it would be shown to them.
-    #[must_use]
-    pub fn set_aside(&self) -> Vec<Held> {
-        self.foreign
+    /// Everything that waits, and why: the packages, then the foreign
+    /// updates.
+    pub fn held(&self) -> impl Iterator<Item = Held> {
+        let packages = self
+            .packages
             .iter()
-            .filter_map(|entry| match &entry.status {
-                Status::Hold { reason } if reason.may_be_approved() => Some(Held {
-                    name: entry.update.name.clone(),
-                    version: entry.update.version.clone(),
+            .map(|entry| (&entry.package.name, &entry.package.version, &entry.status));
+        let foreign = self
+            .foreign
+            .iter()
+            .map(|entry| (&entry.update.name, &entry.update.version, &entry.status));
+        packages
+            .chain(foreign)
+            .filter_map(|(name, version, status)| match status {
+                Status::Hold { reason } => Some(Held {
+                    name: name.clone(),
+                    version: version.clone(),
                     reason: reason.clone(),
                 }),
-                _ => None,
+                Status::Install => None,
             })
+    }
+
+    /// What a person may install though it waits, as it would be shown to
+    /// them.
+    #[must_use]
+    pub fn set_aside(&self) -> Vec<Held> {
+        self.held()
+            .filter(|held| held.reason.may_be_approved())
             .collect()
     }
 
@@ -257,6 +286,108 @@ pub struct PendingUpgrade {
     /// The installed packages it replaces, which are removed when it
     /// installs.
     pub replaces: Vec<String>,
+}
+
+/// An installed package the update removes because it is in its way.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Removal {
+    /// Its name.
+    pub name: String,
+    /// The version installed now.
+    pub version: String,
+    /// How it is in the way.
+    pub because: InTheWay,
+}
+
+/// How an installed package that no other needs is in the way of an
+/// upgrade.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum InTheWay {
+    /// It conflicts with a package that installs.
+    Conflict {
+        /// The package that installs.
+        with: String,
+    },
+    /// Neither the repositories nor the AUR have it any more, and what it
+    /// needs goes with the upgrade.
+    Obsolete {
+        /// The dependency that nothing satisfies any more.
+        dependency: String,
+    },
+}
+
+/// An installed package that an upgrade would remove.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct WouldRemove {
+    /// Its name.
+    pub name: String,
+    /// Why that is for a person to approve, unless it could go unasked.
+    pub kept_for: Option<KeptFor>,
+}
+
+/// Why the machine may have a use for a package that no other needs.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum KeptFor {
+    /// It was installed for itself, not as a dependency.
+    Itself,
+    /// pacman's configuration keeps it (`HoldPkg`, `IgnorePkg` or
+    /// `IgnoreGroup`).
+    Configured,
+    /// It has a file that may be used though no package says so, as a
+    /// program, a plugin or a font is.
+    File {
+        /// The file, relative to the root.
+        path: String,
+    },
+    /// Another package can use it.
+    Optional {
+        /// That package.
+        package: String,
+    },
+    /// A package built elsewhere links to a library of it, or has a program
+    /// whose libraries cannot be told.
+    Linked {
+        /// That package.
+        package: String,
+    },
+}
+
+impl fmt::Display for WouldRemove {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.kept_for {
+            Some(kept_for) => write!(f, "{} ({kept_for})", self.name),
+            None => f.write_str(&self.name),
+        }
+    }
+}
+
+impl fmt::Display for KeptFor {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Itself => write!(f, "installed for itself"),
+            Self::Configured => write!(f, "kept by pacman's configuration"),
+            Self::File { path } => write!(f, "/{path} may be in use"),
+            Self::Optional { package } => write!(f, "{package} can use it"),
+            Self::Linked { package } => write!(f, "{package} may link to it"),
+        }
+    }
+}
+
+impl fmt::Display for InTheWay {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Conflict { with } => write!(f, "nothing needs it, and {with} conflicts with it"),
+            Self::Obsolete { dependency } => write!(
+                f,
+                "nothing needs it, it is no longer offered anywhere, and it needs \
+                 {dependency}, which the update replaces"
+            ),
+        }
+    }
 }
 
 /// What installing a package changes.
@@ -345,12 +476,19 @@ pub enum HoldReason {
         /// The waiting packages that could satisfy it.
         held: Vec<String>,
     },
-    /// It conflicts with another package, which pacman would not remove.
+    /// It conflicts with another package, which stays.
     Conflict {
         /// The package that conflicts: this one, or one it brings in.
         package: String,
         /// The package it conflicts with.
         with: String,
+    },
+    /// It would remove installed packages in its way that no other package
+    /// needs, but that the machine may still have a use for. That is for a
+    /// person to approve.
+    InTheWay {
+        /// Every package it would remove, by name.
+        removes: Vec<WouldRemove>,
     },
     /// It starts the machine, and this build has not been out long enough
     /// for reports of it failing to boot to come in.
@@ -534,13 +672,15 @@ pub enum HoldReason {
 }
 
 impl HoldReason {
-    /// Whether a person may install it sooner than it would by itself:
-    /// what the AUR has that waits until it can be trusted.
+    /// Whether a person may install it though it waits: what the AUR has
+    /// that waits until it can be trusted, and what would remove a package
+    /// the machine may have a use for.
     #[must_use]
     pub fn may_be_approved(&self) -> bool {
         matches!(
             self,
-            Self::MaintainerChanged { .. }
+            Self::InTheWay { .. }
+                | Self::MaintainerChanged { .. }
                 | Self::CoMaintainersAdded { .. }
                 | Self::Orphaned { .. }
                 | Self::NewFromAur { .. }
@@ -621,6 +761,15 @@ impl fmt::Display for HoldReason {
                 write!(f, "{need}, which waits too ({})", held.join(", "))
             }
             Self::Conflict { package, with } => write!(f, "{package} conflicts with {with}"),
+            Self::InTheWay { removes } => {
+                let removes: Vec<String> = removes.iter().map(ToString::to_string).collect();
+                write!(
+                    f,
+                    "installing it would remove {}, which no package needs; that takes your \
+                     approval",
+                    removes.join(", ")
+                )
+            }
             Self::NewBootBuild { qualifies } => write!(
                 f,
                 "it starts the machine, and this build is new; it may install from {}",

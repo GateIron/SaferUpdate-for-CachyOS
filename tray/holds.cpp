@@ -40,6 +40,29 @@ QString list(const QJsonValue &values)
     return QLocale().createSeparatedList(items);
 }
 
+// Why a package that no other needs may be of use all the same, in a phrase,
+// or nothing when nothing says so.
+QString keptFor(const QJsonObject &use)
+{
+    const QString kind = ::kind(use);
+    if (kind == u"itself") {
+        return i18nc("@info why a package may be of use", "installed for itself");
+    }
+    if (kind == u"configured") {
+        return i18nc("@info why a package may be of use", "kept by pacman's settings");
+    }
+    if (kind == u"file") {
+        return i18nc("@info why a package may be of use; %1 is a file", "/%1 may be in use", text(use, u"path"));
+    }
+    if (kind == u"optional") {
+        return i18nc("@info why a package may be of use; %1 is another package", "%1 can use it", text(use, u"package"));
+    }
+    if (kind == u"linked") {
+        return i18nc("@info why a package may be of use; %1 is another package", "%1 may link to it", text(use, u"package"));
+    }
+    return {};
+}
+
 // The time waits, which skipping the waiting period lifts.
 bool isTimeWait(const QString &kind)
 {
@@ -84,7 +107,7 @@ Holds::Breakdown Holds::breakDown(const QList<Held> &held)
         if (isTimeWait(kind(root(package, byName).reason))) {
             ++breakdown.liftedBySkip;
         }
-        if (const QString why = untrusted(package.reason); !why.isEmpty()) {
+        if (const QString why = approvable(package.reason); !why.isEmpty()) {
             breakdown.setAside << QVariantMap{{u"name"_s, package.name}, {u"why"_s, why}};
             shown << QJsonObject{{u"name"_s, package.name}, {u"version"_s, package.version}, {u"reason"_s, package.reason}};
         }
@@ -121,7 +144,7 @@ QString Holds::describe(const QJsonObject &reason)
     }
     if (kind == u"conflict") {
         return i18nc("@info why a package waits; %1 and %2 are packages",
-                     "%1 conflicts with %2, which would not be removed.",
+                     "%1 conflicts with %2, which stays.",
                      text(reason, u"package"),
                      text(reason, u"with"));
     }
@@ -197,7 +220,7 @@ QString Holds::describe(const QJsonObject &reason)
                      text(reason, u"device"),
                      text(reason, u"instead"));
     }
-    if (const QString why = untrusted(reason); !why.isEmpty()) {
+    if (const QString why = approvable(reason); !why.isEmpty()) {
         return i18nc("@info why a package waits; %1 is why, in a phrase", "%1.", why);
     }
     if (kind == u"aur_unread") {
@@ -241,7 +264,7 @@ QString Holds::describe(const QJsonObject &reason)
     return i18nc("@info why a package waits, for a reason added after this version", "Waits for a reason this version of SaferUpdate does not know.");
 }
 
-QString Holds::untrusted(const QJsonObject &reason)
+QString Holds::approvable(const QJsonObject &reason)
 {
     const QString kind = ::kind(reason);
     if (kind == u"flagged") {
@@ -249,6 +272,18 @@ QString Holds::untrusted(const QJsonObject &reason)
                      "Changed hands or was new to this computer not long ago, and is flagged in the AUR since %1, which can warn that it is harmful; waits "
                      "until the flag is cleared",
                      when(reason.value(u"since")));
+    }
+    if (kind == u"in_the_way") {
+        QStringList removes;
+        for (const QJsonValue &value : reason.value(u"removes").toArray()) {
+            const QJsonObject package = value.toObject();
+            const QString name = package.value(u"name").toString();
+            const QString use = keptFor(package.value(u"kept_for").toObject());
+            removes << (use.isEmpty() ? name : i18nc("@item %1 is a package, %2 why it may be of use", "%1 (%2)", name, use));
+        }
+        return i18nc("@info why a package waits; %1 is a list of packages, each with why it may be of use",
+                     "Installing it removes %1, which no other package needs",
+                     QLocale().createSeparatedList(removes));
     }
     QString why;
     if (kind == u"maintainer_changed") {
@@ -281,4 +316,18 @@ QString Holds::untrusted(const QJsonObject &reason)
     const qint64 days = (left + 86'399) / 86'400;
     return days > 0 ? i18ncp("@info %2 is why a package waits", "%2; installs by itself in %1 day", "%2; installs by itself in %1 days", days, why)
                     : i18nc("@info %1 is why a package waited", "%1; installs by itself at the next update", why);
+}
+
+QString Holds::describeRemoval(const QJsonObject &because)
+{
+    const QString kind = ::kind(because);
+    if (kind == u"conflict") {
+        return i18nc("@info why a package is removed; %1 is a package", "No package needs it, and %1 conflicts with it.", text(because, u"with"));
+    }
+    if (kind == u"obsolete") {
+        return i18nc("@info why a package is removed; %1 is the dependency as it is stated",
+                     "No package needs it, it is no longer offered anywhere, and it needs %1, which the update replaces.",
+                     text(because, u"dependency"));
+    }
+    return i18nc("@info why a package is removed, for a reason added after this version", "It is in the way of an update.");
 }

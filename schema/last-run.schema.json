@@ -235,7 +235,7 @@
           ]
         },
         {
-          "description": "It conflicts with another package, which pacman would not remove.",
+          "description": "It conflicts with another package, which stays.",
           "type": "object",
           "properties": {
             "kind": {
@@ -255,6 +255,27 @@
             "kind",
             "package",
             "with"
+          ]
+        },
+        {
+          "description": "It would remove installed packages in its way that no other package needs, but that the machine may still have a use for. That is for a person to approve.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "in_the_way"
+            },
+            "removes": {
+              "description": "Every package it would remove, by name.",
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/WouldRemove"
+              }
+            }
+          },
+          "required": [
+            "kind",
+            "removes"
           ]
         },
         {
@@ -806,6 +827,47 @@
         }
       ]
     },
+    "InTheWay": {
+      "description": "How an installed package that no other needs is in the way of an upgrade.",
+      "oneOf": [
+        {
+          "description": "It conflicts with a package that installs.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "conflict"
+            },
+            "with": {
+              "description": "The package that installs.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "with"
+          ]
+        },
+        {
+          "description": "Neither the repositories nor the AUR have it any more, and what it needs goes with the upgrade.",
+          "type": "object",
+          "properties": {
+            "dependency": {
+              "description": "The dependency that nothing satisfies any more.",
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "obsolete"
+            }
+          },
+          "required": [
+            "kind",
+            "dependency"
+          ]
+        }
+      ]
+    },
     "Installed": {
       "description": "A package a run installed, upgraded or downgraded.",
       "type": "object",
@@ -829,6 +891,91 @@
       "required": [
         "name",
         "version"
+      ]
+    },
+    "KeptFor": {
+      "description": "Why the machine may have a use for a package that no other needs.",
+      "oneOf": [
+        {
+          "description": "It was installed for itself, not as a dependency.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "itself"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "description": "pacman's configuration keeps it (`HoldPkg`, `IgnorePkg` or `IgnoreGroup`).",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "configured"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "description": "It has a file that may be used though no package says so, as a program, a plugin or a font is.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "file"
+            },
+            "path": {
+              "description": "The file, relative to the root.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "path"
+          ]
+        },
+        {
+          "description": "Another package can use it.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "optional"
+            },
+            "package": {
+              "description": "That package.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "package"
+          ]
+        },
+        {
+          "description": "A package built elsewhere links to a library of it, or has a program whose libraries cannot be told.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "linked"
+            },
+            "package": {
+              "description": "That package.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "package"
+          ]
+        }
       ]
     },
     "Missing": {
@@ -913,6 +1060,18 @@
       "description": "A package a run removed.",
       "type": "object",
       "properties": {
+        "because": {
+          "description": "How it was in the way of what installed, unless a package that installed replaces it. A record from before this was kept has none.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InTheWay"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "name": {
           "description": "Its name.",
           "type": "string"
@@ -973,6 +1132,30 @@
           "type": "string",
           "const": "keyring_required"
         }
+      ]
+    },
+    "WouldRemove": {
+      "description": "An installed package that an upgrade would remove.",
+      "type": "object",
+      "properties": {
+        "kept_for": {
+          "description": "Why that is for a person to approve, unless it could go unasked.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/KeptFor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "name": {
+          "description": "Its name.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
       ]
     }
   }

@@ -8,10 +8,10 @@ use super::Refusal;
 use super::cancel::uid_of;
 use super::interrupted::{Add, Boot, Checked, FileId, Installing, Process, Removal, Source};
 use super::progress::{Meter, Progress, Reporter};
-use super::verify::{Build, Expected};
+use super::verify::{Build, Difference, Expected};
 use crate::Error;
 use crate::pacman::{configured_alpm, installs_kernel};
-use crate::plan::{Change, Plan, Status};
+use crate::plan::{self, Change, Plan, Status};
 use alpm::{
     Alpm, Depend, LogLevel, Package, PackageFrom, PackageReason, PrepareData,
     Progress as AlpmProgress, TransFlag,
@@ -125,8 +125,8 @@ impl Handle {
     }
 
     /// Starts a transaction that ignores what pacman's configuration
-    /// ignores and what the plan holds back, taking the lock in the
-    /// database path.
+    /// ignores and what the plan holds back or removes, taking the lock in
+    /// the database path.
     pub(super) fn begin(
         &mut self,
         flags: TransFlag,
@@ -137,6 +137,7 @@ impl Handle {
             .iter()
             .filter(|entry| entry.status != Status::Install)
             .map(|entry| entry.package.name.clone())
+            .chain(plan.removals().iter().map(|removal| removal.name.clone()))
             .collect();
         self.begin_with(flags, &held, &plan.assumed())
     }
@@ -239,7 +240,8 @@ pub(super) struct Added {
 
 impl Transaction<'_> {
     /// Adds what the plan installs: the upgrade, the packages it adds, and
-    /// the archived builds and GateIron's releases, from their files.
+    /// the archived builds and GateIron's releases, from their files. What
+    /// the plan removes from their way is removed.
     pub(super) fn add_plan(&mut self, plan: &Plan, archived: &[String]) -> Result<(), Error> {
         self.sync_sysupgrade(false).map_err(Error::Transaction)?;
         let added: Vec<String> = plan
@@ -252,6 +254,7 @@ impl Transaction<'_> {
             .map(|entry| entry.package.name.clone())
             .collect();
         self.add_named(&added)?;
+        self.remove_planned(plan)?;
         for path in archived {
             self.add_file(path, Checked::Remote)
                 .map_err(Error::Download)?;
@@ -265,6 +268,27 @@ impl Transaction<'_> {
         {
             self.add_file(&path.to_string_lossy(), Checked::Local)
                 .map_err(Error::Download)?;
+        }
+        Ok(())
+    }
+
+    /// Removes what the plan removes, at the versions it was planned for:
+    /// another may be needed where that one was not.
+    fn remove_planned(&self, plan: &Plan) -> Result<(), Error> {
+        for removal in plan.removals() {
+            let Ok(package) = self.localdb().pkg(removal.name.as_str()) else {
+                let difference = Difference::NotRemoved(removal.name.clone());
+                return Err(Error::Refused(Refusal::PlanMoved(vec![difference])));
+            };
+            if package.version().as_str() != removal.version {
+                let difference = Difference::OtherRemoved {
+                    name: removal.name.clone(),
+                    planned: removal.version.clone(),
+                    found: package.version().to_string(),
+                };
+                return Err(Error::Refused(Refusal::PlanMoved(vec![difference])));
+            }
+            self.trans_remove_pkg(package).map_err(Error::Transaction)?;
         }
         Ok(())
     }
@@ -532,6 +556,7 @@ impl Transaction<'_> {
     pub(super) fn installing(
         &self,
         dependencies: &[String],
+        planned: &[plan::Removal],
         started: u64,
     ) -> std::io::Result<Installing> {
         let local = self.localdb();
@@ -578,6 +603,10 @@ impl Transaction<'_> {
             .map(|package| Removal {
                 name: package.name().to_owned(),
                 version: package.version().to_string(),
+                because: planned
+                    .iter()
+                    .find(|removal| removal.name == package.name())
+                    .map(|removal| removal.because.clone()),
             })
             .collect();
         Ok(Installing {

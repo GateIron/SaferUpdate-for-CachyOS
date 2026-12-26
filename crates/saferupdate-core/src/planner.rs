@@ -8,6 +8,11 @@
 //! problem in waits, with the reason. That repeats until the package manager
 //! accepts what is left.
 //!
+//! An installed package in the way of an upgrade is removed when the package
+//! manager shows that nothing needs it any more, and nothing else says that
+//! the machine may have a use for it. When something does, the upgrade waits
+//! for a person to approve it.
+//!
 //! Updates to foreign packages come from the AUR, and for now GateIron's
 //! own from their releases. What they need from the repositories is added
 //! to the upgrade the same way, and what they cannot have makes them wait.
@@ -19,8 +24,8 @@ use crate::foreign;
 use crate::gateiron;
 use crate::offered::FirstOffered;
 use crate::plan::{
-    ArchivedBuild, ArchivedEntry, ForeignEntry, ForeignUpdate, HoldReason, Need, PendingUpgrade,
-    Plan, PlanEntry, Rebuild, Status,
+    ArchivedBuild, ArchivedEntry, ForeignEntry, ForeignUpdate, HoldReason, InTheWay, KeptFor, Need,
+    PendingUpgrade, Plan, PlanEntry, Rebuild, Removal, Status, WouldRemove,
 };
 use crate::record::Held;
 use crate::rules::{self, Decisions, Graph, Rules};
@@ -49,7 +54,7 @@ pub trait PackageManager {
     /// Tries a full upgrade that holds back `held` and installs `added`
     /// with it, each added package for the dependency it satisfies, and
     /// `archived` in place of the builds installed, taking `assumed` as
-    /// installed.
+    /// installed, and that removes `removed`.
     ///
     /// # Errors
     ///
@@ -61,7 +66,12 @@ pub trait PackageManager {
         added: &BTreeMap<String, Need>,
         archived: &[Replacement],
         assumed: &BTreeSet<String>,
+        removed: &BTreeSet<String>,
     ) -> Result<Attempt, Error>;
+
+    /// What says whether an installed package may be removed, or none when
+    /// it is not installed.
+    fn standing(&self, package: &str) -> Option<Standing>;
 
     /// The repository packages that satisfy a dependency.
     fn satisfiers(&self, dependency: &str) -> Satisfiers;
@@ -137,6 +147,8 @@ pub struct Relations {
 pub struct Replacement {
     /// The build.
     pub build: ArchivedBuild,
+    /// What it depends on.
+    pub depends: Vec<String>,
     /// What it provides.
     pub provides: Vec<String>,
     /// What it and the builds from the same source need of the packages
@@ -153,6 +165,16 @@ pub struct InstalledBuild {
     pub depends: Vec<String>,
     /// What it provides.
     pub provides: Vec<String>,
+}
+
+/// What says whether an installed package may be removed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Standing {
+    /// The version installed.
+    pub version: String,
+    /// Why the machine may have a use for it though no package needs it,
+    /// if it may.
+    pub kept_for: Option<KeptFor>,
 }
 
 /// What came of trying an upgrade.
@@ -179,28 +201,24 @@ pub enum Problem {
     Conflict {
         /// The package being installed.
         package: String,
-        /// The package it conflicts with.
+        /// The package it conflicts with: the one installed, if one is.
         with: String,
         /// The targets of the attempt that brought the problem in.
         responsible: BTreeSet<String>,
     },
-}
-
-impl Problem {
-    /// The targets of the attempt, pending upgrades or added packages, that
-    /// brought the problem in.
-    #[must_use]
-    pub fn responsible(&self) -> &BTreeSet<String> {
-        match self {
-            Self::Unmet { responsible, .. } | Self::Conflict { responsible, .. } => responsible,
-        }
-    }
+    /// Something needs a package the attempt removes.
+    Needed {
+        /// The package removed.
+        removed: String,
+        /// What needs it.
+        need: Need,
+    },
 }
 
 impl fmt::Display for Problem {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Unmet { need, .. } => write!(f, "{need}"),
+            Self::Unmet { need, .. } | Self::Needed { need, .. } => write!(f, "{need}"),
             Self::Conflict { package, with, .. } => write!(f, "{package} conflicts with {with}"),
         }
     }
@@ -228,7 +246,7 @@ pub struct Local {
     /// When this machine was first offered each series the release rule
     /// watches, which planning brings up to date.
     pub first_offered: FirstOffered,
-    /// What a person approved of what waited to be trusted, as it was
+    /// What a person approved of what waited for that, as it was
     /// shown to them.
     pub approved: Vec<Held>,
 }
@@ -276,6 +294,7 @@ pub fn plan(
         mut barred,
         mut held,
         mut warnings,
+        delisted,
     } = foreign::updates(&pending, manager, rules, sources.aur, local, now);
     // Temporary, with the rules' [gateiron].
     let released = gateiron::updates(&pending, manager, rules, sources.releases);
@@ -298,8 +317,13 @@ pub fn plan(
         rules.decide(&graph, &mut sources, &local.first_offered, now, held, &news)
     };
     let mut decisions = decide(&held);
-    let mut resolution = Resolution::new(&offers, manager, decisions.holds.clone());
-    resolution.provide_for(&updates, &barred, &graph, manager);
+    let resolve = |manager: &_, decisions: &Decisions| {
+        let mut resolution = Resolution::new(&offers, manager, decisions.holds.clone());
+        resolution.provide_for(&updates, &barred, &graph, manager);
+        resolution.keep_what_these_need(&graph, &updates, &decisions.archived);
+        resolution
+    };
+    let mut resolution = resolve(manager, &decisions);
     let mut refused = None;
     for _ in 0..MAX_ATTEMPTS {
         let attempt = manager.attempt(
@@ -307,9 +331,13 @@ pub fn plan(
             &resolution.added(),
             &decisions.archived,
             &assumed,
+            &resolution.removed(),
         )?;
         match attempt {
             Attempt::Accepted(installs) => {
+                if resolution.hold_for_approval(local) {
+                    continue;
+                }
                 let foreign = rules::foreign(&graph, &resolution.holds, updates.clone(), &news);
                 let unbuilt = unbuilt(&foreign, &resolution.holds);
                 if unbuilt.is_none() && !resolution.may_unfit(&decisions) {
@@ -319,18 +347,11 @@ pub fn plan(
                         continue;
                     }
                     let foreign = without_needless_rebuilds(foreign, &resolution.holds);
-                    let archived = decisions
-                        .archived
-                        .into_iter()
-                        .map(|Replacement { build, fits, .. }| ArchivedEntry {
-                            offered_waits: resolution.holds.get(&build.name).cloned(),
-                            build,
-                            fits,
-                        })
-                        .collect();
+                    let archived = resolution.archived(decisions.archived);
                     let pending = offers.iter().map(|offer| offer.package.clone()).collect();
+                    let removals = resolution.removals();
                     let packages = resolution.into_entries(pending, installs)?;
-                    let mut plan = Plan::new(packages, archived, foreign, news, created);
+                    let mut plan = Plan::new(packages, archived, removals, foreign, news, created);
                     for warning in warnings.into_iter().chain(decisions.warnings) {
                         plan.warn(warning);
                     }
@@ -349,7 +370,7 @@ pub fn plan(
                 }
             }
             Attempt::Refused(problems) => {
-                let changed = resolution.resolve(&problems, manager);
+                let changed = resolution.resolve(&problems, manager, &delisted);
                 refused = Some(problems);
                 if changed {
                     continue;
@@ -362,8 +383,7 @@ pub fn plan(
         }
         // More waits than the rules decided on.
         decisions = decide(&held);
-        resolution = Resolution::new(&offers, manager, decisions.holds.clone());
-        resolution.provide_for(&updates, &barred, &graph, manager);
+        resolution = resolve(manager, &decisions);
     }
     Err(refused.map_or(Error::Unsettled(MAX_ATTEMPTS), Error::Unresolved))
 }
@@ -447,20 +467,41 @@ struct Addition {
     added_for: BTreeSet<String>,
 }
 
+/// An installed package to remove, in the way of upgrades.
+struct Removing {
+    removal: Removal,
+    /// Why it goes only with a person's approval, if it does.
+    kept_for: Option<KeptFor>,
+    /// The upgrades it is in the way of.
+    removed_for: BTreeSet<String>,
+}
+
 /// What to do about a problem.
 enum Remedy {
     /// Add a package for a dependency.
     Add { package: String, need: Need },
+    /// Remove an installed package.
+    Remove {
+        removal: Removal,
+        kept_for: Option<KeptFor>,
+    },
     /// Hold back the upgrades responsible.
     Hold(HoldReason),
 }
 
-/// What has been decided so far: what waits, and what is added.
+/// What has been decided so far: what waits, what is added, and what is
+/// removed.
 struct Resolution {
     /// Every package the upgrade offers.
     pending: BTreeSet<String>,
+    /// The version of each package the upgrade offers, and of each foreign
+    /// update.
+    versions: BTreeMap<String, String>,
     holds: BTreeMap<String, HoldReason>,
     additions: BTreeMap<String, Addition>,
+    removals: BTreeMap<String, Removing>,
+    /// The installed packages found needed, which stay.
+    needed: BTreeSet<String>,
 }
 
 impl Resolution {
@@ -475,6 +516,10 @@ impl Resolution {
             .iter()
             .map(|offer| offer.package.name.clone())
             .collect();
+        let versions = offers
+            .iter()
+            .map(|offer| (offer.package.name.clone(), offer.package.version.clone()))
+            .collect();
         for offer in offers
             .iter()
             .filter(|offer| manager.ignores(&offer.package.name))
@@ -483,9 +528,32 @@ impl Resolution {
         }
         Self {
             pending,
+            versions,
             holds,
             additions: BTreeMap::new(),
+            removals: BTreeMap::new(),
+            needed: BTreeSet::new(),
         }
+    }
+
+    /// Has every installed package stay that the foreign `updates` or the
+    /// `archived` builds need, as the package manager, which is not told
+    /// what those need, cannot say so; and the packages `updates` are of.
+    fn keep_what_these_need(
+        &mut self,
+        graph: &Graph<'_>,
+        updates: &[ForeignUpdate],
+        archived: &[Replacement],
+    ) {
+        let needs: Vec<Depend> = updates
+            .iter()
+            .flat_map(ForeignUpdate::needs)
+            .chain(archived.iter().flat_map(|replacement| &replacement.depends))
+            .map(|need| Depend::new(need.as_str()))
+            .collect();
+        self.needed.extend(graph.installed_for(&needs));
+        self.needed
+            .extend(updates.iter().map(|update| update.name.clone()));
     }
 
     /// Whether the package manager has held more than the rules `decided`,
@@ -517,6 +585,11 @@ impl Resolution {
                 .iter()
                 .map(|(name, reason)| (name.clone(), reason.clone())),
         );
+        self.versions.extend(
+            updates
+                .iter()
+                .map(|update| (update.name.clone(), update.version.clone())),
+        );
         for update in updates
             .iter()
             .filter(|update| !barred.contains_key(&update.name))
@@ -533,7 +606,7 @@ impl Resolution {
                     needed_by: update.name.clone(),
                 };
                 match self.satisfy(&need, manager) {
-                    Remedy::Add { package, need } => {
+                    Ok(package) => {
                         self.additions
                             .entry(package)
                             .or_insert_with(|| Addition {
@@ -543,14 +616,14 @@ impl Resolution {
                             .added_for
                             .insert(update.name.clone());
                     }
-                    Remedy::Hold(reason) => {
+                    Err(reason) => {
                         self.holds.insert(update.name.clone(), reason);
                         break;
                     }
                 }
             }
         }
-        self.drop_needless_additions();
+        self.drop_needless_changes();
     }
 
     /// Takes the foreign updates that wait among the holds, and says
@@ -564,18 +637,54 @@ impl Resolution {
             }
         }
         let added = self.additions.len();
-        self.drop_needless_additions();
+        self.drop_needless_changes();
         self.additions.len() < added
     }
 
-    /// Leaves out what was added only for what waits.
-    fn drop_needless_additions(&mut self) {
-        self.additions.retain(|_, addition| {
-            addition
-                .added_for
-                .iter()
-                .any(|upgrade| !self.holds.contains_key(upgrade))
-        });
+    /// Leaves out what was added, or removed, only for what waits.
+    fn drop_needless_changes(&mut self) {
+        let removed = self.removed();
+        let installs =
+            |upgrade: &String| !self.holds.contains_key(upgrade) && !removed.contains(upgrade);
+        self.additions
+            .retain(|_, addition| addition.added_for.iter().any(installs));
+        self.removals
+            .retain(|_, removing| removing.removed_for.iter().any(installs));
+    }
+
+    /// Holds each upgrade that would remove a package only a person can
+    /// approve removing, unless `local` has their approval of all that it
+    /// removes, and says whether there was one. Asked only once the package
+    /// manager has accepted the removals, so that what is offered can be
+    /// done.
+    fn hold_for_approval(&mut self, local: &Local) -> bool {
+        let asking: BTreeSet<&String> = self
+            .removals
+            .values()
+            .filter(|removing| removing.kept_for.is_some())
+            .flat_map(|removing| &removing.removed_for)
+            .filter(|upgrade| !self.holds.contains_key(*upgrade))
+            .collect();
+        let unapproved: Vec<(String, HoldReason)> = asking
+            .into_iter()
+            .map(|upgrade| {
+                let removes = self
+                    .removals
+                    .values()
+                    .filter(|removing| removing.removed_for.contains(upgrade))
+                    .map(|removing| WouldRemove {
+                        name: removing.removal.name.clone(),
+                        kept_for: removing.kept_for.clone(),
+                    })
+                    .collect();
+                (upgrade.clone(), HoldReason::InTheWay { removes })
+            })
+            .filter(|(upgrade, reason)| !local.approves(upgrade, &self.versions[upgrade], reason))
+            .collect();
+        let found = !unapproved.is_empty();
+        self.holds.extend(unapproved);
+        self.drop_needless_changes();
+        found
     }
 
     fn added(&self) -> BTreeMap<String, Need> {
@@ -585,43 +694,96 @@ impl Resolution {
             .collect()
     }
 
+    fn removed(&self) -> BTreeSet<String> {
+        self.removals.keys().cloned().collect()
+    }
+
+    fn removals(&self) -> Vec<Removal> {
+        self.removals
+            .values()
+            .map(|removing| removing.removal.clone())
+            .collect()
+    }
+
     /// Acts on each problem, and says whether anything changed.
-    fn resolve(&mut self, problems: &[Problem], manager: &impl PackageManager) -> bool {
+    fn resolve(
+        &mut self,
+        problems: &[Problem],
+        manager: &impl PackageManager,
+        delisted: &BTreeSet<String>,
+    ) -> bool {
         let mut changed = false;
         for problem in problems {
-            let causes = self.causes(problem.responsible());
-            if causes.is_empty() {
-                // A consequence of another problem, or of one already acted on.
-                continue;
-            }
-            let remedy = match problem {
-                Problem::Unmet { need, .. } => self.satisfy(need, manager),
-                Problem::Conflict { package, with, .. } => Remedy::Hold(HoldReason::Conflict {
-                    package: package.clone(),
-                    with: with.clone(),
+            changed |= match problem {
+                Problem::Unmet { need, responsible } => self.act(responsible, |resolution, _| {
+                    resolution.satisfy_or_remove(need, manager, delisted)
                 }),
+                Problem::Conflict {
+                    package,
+                    with,
+                    responsible,
+                } => self.act(responsible, |resolution, causes| {
+                    resolution.clear_the_way(package, with, causes, manager)
+                }),
+                Problem::Needed { removed, .. } => {
+                    self.removals.remove(removed);
+                    self.needed.insert(removed.clone())
+                }
             };
-            match remedy {
-                Remedy::Add { package, need } => match self.additions.entry(package) {
-                    Entry::Occupied(mut added) => added.get_mut().added_for.extend(causes),
+        }
+        self.drop_needless_changes();
+        changed
+    }
+
+    /// Applies what `remedy` finds for the upgrades behind the targets
+    /// `responsible` for a problem, and says whether anything changed.
+    fn act(
+        &mut self,
+        responsible: &BTreeSet<String>,
+        remedy: impl FnOnce(&Self, &BTreeSet<String>) -> Remedy,
+    ) -> bool {
+        let causes = self.causes(responsible);
+        if causes.is_empty() {
+            // A consequence of another problem, or of one already acted on.
+            return false;
+        }
+        match remedy(self, &causes) {
+            Remedy::Add { package, need } => match self.additions.entry(package) {
+                Entry::Occupied(mut added) => {
+                    added.get_mut().added_for.extend(causes);
+                    false
+                }
+                Entry::Vacant(slot) => {
+                    slot.insert(Addition {
+                        need,
+                        added_for: causes,
+                    });
+                    true
+                }
+            },
+            Remedy::Remove { removal, kept_for } => {
+                match self.removals.entry(removal.name.clone()) {
+                    Entry::Occupied(mut removing) => {
+                        removing.get_mut().removed_for.extend(causes);
+                        false
+                    }
                     Entry::Vacant(slot) => {
-                        slot.insert(Addition {
-                            need,
-                            added_for: causes,
+                        slot.insert(Removing {
+                            removal,
+                            kept_for,
+                            removed_for: causes,
                         });
-                        changed = true;
+                        true
                     }
-                },
-                Remedy::Hold(reason) => {
-                    for cause in causes {
-                        self.holds.insert(cause, reason.clone());
-                    }
-                    changed = true;
                 }
             }
+            Remedy::Hold(reason) => {
+                for cause in causes {
+                    self.holds.insert(cause, reason.clone());
+                }
+                true
+            }
         }
-        self.drop_needless_additions();
-        changed
     }
 
     /// The pending upgrades behind the targets an attempt blamed, leaving
@@ -637,9 +799,84 @@ impl Resolution {
             .collect()
     }
 
+    /// What to do about `with`, which conflicts with `package`: remove it,
+    /// when it is installed and may be, or hold the `causes`, the upgrades
+    /// `package` comes with. It stays when its own upgrade is the cause, or
+    /// when something needs its new build; and when it waits itself, as it
+    /// may no longer conflict once it upgrades.
+    fn clear_the_way(
+        &self,
+        package: &str,
+        with: &str,
+        causes: &BTreeSet<String>,
+        manager: &impl PackageManager,
+    ) -> Remedy {
+        let stays = causes.contains(with)
+            || self.additions.contains_key(with)
+            || self.needed.contains(with)
+            || self
+                .holds
+                .get(with)
+                .is_some_and(|reason| *reason != HoldReason::Ignored);
+        let Some(standing) = manager.standing(with).filter(|_| !stays) else {
+            return Remedy::Hold(HoldReason::Conflict {
+                package: package.to_owned(),
+                with: with.to_owned(),
+            });
+        };
+        Remedy::Remove {
+            removal: Removal {
+                name: with.to_owned(),
+                version: standing.version,
+                because: InTheWay::Conflict {
+                    with: package.to_owned(),
+                },
+            },
+            kept_for: standing.kept_for,
+        }
+    }
+
+    /// What to do about a dependency left unmet: add what satisfies it, or
+    /// hold the upgrade behind it; but when nothing satisfies it any more,
+    /// remove what needs it if that is itself obsolete, among those
+    /// `delisted`.
+    fn satisfy_or_remove(
+        &self,
+        need: &Need,
+        manager: &impl PackageManager,
+        delisted: &BTreeSet<String>,
+    ) -> Remedy {
+        let reason = match self.satisfy(need, manager) {
+            Ok(package) => {
+                return Remedy::Add {
+                    package,
+                    need: need.clone(),
+                };
+            }
+            Err(reason) => reason,
+        };
+        let name = &need.needed_by;
+        let obsolete = matches!(reason, HoldReason::MissingDependency(_))
+            && delisted.contains(name)
+            && !self.needed.contains(name);
+        match manager.standing(name).filter(|_| obsolete) {
+            Some(standing) => Remedy::Remove {
+                removal: Removal {
+                    name: name.clone(),
+                    version: standing.version,
+                    because: InTheWay::Obsolete {
+                        dependency: need.dependency.clone(),
+                    },
+                },
+                kept_for: standing.kept_for,
+            },
+            None => Remedy::Hold(reason),
+        }
+    }
+
     /// The package to add for a dependency, or why the upgrade that needs it
     /// has to wait.
-    fn satisfy(&self, need: &Need, manager: &impl PackageManager) -> Remedy {
+    fn satisfy(&self, need: &Need, manager: &impl PackageManager) -> Result<String, HoldReason> {
         let Satisfiers { exact, providers } = manager.satisfiers(&need.dependency);
         // An upgrade already in the attempt cannot be added. That one of its
         // copies satisfies the dependency means a repository later in
@@ -653,19 +890,15 @@ impl Resolution {
             )
         };
         let waits = |name: &String| self.holds.contains_key(name) || manager.ignores(name);
-        let add = |package: String| Remedy::Add {
-            package,
-            need: need.clone(),
-        };
         if let Some(exact) = exact.as_ref().filter(|name| !waits(name)) {
-            return add(exact.clone());
+            return Ok(exact.clone());
         }
         let (held, mut available): (Vec<_>, Vec<_>) = exact
             .into_iter()
             .chain(providers)
             .partition(|name| waits(name));
         let reason = match available.len() {
-            1 => return add(available.remove(0)),
+            1 => return Ok(available.remove(0)),
             0 if held.is_empty() => HoldReason::MissingDependency(need.clone()),
             0 => HoldReason::HeldDependency {
                 need: need.clone(),
@@ -676,7 +909,20 @@ impl Resolution {
                 providers: available,
             },
         };
-        Remedy::Hold(reason)
+        Err(reason)
+    }
+
+    /// The archived builds that install, each with why the build offered in
+    /// its place waits.
+    fn archived(&self, replacements: Vec<Replacement>) -> Vec<ArchivedEntry> {
+        replacements
+            .into_iter()
+            .map(|Replacement { build, fits, .. }| ArchivedEntry {
+                offered_waits: self.holds.get(&build.name).cloned(),
+                build,
+                fits,
+            })
+            .collect()
     }
 
     /// Each pending upgrade with what was decided for it, and the packages
@@ -692,6 +938,9 @@ impl Resolution {
             .collect();
         let mut entries = Vec::with_capacity(pending.len() + installs.len());
         for upgrade in pending {
+            if self.removals.contains_key(&upgrade.name) {
+                continue;
+            }
             let entry = if let Some(reason) = self.holds.remove(&upgrade.name) {
                 PlanEntry {
                     package: upgrade,
@@ -720,6 +969,7 @@ impl Resolution {
 mod tests {
     use super::{
         Attempt, MAX_ATTEMPTS, Offer, PackageManager, Pending, Problem, Replacement, Satisfiers,
+        Standing,
     };
     use crate::Error;
     use crate::plan::{ArchivedBuild, Change, Need, PendingUpgrade, Plan};
@@ -863,6 +1113,7 @@ mod tests {
             _: &BTreeMap<String, Need>,
             _: &[Replacement],
             _: &BTreeSet<String>,
+            _: &BTreeSet<String>,
         ) -> Result<Attempt, Error> {
             self.attempts += 1;
             Ok(Attempt::Refused(vec![Problem::Unmet {
@@ -872,6 +1123,10 @@ mod tests {
                 },
                 responsible: BTreeSet::from(["app".to_owned()]),
             }]))
+        }
+
+        fn standing(&self, _: &str) -> Option<Standing> {
+            None
         }
 
         fn satisfiers(&self, _: &str) -> Satisfiers {

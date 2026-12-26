@@ -183,11 +183,36 @@ TestCase {
         waitForPlan("held.plan.json");
         const message = item("setAside");
         verify(message.visible);
-        compare(message.text, "2 from the AUR wait, in case they were tampered with:<br/>"
+        compare(message.text, "2 updates wait for your approval:<br/>"
                 + "• example-helper — Its maintainer in the AUR changed from original to newcomer; " + helperLeft() + "<br/>"
                 + "• example-codec — New to this computer, needed by example-tool; installs by itself at the next update");
         item("installSetAside").trigger();
         tryCompare(mock, "calls", ["InstallSetAside(example-helper 1.1-1, example-codec 0.3-1)"]);
+    }
+
+    function test_whatIsInTheWayIsListedOrOffered() {
+        waitForPlan("removals.plan.json");
+        verify(item("removalRows").visible);
+        compare(details(backend.plan.removals),
+                ["No package needs it, and geocode-glib conflicts with it.",
+                 "No package needs it, it is no longer offered anywhere, and it needs libx264.so=148-64, which the update replaces."]);
+        compare(item("setAside").text, "1 update waits for your approval:<br/>"
+                + "• example-player — Installing it removes example-codec (installed for itself), which no other package needs");
+        item("installSetAside").trigger();
+        tryCompare(mock, "calls", ["InstallSetAside(example-player 2.0-1)"]);
+    }
+
+    function test_theLastRunSaysWhatItRemoved() {
+        waitForLastRun("removals.last-run.json");
+        const sentence = item("lastRunSentence");
+        verify(sentence.text.indexOf("Removed <a href=\"removals\">1 package</a> that was in the way.") >= 0, sentence.text);
+        compare(details(backend.lastRun.removals), ["No package needs it, and geocode-glib conflicts with it."]);
+        sentence.linkActivated("removals");
+        const dialog = item("listDialog");
+        tryCompare(dialog, "opened", true);
+        compare(dialog.sections[0].packages, backend.lastRun.removals);
+        dialog.close();
+        tryCompare(dialog, "visible", false);
     }
 
     function test_setAsideStaysAfterAFailedPasswordOrAClosedPrompt() {

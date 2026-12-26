@@ -14,6 +14,7 @@ mod gateiron;
 pub mod hardware;
 pub mod offered;
 pub mod pacman;
+mod passive;
 pub mod plan;
 pub mod planner;
 pub mod record;

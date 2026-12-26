@@ -25,7 +25,7 @@ saferupdate update [--skip-wait]  install it; --skip-wait lets new packages in e
 saferupdate schedule on [HH:MM]   update every night, at 03:00 unless given
 saferupdate schedule off
 saferupdate acknowledge           the news the plan shows is read and acted on
-saferupdate approve [PACKAGE...]  install now what waits to be trusted
+saferupdate approve [PACKAGE...]  install now what waits for your approval
 saferupdate finish [--discard]    finish an update cut short, as each start does;
                                   --discard gives up on one that cannot be finished
 ```
@@ -64,6 +64,21 @@ snapshot to start from in the boot menu is named, which
 tried again at the next start, and no update runs meanwhile; once the
 system is set right by other means, `saferupdate finish --discard` lets
 them run.
+
+An installed package can be in the way of an upgrade: what installs
+conflicts with it, and does not say it replaces it. pacman asks what to
+do; SaferUpdate removes it, saying so in the plan and in the last run,
+when it was installed only as a dependency, nothing needs it once the
+update is done, and it holds nothing but libraries, what is built
+against them, documentation and translations. So it does with one that
+neither the repositories nor the AUR have any more and that needs what
+the update replaces. When the machine may have a use for the package,
+the upgrade waits, and the window says why and offers to install it,
+which removes the package, with an administrator's password: it was
+installed for itself, it holds any other file (a program, a plugin, a
+font, a service), another package can use it, a package built elsewhere
+may link to it, or pacman's configuration keeps it (`HoldPkg`,
+`IgnorePkg`). One that is still needed stays, and the upgrade waits.
 
 Packages from the AUR update after the rest, and only once it has
 installed. Each is cloned from the AUR's git, over https, and built by

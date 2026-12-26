@@ -132,11 +132,12 @@ SPDX-License-Identifier: GPL-3.0-or-later
     </defaults>
   </action>
 
-  <!-- What it installs has not waited long enough to be trusted, so the
-       password is asked each time rather than kept from an earlier one. -->
+  <!-- What it installs has not waited long enough to be trusted, or removes
+       a package the computer may have a use for, so the password is asked
+       each time rather than kept from an earlier one. -->
   <action id="com.gateiron.saferupdate.install-set-aside">
-    <description>Install updates from the AUR before their wait ends</description>
-    <message>Authentication is required to install updates from the AUR before their wait ends.</message>
+    <description>Install updates that wait for approval</description>
+    <message>Authentication is required to install updates that wait for approval.</message>
     <defaults>
       <allow_any>auth_admin</allow_any>
       <allow_inactive>auth_admin</allow_inactive>

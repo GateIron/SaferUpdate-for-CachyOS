@@ -47,7 +47,7 @@ use crate::plan::{
     Status,
 };
 use crate::planner::{self, Local};
-use crate::record::{self, Changes, Held, LastRun, Outcome, Review};
+use crate::record::{self, Changes, Held, LastRun, Outcome, Removed, Review};
 use crate::rules::Rules;
 use crate::sources::{Acknowledged, Aur, AurPackage, Maintainers, Seen, Sources};
 use alpm::{Depend, TransFlag};
@@ -369,7 +369,7 @@ impl<'a> Update<'a> {
         }
     }
 
-    /// Installs what waited to be trusted and a person `approved`, as it
+    /// Installs what waited for approval and a person `approved`, as it
     /// was shown to them, should it wait for nothing else.
     #[must_use]
     pub fn with_approved(mut self, approved: Vec<Held>) -> Self {
@@ -602,6 +602,9 @@ struct Run<'u> {
     late_holds: Vec<Held>,
     /// What changed in each build from the AUR.
     reviews: Vec<Review>,
+    /// What a run cut short, finished by this one, removed: before it was
+    /// cut, or since.
+    removed_before: Vec<Removed>,
 }
 
 impl<'u> Run<'u> {
@@ -619,6 +622,7 @@ impl<'u> Run<'u> {
             builder: Err(Missing::Account),
             late_holds: Vec::new(),
             reviews: Vec::new(),
+            removed_before: Vec::new(),
         }
     }
 
@@ -1412,8 +1416,9 @@ impl<'u> Run<'u> {
         original: Option<&Installing>,
     ) -> Result<(), Error> {
         let path = Installing::path(&self.target.state_dir);
+        let removals = self.plan.as_ref().map_or(&[][..], Plan::removals);
         let mut installing = transaction
-            .installing(dependencies, now())
+            .installing(dependencies, removals, now())
             .map_err(|source| Error::State {
                 path: path.clone(),
                 source,
@@ -1556,6 +1561,15 @@ impl<'u> Run<'u> {
                         unfinished(config, Some(installing.started), chain(&error))
                     }
                 })?;
+                self.removed_before = installing
+                    .removes
+                    .into_iter()
+                    .map(|removal| Removed {
+                        name: removal.name,
+                        version: removal.version,
+                        because: removal.because,
+                    })
+                    .collect();
                 self.tell(format!(
                     "An update was cut short on {started}. It was finished at this start: what \
                      it was installing installed again from pacman's cache, and what follows an \
@@ -1677,11 +1691,26 @@ impl<'u> Run<'u> {
 
     /// The record of the run that ended with `result`.
     fn record(&self, started: u64, result: &Result<Outcome, Error>) -> LastRun {
-        let Changes { installed, removed } = self
+        let Changes {
+            installed,
+            mut removed,
+        } = self
             .log
             .as_ref()
             .map(|(log, start)| Changes::from_log(&read_from(log, *start)))
             .unwrap_or_default();
+        for removal in self.plan.iter().flat_map(Plan::removals) {
+            if let Some(gone) = removed.iter_mut().find(|gone| gone.name == removal.name) {
+                gone.because = Some(removal.because.clone());
+            }
+        }
+        // The log since this run started has none of what went before.
+        removed.retain(|gone| {
+            let mut before = self.removed_before.iter();
+            before.all(|before| before.name != gone.name)
+        });
+        removed.extend(self.removed_before.iter().cloned());
+        removed.sort_by(|a, b| a.name.cmp(&b.name));
         let outcome = match result {
             Ok(outcome) => *outcome,
             Err(Error::Cancelled) => Outcome::Cancelled,
@@ -1696,25 +1725,7 @@ impl<'u> Run<'u> {
         let held = self
             .plan
             .iter()
-            .flat_map(|plan| {
-                let packages = plan
-                    .packages()
-                    .iter()
-                    .map(|entry| (&entry.package.name, &entry.package.version, &entry.status));
-                let foreign = plan
-                    .foreign()
-                    .iter()
-                    .map(|entry| (&entry.update.name, &entry.update.version, &entry.status));
-                packages.chain(foreign)
-            })
-            .filter_map(|(name, version, status)| match status {
-                Status::Hold { reason } => Some(Held {
-                    name: name.clone(),
-                    version: version.clone(),
-                    reason: reason.clone(),
-                }),
-                Status::Install => None,
-            })
+            .flat_map(Plan::held)
             .chain(self.late_holds.iter().cloned())
             .collect();
         let archived = self

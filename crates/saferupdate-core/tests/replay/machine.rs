@@ -33,7 +33,7 @@ use saferupdate_core::plan::{
 };
 use saferupdate_core::planner::{
     self, Attempt, InstalledBuild, Kept, Local, Offer, PackageManager, Pending, Relations,
-    Replacement, Satisfiers,
+    Replacement, Satisfiers, Standing,
 };
 use saferupdate_core::rules::Rules;
 use saferupdate_core::sources::{
@@ -351,6 +351,7 @@ impl PackageManager for Offered {
         _: &BTreeMap<String, Need>,
         _: &[Replacement],
         _: &BTreeSet<String>,
+        _: &BTreeSet<String>,
     ) -> Result<Attempt, Error> {
         Ok(Attempt::Accepted(
             self.pending
@@ -360,6 +361,10 @@ impl PackageManager for Offered {
                 .map(|offer| offer.package.clone())
                 .collect(),
         ))
+    }
+
+    fn standing(&self, _: &str) -> Option<Standing> {
+        None
     }
 
     fn satisfiers(&self, _: &str) -> Satisfiers {

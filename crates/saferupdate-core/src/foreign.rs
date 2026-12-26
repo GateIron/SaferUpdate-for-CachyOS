@@ -88,6 +88,9 @@ pub(crate) struct Found {
     /// built again, by name, and why.
     pub held: BTreeMap<String, HoldReason>,
     pub warnings: Vec<String>,
+    /// The installed packages that no repository has and the AUR, which was
+    /// read, does not have either.
+    pub delisted: BTreeSet<String>,
 }
 
 /// The updates to the foreign packages `pending` keeps, by what the AUR
@@ -146,6 +149,7 @@ pub(crate) fn updates(
                     kept.name
                 ));
             }
+            found.delisted.insert(kept.name.clone());
             continue;
         };
         if !builds_safely(answer, &mut found.warnings) {

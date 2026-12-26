@@ -6,7 +6,7 @@
 //! describes, for the update window to show.
 
 use crate::atomic;
-use crate::plan::{ArchivedBuild, HoldReason};
+use crate::plan::{ArchivedBuild, HoldReason, InTheWay};
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -113,6 +113,10 @@ pub struct Removed {
     pub name: String,
     /// The version it had.
     pub version: String,
+    /// How it was in the way of what installed, unless a package that
+    /// installed replaces it. A record from before this was kept has none.
+    #[serde(default)]
+    pub because: Option<InTheWay>,
 }
 
 /// A package that waited.
@@ -146,8 +150,7 @@ impl LastRun {
         }
     }
 
-    /// What waited until it can be trusted, which a person may install
-    /// sooner.
+    /// What a person may install though it waited.
     #[must_use]
     pub fn set_aside(&self) -> Vec<Held> {
         self.held
@@ -188,6 +191,7 @@ impl Changes {
                     removed.entry(name.to_owned()).or_insert_with(|| Removed {
                         name: name.to_owned(),
                         version: version.to_owned(),
+                        because: None,
                     });
                 }
                 Some(Change::Installed {
@@ -285,7 +289,8 @@ mod tests {
             changes.removed,
             [Removed {
                 name: "libold".to_owned(),
-                version: "0.9-1".to_owned()
+                version: "0.9-1".to_owned(),
+                because: None,
             }]
         );
         assert_eq!(

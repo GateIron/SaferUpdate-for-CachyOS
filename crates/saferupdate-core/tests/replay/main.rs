@@ -18,12 +18,14 @@ mod corpus;
 mod machine;
 mod news;
 mod news_corpus;
+mod recorded;
 
 use alpm::vercmp;
 use corpus::Corpus;
 use jiff::Timestamp;
 use jiff::civil::{Date, date};
-use machine::{ARCHIVED_BUILDS, EVERYTHING_ELSE, Night, nights, replay};
+use machine::{EVERYTHING_ELSE, Night, nights, replay};
+use recorded::ARCHIVED_BUILDS;
 use saferupdate_core::plan::{HoldReason, Status};
 use saferupdate_core::rules::Rules;
 use std::cmp::Ordering;
@@ -230,12 +232,10 @@ fn only_the_base_of_the_system_holds_everything() {
 /// in the repositories or among the archive's last three, with no open
 /// report naming it, counted from when it was offered. It waits its 14 days,
 /// and a series of glibc, systemd or mkinitcpio can hold everything until
-/// the next install, at most 8 days later, so 22 at most. The year's
-/// longest is 21 days, to 2026-01-09; the walkback that missed a kernel
-/// fitting a driver that qualified reached 32 by 2026-08-27. Builds an open
-/// report names wait while it is open, which this leaves out: #720 named
-/// 6.19.0-1 to 6.19.3-1, by their series, from 2026-02-20 to 2026-03-27,
-/// leaving the kernel 42 days behind its first newer build on 2026-03-14.
+/// the next install, at most 8 days later, so 22 at most. A walkback that
+/// left the driver's 32-bit libraries behind, which need its exact version,
+/// would take longer. Builds an open report names wait while it is open,
+/// which this leaves out.
 #[test]
 fn how_long_the_kernel_goes_without_a_newer_build_it_could_have() {
     let rules = Rules::default();

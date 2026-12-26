@@ -9,7 +9,9 @@
 //! dependency on the machine holds once the upgrade is done, and the rules,
 //! applied again to what still waits, hold none of those that install. An
 //! NVIDIA module requires its exact driver version, so a kernel takes a
-//! build whose module fits the driver installed with it.
+//! build whose module fits the driver installed with it. The driver's 32-bit
+//! libraries require its exact version too and are built apart from it, so
+//! an archived driver brings their archived build with it.
 //!
 //! The packages named in the rules choose first, then the kernels: the
 //! driver takes its newest build that every kernel has a build to fit, and
@@ -31,9 +33,19 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// A boot package that waits, first, with the packages built from the same
 /// source, and what they could install, in order of preference.
-struct Unit<'g, 'a> {
-    members: Vec<&'g Node<'a>>,
+struct Unit<'g> {
+    members: Vec<&'g Node<'g>>,
     choices: Vec<Choice>,
+}
+
+/// An archived build to install in place of the one `node` offers.
+struct Taken<'g> {
+    node: &'g Node<'g>,
+    kept: ArchivedBuild,
+    build: Build,
+    /// What it and the builds from the same source need of the packages
+    /// named in the rules.
+    fits: Vec<String>,
 }
 
 /// What a unit can install.
@@ -62,7 +74,7 @@ impl BootRules {
     ) -> Decisions {
         let mut decided = nominated.clone();
         expand(&mut decided, &Keeps::new());
-        let units: Vec<Unit<'_, '_>> = self
+        let units: Vec<Unit<'_>> = self
             .units(graph, &decided)
             .into_iter()
             .map(|members| Unit {
@@ -79,7 +91,7 @@ impl BootRules {
             nominated,
             decided: &decided,
             expand: &expand,
-            named: &self.packages,
+            rules: self,
         };
         // In order of preference, the first unit's turning slowest, up to
         // staying everywhere, which is what the rules decided without the
@@ -88,7 +100,7 @@ impl BootRules {
         let stays: Vec<usize> = counts.iter().map(|count| count - 1).collect();
         let mut choice = vec![0; units.len()];
         while choice != stays {
-            let chosen: Vec<(&Unit<'_, '_>, &Choice)> = units
+            let chosen: Vec<(&Unit<'_>, &Choice)> = units
                 .iter()
                 .zip(&choice)
                 .map(|(unit, &index)| (unit, &unit.choices[index]))
@@ -108,14 +120,14 @@ impl BootRules {
     /// The boot packages that wait, each with the packages built from the
     /// same source: the packages named first, in that order, then the
     /// kernels.
-    fn units<'g, 'a>(
+    fn units<'g>(
         &self,
-        graph: &'g Graph<'a>,
+        graph: &'g Graph<'g>,
         holds: &BTreeMap<String, HoldReason>,
-    ) -> Vec<Vec<&'g Node<'a>>> {
+    ) -> Vec<Vec<&'g Node<'g>>> {
         // A driver that no longer supports the machine's card waits
         // whatever its build.
-        let mut leaders: Vec<&Node<'a>> = graph
+        let mut leaders: Vec<&Node<'g>> = graph
             .nodes()
             .filter(|node| {
                 self.starts_machine(node)
@@ -134,13 +146,7 @@ impl BootRules {
         leaders
             .into_iter()
             .filter(|leader| bases.insert(&leader.offer().relations.base))
-            .map(|leader| {
-                let base = &leader.offer().relations.base;
-                let siblings = graph.nodes().filter(|node| {
-                    &node.offer().relations.base == base && node.name() != leader.name()
-                });
-                std::iter::once(leader).chain(siblings).collect::<Vec<_>>()
-            })
+            .map(|leader| graph.built_together(leader))
             .filter(|members| {
                 members
                     .iter()
@@ -164,21 +170,24 @@ impl BootRules {
         if self.qualifies(&offered.version, offered.build_date, issues, now) {
             choices.push(Choice::Offered);
         }
-        let archived = self.archived(members, issues, archive, now);
-        choices.extend(archived.into_iter().map(Choice::Archived));
+        // The archive's date stands for an archived build's release, in its
+        // wait and in which series reports were opened after it.
+        let qualifying = self
+            .archived(members, archive)
+            .into_iter()
+            .filter(|builds| self.qualifies(&builds[0].version, builds[0].published, issues, now));
+        choices.extend(qualifying.map(Choice::Archived));
         choices.push(Choice::Stay);
         choices
     }
 
-    /// The archived builds that could install in place of a unit, newest
-    /// first: newer than the one installed, qualifying, and kept for every
+    /// The archived builds of packages built from the same source, newest
+    /// first: newer than the first one's installed, and kept for every
     /// member.
     fn archived(
         &self,
         members: &[&Node<'_>],
-        issues: &[Issue],
         archive: &mut dyn Archive,
-        now: i64,
     ) -> Vec<Vec<ArchivedBuild>> {
         let leader = members[0];
         let repository = &leader.offer().package.repository;
@@ -195,17 +204,12 @@ impl BootRules {
         else {
             return Vec::new();
         };
-        // The archive's date stands for an archived build's release, in its
-        // wait and in which series reports were opened after it.
-        let mut qualifying: Vec<&ArchivedBuild> = kept[0]
+        let mut newer: Vec<&ArchivedBuild> = kept[0]
             .iter()
-            .filter(|build| {
-                vercmp(build.version.as_str(), installed) == Ordering::Greater
-                    && self.qualifies(&build.version, build.published, issues, now)
-            })
+            .filter(|build| vercmp(build.version.as_str(), installed) == Ordering::Greater)
             .collect();
-        qualifying.sort_by(|a, b| vercmp(b.version.as_str(), a.version.as_str()));
-        qualifying
+        newer.sort_by(|a, b| vercmp(b.version.as_str(), a.version.as_str()));
+        newer
             .into_iter()
             .filter_map(|build| {
                 kept.iter()
@@ -244,16 +248,16 @@ impl ArchivedBuilds<'_> {
 
 /// What every combination of choices is decided from: the packages
 /// `nominated`, what the rules `decided` from them, how `expand` adds to
-/// what waits, and the packages `named` in the rules.
+/// what waits, and the boot `rules`.
 struct Walk<'w, E> {
     graph: &'w Graph<'w>,
     nominated: &'w BTreeMap<String, HoldReason>,
     decided: &'w BTreeMap<String, HoldReason>,
     expand: &'w E,
-    named: &'w [String],
+    rules: &'w BootRules,
 }
 
-impl<E: Fn(&mut BTreeMap<String, HoldReason>, &Keeps<'_>)> Walk<'_, E> {
+impl<'w, E: Fn(&mut BTreeMap<String, HoldReason>, &Keeps<'_>)> Walk<'w, E> {
     /// What the rules decide when each unit takes its choice in `chosen`,
     /// or nothing when that does not fit. A unit that takes the builds
     /// offered waits no longer, nor does what waited only for it; the
@@ -263,12 +267,13 @@ impl<E: Fn(&mut BTreeMap<String, HoldReason>, &Keeps<'_>)> Walk<'_, E> {
     /// module fits.
     fn decide(
         &self,
-        chosen: &[(&Unit<'_, '_>, &Choice)],
+        chosen: &[(&Unit<'w>, &Choice)],
         builds: &mut ArchivedBuilds<'_>,
     ) -> Option<Decisions> {
         let mut holds = self.nominated.clone();
         let mut released = Vec::new();
-        let mut archived = Vec::new();
+        let mut taken = Vec::new();
+        let mut waiting: Vec<&Node<'_>> = Vec::new();
         for &(unit, choice) in chosen {
             match choice {
                 Choice::Offered => {
@@ -276,62 +281,49 @@ impl<E: Fn(&mut BTreeMap<String, HoldReason>, &Keeps<'_>)> Walk<'_, E> {
                     continue;
                 }
                 Choice::Archived(from_archive) => {
-                    let read = unit
-                        .members
-                        .iter()
-                        .zip(from_archive)
-                        .map(|(&member, kept)| Some((member, kept, builds.read(kept)?.clone())))
-                        .collect::<Option<Vec<_>>>()?;
-                    let mut fits: Vec<String> = read
-                        .iter()
-                        .flat_map(|(_, _, build)| build.depends())
-                        .filter(|dependency| {
-                            self.named.iter().any(|name| name == dependency.name())
-                        })
-                        .map(ToString::to_string)
-                        .collect();
-                    fits.sort();
-                    fits.dedup();
-                    archived.extend(
-                        read.into_iter()
-                            .map(|(member, kept, build)| (member, kept, build, fits.clone())),
-                    );
+                    taken.extend(self.take(&unit.members, from_archive, builds)?);
                 }
                 Choice::Stay => {}
             }
-            for member in &unit.members {
-                let name = member.name();
-                let reason = self
-                    .decided
-                    .get(name)
-                    .expect("a unit is made only of packages the rules decided wait");
-                holds
-                    .entry(name.to_owned())
-                    .or_insert_with(|| reason.clone());
-            }
+            waiting.extend(&unit.members);
         }
-        let keeps: Keeps<'_> = archived
+        let followers = self.followers(&taken, builds)?;
+        waiting.extend(followers.iter().map(|follower| follower.node));
+        taken.extend(followers);
+        for node in waiting {
+            let name = node.name();
+            let reason = self.decided.get(name)?;
+            holds
+                .entry(name.to_owned())
+                .or_insert_with(|| reason.clone());
+        }
+        let keeps: Keeps<'_> = taken
             .iter()
-            .map(|(node, _, build, _)| (node.name(), build))
+            .map(|taken| (taken.node.name(), &taken.build))
             .collect();
         (self.expand)(&mut holds, &keeps);
         if released.iter().any(|node| holds.contains_key(node.name())) {
             return None;
         }
-        let changed: Vec<(&Node<'_>, &Build)> = archived
+        let changed: Vec<(&Node<'_>, &Build)> = taken
             .iter()
-            .map(|(node, _, build, _)| (*node, build))
+            .map(|taken| (taken.node, &taken.build))
             .chain(released.iter().map(|&node| (node, node.offered())))
             .collect();
         if !fits(self.graph, &holds, &changed) {
             return None;
         }
-        let archived = archived
-            .iter()
-            .map(|(_, kept, build, fits)| Replacement {
-                build: (*kept).clone(),
-                provides: build.provides().iter().map(ToString::to_string).collect(),
-                fits: fits.clone(),
+        let archived = taken
+            .into_iter()
+            .map(|taken| Replacement {
+                build: taken.kept,
+                provides: taken
+                    .build
+                    .provides()
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect(),
+                fits: taken.fits,
             })
             .collect();
         Some(Decisions {
@@ -339,6 +331,82 @@ impl<E: Fn(&mut BTreeMap<String, HoldReason>, &Keeps<'_>)> Walk<'_, E> {
             archived,
             warnings: Vec::new(),
         })
+    }
+
+    /// The archived build of each of `members`, which are built from the
+    /// same source, or nothing when one cannot be read.
+    fn take(
+        &self,
+        members: &[&'w Node<'w>],
+        from_archive: &[ArchivedBuild],
+        builds: &mut ArchivedBuilds<'_>,
+    ) -> Option<Vec<Taken<'w>>> {
+        let read = members
+            .iter()
+            .zip(from_archive)
+            .map(|(&node, kept)| Some((node, kept, builds.read(kept)?.clone())))
+            .collect::<Option<Vec<_>>>()?;
+        let mut fits: Vec<String> = read
+            .iter()
+            .flat_map(|(_, _, build)| build.depends())
+            .filter(|dependency| self.rules.names(dependency.name()))
+            .map(ToString::to_string)
+            .collect();
+        fits.sort();
+        fits.dedup();
+        let taken = read.into_iter().map(|(node, kept, build)| Taken {
+            node,
+            kept: kept.clone(),
+            build,
+            fits: fits.clone(),
+        });
+        Some(taken.collect())
+    }
+
+    /// The archived builds that come with those `taken`, of packages that
+    /// require one of them at its exact version, from a source of their
+    /// own, and fit it neither as installed nor as offered. Nothing when one
+    /// has no build that fits. A kernel's module is not among them: its
+    /// kernel chooses a build itself, by the days it has been out.
+    fn followers(
+        &self,
+        taken: &[Taken<'w>],
+        builds: &mut ArchivedBuilds<'_>,
+    ) -> Option<Vec<Taken<'w>>> {
+        let fits = |build: &Build| {
+            taken
+                .iter()
+                .all(|taken| build.pins_fit(taken.node.name(), &taken.build))
+        };
+        let mut followers: Vec<Taken<'w>> = Vec::new();
+        for node in self.graph.nodes() {
+            let chosen = taken
+                .iter()
+                .chain(&followers)
+                .any(|taken| taken.node.name() == node.name());
+            if chosen || fits(node.offered()) || node.installed().is_none_or(fits) {
+                continue;
+            }
+            let members = self.graph.built_together(node);
+            if members
+                .iter()
+                .any(|member| self.rules.starts_machine(member))
+            {
+                return None;
+            }
+            // Not asked how long they have been out, nor about reports: their
+            // pin leaves no other build, and the driver they come with has
+            // qualified. Whether they fit the machine, `fits` checks with
+            // the rest.
+            let follower = self
+                .rules
+                .archived(&members, builds.archive)
+                .iter()
+                .filter_map(|from_archive| self.take(&members, from_archive, builds))
+                .find(|members| members.iter().all(|member| fits(&member.build)))?;
+            followers.extend(follower);
+        }
+        Some(followers)
     }
 }
 
@@ -365,21 +433,26 @@ fn fits(
             providers.entry(answers_to).or_default().push(index);
         }
     }
-    // A dependency nothing on the machine answers to is new to it, which
-    // installing the build brings in from the repositories, or fails to.
     let holds_for = |dependency: &Dep| {
-        providers.get(dependency.name()).is_none_or(|indices| {
+        providers.get(dependency.name()).is_some_and(|indices| {
             indices.iter().any(|&index| {
                 let (name, build) = after[index];
                 build.satisfies(name, dependency)
             })
         })
     };
+    // A dependency of a changed build that nothing on the machine answers to
+    // is new to it, which installing the build brings in from the
+    // repositories, or fails to. Of any other package, it is one the change
+    // broke.
+    let is_new = |dependency: &Dep| !providers.contains_key(dependency.name());
     let (others, changed_builds) = after.split_at(after.len() - changed.len());
-    if !changed_builds
-        .iter()
-        .all(|(_, build)| build.depends().iter().all(|depend| holds_for(depend)))
-    {
+    if !changed_builds.iter().all(|(_, build)| {
+        build
+            .depends()
+            .iter()
+            .all(|depend| is_new(depend) || holds_for(depend))
+    }) {
         return false;
     }
     let mut affected: HashSet<&str> = HashSet::new();

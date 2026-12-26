@@ -440,15 +440,10 @@ impl History for ArchHistory {
         let Self { http, read, .. } = self;
         read.entry(package.to_owned())
             .or_insert_with(|| match http.get(&directory, &[]) {
-                Ok(response) => Ok(autoindex_listing(&String::from_utf8_lossy(&response.body))
-                    .into_iter()
-                    .filter_map(|listed| {
-                        Some(Published {
-                            version: version_of(&listed.file, package)?,
-                            date: listed.date,
-                        })
-                    })
-                    .collect()),
+                Ok(response) => Ok(published_in(
+                    &String::from_utf8_lossy(&response.body),
+                    package,
+                )),
                 Err(Failure::NotFound) => Ok(Vec::new()),
                 Err(failure) => Err(failure.at(&directory)),
             })
@@ -850,9 +845,7 @@ impl Listed {
     /// A package file listed with a link and a date in UTC in `format`.
     fn new(href: &str, date: &str, format: &str) -> Option<Self> {
         let file = percent_decode(href)?;
-        if !file.ends_with(".pkg.tar.zst") {
-            return None;
-        }
+        uncompressed(&file)?;
         let date = DateTime::strptime(format, date.trim()).ok()?;
         Some(Self {
             href: href.to_owned(),
@@ -891,11 +884,32 @@ fn autoindex_listing(html: &str) -> Vec<Listed> {
         .collect()
 }
 
+/// The versions of `package` in its directory of Arch's archive.
+pub(crate) fn published_in(html: &str, package: &str) -> Vec<Published> {
+    autoindex_listing(html)
+        .into_iter()
+        .filter_map(|listed| {
+            Some(Published {
+                version: version_of(&listed.file, package)?,
+                date: listed.date,
+            })
+        })
+        .collect()
+}
+
+/// A package file's name without `.pkg.tar.zst`, or none for any other file,
+/// a signature included. Avoid asking for zstd alone: were Arch to compress
+/// its packages another way, as it once did, a series would be dated from the
+/// build offered, and wait again with each new one.
+fn uncompressed(file: &str) -> Option<&str> {
+    let (name, compression) = file.split_once(".pkg.tar.")?;
+    (compression != "sig" && !compression.contains('.')).then_some(name)
+}
+
 /// The version in the name of a package file, `name-pkgver-pkgrel-arch`, if
 /// it is a build of `package`.
 fn version_of(file: &str, package: &str) -> Option<String> {
-    let rest = file
-        .strip_suffix(".pkg.tar.zst")?
+    let rest = uncompressed(file)?
         .strip_prefix(package)?
         .strip_prefix('-')?;
     let mut fields = rest.rsplitn(3, '-');
@@ -1463,7 +1477,8 @@ mod tests {
     use super::{
         Failure, Headers, Http, KeptPage, Listed, Page, Pages, PkgInfo, PkgInfoReader, Response,
         autoindex_listing, fancy_listing, forget_other_releases, next_link, parse_aur_answer,
-        parse_issues, parse_rss, percent_decode, percent_encode, version_of, without_tags,
+        parse_issues, parse_rss, percent_decode, percent_encode, uncompressed, version_of,
+        without_tags,
     };
     use crate::planner::Relations;
     use crate::sources::Issue;
@@ -1680,6 +1695,20 @@ mod tests {
         assert_eq!(versions, ["6.32.0-1", "6.32.0-2", "6.33.0-1"]);
         // 13-Dec-2026 14:44 UTC
         assert_eq!(listed[2].date, 1_797_173_040);
+    }
+
+    #[test]
+    fn a_package_file_is_told_from_its_signature_however_it_is_compressed() {
+        assert_eq!(
+            uncompressed("mesa-1-1-any.pkg.tar.zst"),
+            Some("mesa-1-1-any")
+        );
+        assert_eq!(
+            uncompressed("mesa-1-1-any.pkg.tar.xz"),
+            Some("mesa-1-1-any")
+        );
+        assert_eq!(uncompressed("mesa-1-1-any.pkg.tar.xz.sig"), None);
+        assert_eq!(uncompressed("mesa-1-1-any.pkg.tar.sig"), None);
     }
 
     #[test]

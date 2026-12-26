@@ -385,6 +385,27 @@
       ]
     },
     {
+      "name": "lib32-nvidia-utils",
+      "repository": "cachyos-v3",
+      "builds": [
+        {"version":"580.95.05-2","built":"2025-09-30T15:45:24Z","offered":"2025-09-30T15:45:24Z","base":"lib32-nvidia-utils","depends":["nvidia-utils=580.95.05"]},
+        {"version":"580.105.08-2","built":"2025-11-04T16:23:45Z","offered":"2025-11-04T16:23:45Z","base":"lib32-nvidia-utils","depends":["nvidia-utils=580.105.08"]},
+        {"version":"580.119.02-2","built":"2025-12-11T21:33:26Z","offered":"2025-12-11T21:33:26Z","base":"lib32-nvidia-utils","depends":["nvidia-utils=580.119.02"]},
+        {"version":"590.48.01-2","built":"2025-12-18T16:48:18Z","offered":"2025-12-18T16:48:18Z","base":"lib32-nvidia-utils","depends":["nvidia-utils=590.48.01"]},
+        {"version":"595.45.04-2","built":"2026-03-12T16:05:43Z","offered":"2026-03-12T16:05:43Z","base":"lib32-nvidia-utils","depends":["nvidia-utils=595.45.04"]},
+        {"version":"595.58.03-1","built":"2026-03-24T14:54:36Z","offered":"2026-03-24T14:54:36Z","base":"lib32-nvidia-utils","depends":["nvidia-utils=595.58.03"]},
+        {"version":"595.71.05-1","built":"2026-04-29T07:56:13Z","offered":"2026-04-29T07:56:13Z","base":"lib32-nvidia-utils","depends":["nvidia-utils=595.71.05"]},
+        {"version":"610.43.02-1","built":"2026-05-28T10:42:15Z","offered":"2026-05-28T10:42:15Z","base":"lib32-nvidia-utils","depends":["nvidia-utils=610.43.02"]},
+        {"version":"610.43.03-1","built":"2026-07-07T14:29:59Z","offered":"2026-07-07T14:29:59Z","base":"lib32-nvidia-utils","depends":["nvidia-utils=610.43.03"]},
+        {"version":"610.57.04-1","built":"2026-08-03T17:24:04Z","offered":"2026-08-03T17:24:04Z","base":"lib32-nvidia-utils","depends":["nvidia-utils=610.57.04"]},
+        {"version":"615.71.09-1","built":"2026-09-10T16:40:56Z","offered":"2026-09-10T16:40:56Z","base":"lib32-nvidia-utils","depends":["nvidia-utils=615.71.09"]},
+        {"version":"615.78.08-1","built":"2026-10-08T14:35:45Z","offered":"2026-10-08T14:35:45Z","base":"lib32-nvidia-utils","depends":["nvidia-utils=615.78.08"]},
+        {"version":"620.70.06-1","built":"2026-11-05T08:50:58Z","offered":"2026-11-05T08:50:58Z","base":"lib32-nvidia-utils","depends":["nvidia-utils=620.70.06"]},
+        {"version":"620.73.04-1","built":"2026-11-18T16:17:01Z","offered":"2026-11-18T16:17:01Z","base":"lib32-nvidia-utils","depends":["nvidia-utils=620.73.04"]},
+        {"version":"620.85.02-1","built":"2026-12-02T08:49:00Z","offered":"2026-12-02T08:49:00Z","base":"lib32-nvidia-utils","depends":["nvidia-utils=620.85.02"]}
+      ]
+    },
+    {
       "name": "glibc",
       "repository": "core",
       "uploaded": [

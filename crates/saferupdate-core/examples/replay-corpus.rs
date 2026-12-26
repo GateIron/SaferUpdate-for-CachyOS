@@ -1,8 +1,9 @@
 // SPDX-FileCopyrightText: 2026 GateIron, LLC
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Writes the corpus that `tests/replay` replays: about a year of releases
-//! for one desktop, each fact read from where it is kept.
+//! Writes the corpus that `tests/replay` replays, about a year of releases
+//! for one desktop, or a corpus of the same desktop over other years, for
+//! `examples/replay-years.rs`. Each fact is read from where it is kept.
 //!
 //! - Arch's packages: each version and when it was uploaded, from Arch's
 //!   archive (`/packages/`), read as the release rule reads it. Each
@@ -10,7 +11,9 @@
 //!   reads an archived build's. When each build reached the stable
 //!   repositories, from the archive's daily snapshots (`/repos/`): the
 //!   first day it was no longer in a testing, staging or unstable
-//!   repository.
+//!   repository. From May 2023 to May 2024 the snapshots lack the testing and
+//!   staging repositories, and a build that passed through them then counts
+//!   from its upload.
 //! - CachyOS's kernels and NVIDIA driver: CachyOS keeps no history of its
 //!   repositories, and its archive keeps only the last three builds
 //!   replaced. So each version is dated by the commit that set it in its
@@ -27,43 +30,75 @@
 //! cargo run -p saferupdate-core --example replay-corpus -- ~/.cache/saferupdate-corpus
 //! ```
 //!
+//! For other years, name the first and last day to record and the file to
+//! write, such as `2021-10-01 2022-12-10 /var/tmp/2022.json`. CachyOS's
+//! kernels begin in October 2021, and its own NVIDIA driver in May 2024.
+//!
 //! Empty the directory to read the tracker afresh.
 
 // The corpus's types are the replay's, so that what is written is what it
 // reads; an example cannot import from a test target.
 #[path = "../tests/replay/corpus.rs"]
 mod corpus;
+mod fetcher;
 
 use alpm::{Alpm, SigLevel, vercmp};
 use corpus::{Build, Corpus, Issue, Package, Tracker, Uploaded};
-use curl::easy::{Easy, List};
-use jiff::Timestamp;
+use fetcher::{ARCH_ARCHIVE, Fetcher};
 use jiff::civil::{Date, Time, date};
 use jiff::tz::TimeZone;
+use jiff::{Timestamp, ToSpan};
 use saferupdate_core::rules::Rules;
 use saferupdate_core::sources::Published;
-use saferupdate_core::web::{PkgInfo, PkgInfoReader, Web};
+use saferupdate_core::web::Web;
 use serde::{Deserialize, Serialize};
 use serde_json::ser::Formatter;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::error::Error;
 use std::io::{self, Write};
-use std::path::{Path, PathBuf};
 use std::{env, fs};
 
 type Result<T, E = Box<dyn Error>> = std::result::Result<T, E>;
 
-/// The first day whose state the corpus records, two months before the
-/// replay's first night so that every package's build then is known.
-const FIRST_DAY: Date = date(2025, 10, 1);
+/// The days whose state a corpus records.
+#[derive(Clone, Copy)]
+struct Days {
+    first: Date,
+    last: Date,
+}
 
-/// The last day it records, the day after the replay's last night.
-const LAST_DAY: Date = date(2026, 12, 10);
+impl Days {
+    /// The days of the replay in `tests/replay`, from two months before its
+    /// first night, so that every package's build then is known, to the day
+    /// after its last.
+    const TESTED: Self = Self {
+        first: date(2025, 10, 1),
+        last: date(2026, 12, 10),
+    };
 
-/// The first upload in each package's history: a series that began before
-/// the replay's first night has to be dated from its first build.
-const HISTORY_FROM: Date = date(2025, 1, 1);
+    /// When they begin, in seconds since the Unix epoch.
+    fn start(self) -> i64 {
+        start_of(self.first)
+    }
+
+    /// When they are over, in seconds since the Unix epoch.
+    fn end(self) -> Result<i64> {
+        Ok(start_of(self.last.tomorrow()?))
+    }
+
+    /// The first upload in each package's history: a series that began
+    /// before the replay's first night has to be dated from its first build.
+    fn history_start(self) -> Result<i64> {
+        Ok(start_of(self.first.checked_sub(9.months())?))
+    }
+
+    fn iter(self) -> impl Iterator<Item = Date> {
+        self.first
+            .series(1.day())
+            .take_while(move |day| *day <= self.last)
+    }
+}
 
 /// The desktop replayed: KDE Plasma on CachyOS, with Intel or AMD graphics
 /// beside an NVIDIA card, and both of CachyOS's kernels. Arch's packages,
@@ -119,39 +154,74 @@ const ARCH_PACKAGES: &[(&str, &str, &str)] = &[
 const KERNELS: &[&str] = &["linux-cachyos", "linux-cachyos-lts"];
 const KERNEL_SOURCES: &str = "CachyOS/linux-cachyos";
 
-/// CachyOS's NVIDIA driver, which the modules require at its exact version.
+/// CachyOS's NVIDIA driver, which the modules require at its exact version,
+/// and so do its 32-bit libraries, which games use.
 const DRIVER: &str = "nvidia-utils";
-const DRIVER_SOURCES: (&str, &str) = ("CachyOS/CachyOS-PKGBUILDS", "nvidia/nvidia-utils/PKGBUILD");
+const LIB32_DRIVER: &str = "lib32-nvidia-utils";
+const DRIVER_SOURCES: &str = "CachyOS/CachyOS-PKGBUILDS";
 
 const CACHYOS_REPOSITORY: &str = "cachyos-v3";
 
 const TRACKER: &str = "CachyOS/linux-cachyos";
 
-/// The repositories a build passes through before Arch's stable ones.
-const UNSTABLE_REPOSITORIES: &[&str] = &[
-    "core-staging",
-    "core-testing",
-    "extra-staging",
-    "extra-testing",
-    "kde-unstable",
-    "gnome-unstable",
-];
-
-const ARCH_ARCHIVE: &str = "https://archive.archlinux.org";
+/// The repositories a build passes through before Arch's stable ones on
+/// `day`, of those the archive has. Arch renamed them in May 2023, as it
+/// merged `community` into `extra`, and the archive did not keep them again
+/// until a year later.
+fn unstable_repositories(day: Date) -> impl Iterator<Item = &'static str> {
+    const RENAMED: Date = date(2023, 5, 20);
+    const KEPT_AGAIN: Date = date(2024, 5, 5);
+    let staged: &[&str] = if day < RENAMED {
+        &[
+            "staging",
+            "testing",
+            "community-staging",
+            "community-testing",
+        ]
+    } else if day < KEPT_AGAIN {
+        &[]
+    } else {
+        &[
+            "core-staging",
+            "core-testing",
+            "extra-staging",
+            "extra-testing",
+        ]
+    };
+    ["kde-unstable", "gnome-unstable"]
+        .iter()
+        .chain(staged)
+        .copied()
+}
 
 /// The hour, UTC, around which the archive takes each day's snapshot.
 const SNAPSHOT_HOUR: i64 = 12;
 
 fn main() -> Result<()> {
-    let cache = env::args_os()
-        .nth(1)
-        .map(PathBuf::from)
-        .ok_or("usage: replay-corpus <directory to keep what is read in>")?;
-    fs::create_dir_all(&cache)?;
-    let mut fetcher = Fetcher::new(cache);
+    const USAGE: &str = "usage: replay-corpus <directory to keep what is read in> \
+                         [<first day> <last day> <file to write>]";
+    let arguments: Vec<String> = env::args().skip(1).collect();
+    let (cache, days, path) = match arguments.as_slice() {
+        [cache] => (
+            cache,
+            Days::TESTED,
+            concat!(env!("CARGO_MANIFEST_DIR"), "/tests/replay/corpus.json"),
+        ),
+        [cache, first, last, path] => (
+            cache,
+            Days {
+                first: first.parse()?,
+                last: last.parse()?,
+            },
+            path.as_str(),
+        ),
+        _ => return Err(USAGE.into()),
+    };
+    fs::create_dir_all(cache)?;
+    let mut fetcher = Fetcher::new(cache.into());
 
-    let mut packages = cachyos_packages(&mut fetcher)?;
-    let unstable = Unstable::read(&mut fetcher)?;
+    let mut packages = cachyos_packages(&mut fetcher, days)?;
+    let unstable = Unstable::read(&mut fetcher, days)?;
     let mut web = Web::new(&Rules::default());
     for &(name, repository, architecture) in ARCH_PACKAGES {
         eprintln!("{name}");
@@ -159,6 +229,7 @@ fn main() -> Result<()> {
             &mut fetcher,
             &mut web,
             &unstable,
+            days,
             name,
             repository,
             architecture,
@@ -169,11 +240,10 @@ fn main() -> Result<()> {
         packages,
         tracker: Tracker {
             repository: TRACKER.to_owned(),
-            issues: issues(&mut fetcher)?,
+            issues: issues(&mut fetcher, days)?,
         },
     };
 
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/replay/corpus.json");
     let mut json = Vec::new();
     corpus.serialize(&mut serde_json::Serializer::with_formatter(
         &mut json,
@@ -191,12 +261,13 @@ fn arch_package(
     fetcher: &mut Fetcher,
     web: &mut Web,
     unstable: &Unstable,
+    days: Days,
     name: &str,
     repository: &str,
     architecture: &str,
 ) -> Result<Package> {
     let sources = web.sources();
-    let end = start_of(LAST_DAY.tomorrow()?);
+    let end = days.end()?;
     let mut uploads: Vec<Published> = sources
         .history
         .published(name)?
@@ -206,7 +277,7 @@ fn arch_package(
     uploads.sort_by_key(|published| published.date);
     let (before, during): (Vec<_>, Vec<_>) = uploads
         .iter()
-        .partition(|published| published.date < start_of(FIRST_DAY));
+        .partition(|published| published.date < days.start());
     // Of the builds before the first day, only the one installed then is
     // needed, and any newer one still in testing.
     let mut recorded = Vec::new();
@@ -230,12 +301,10 @@ fn arch_package(
         let Some(offered) = offered else { continue };
         let initial = name.chars().next().ok_or("an empty name")?;
         let url = format!(
-            "{ARCH_ARCHIVE}/packages/{initial}/{name}/{name}-{}-{architecture}.pkg.tar.zst",
+            "{ARCH_ARCHIVE}/packages/{initial}/{name}/{name}-{}-{architecture}.pkg.tar",
             published.version
         );
-        let PkgInfo {
-            built, relations, ..
-        } = fetcher.pkginfo(&url)?;
+        let (built, relations) = fetcher.package(&url)?;
         builds.push(Build {
             version: published.version.clone(),
             built: Timestamp::from_second(built)?,
@@ -262,9 +331,10 @@ fn arch_package(
         kept
     });
     builds.reverse();
+    let history_start = days.history_start()?;
     let uploaded = uploads
         .iter()
-        .filter(|published| published.date >= start_of(HISTORY_FROM))
+        .filter(|published| published.date >= history_start)
         .map(|published| {
             Ok(Uploaded {
                 version: published.version.clone(),
@@ -288,25 +358,23 @@ struct Unstable {
 }
 
 impl Unstable {
-    fn read(fetcher: &mut Fetcher) -> Result<Self> {
+    fn read(fetcher: &mut Fetcher, recorded: Days) -> Result<Self> {
         let mut days = BTreeMap::new();
-        let mut day = FIRST_DAY;
-        while day <= LAST_DAY {
+        for day in recorded.iter() {
             eprintln!("snapshot {day}");
             let mut databases = Vec::new();
-            for repository in UNSTABLE_REPOSITORIES {
+            for repository in unstable_repositories(day) {
                 let url = format!(
                     "{ARCH_ARCHIVE}/repos/{}/{repository}/os/x86_64/{repository}.db",
                     day.strftime("%Y/%m/%d")
                 );
-                databases.push((*repository, fetcher.get(&url)?));
+                databases.push((repository, fetcher.get(&url)?));
             }
             // A day the archive has no snapshot of is left out, not read as
             // empty repositories.
             if databases.iter().all(|(_, database)| database.is_some()) {
                 days.insert(day, packages_in(&databases)?);
             }
-            day = day.tomorrow()?;
         }
         Ok(Self { days })
     }
@@ -414,18 +482,12 @@ fn packages_in(databases: &[(&str, Option<Vec<u8>>)]) -> Result<HashMap<String, 
 }
 
 /// CachyOS's kernels with their NVIDIA modules, and its NVIDIA driver.
-fn cachyos_packages(fetcher: &mut Fetcher) -> Result<Vec<Package>> {
+fn cachyos_packages(fetcher: &mut Fetcher, days: Days) -> Result<Vec<Package>> {
     let mut packages = Vec::new();
     for &kernel in KERNELS {
-        let history = pkgbuild_history(fetcher, KERNEL_SOURCES, &format!("{kernel}/PKGBUILD"))?;
-        let versions = versions(&history, |variables| {
-            Ok(format!(
-                "{}.{}-{}",
-                variable(variables, "_major")?,
-                variable(variables, "_minor")?,
-                variable(variables, "pkgrel")?
-            ))
-        })?;
+        let history =
+            pkgbuild_history(fetcher, days, KERNEL_SOURCES, &format!("{kernel}/PKGBUILD"))?;
+        let versions = versions(&history)?;
         let module = format!("{kernel}-nvidia-open");
         let mut kernel_builds = Vec::new();
         let mut module_builds = Vec::new();
@@ -440,36 +502,52 @@ fn cachyos_packages(fetcher: &mut Fetcher) -> Result<Vec<Package>> {
                 provides: Vec::new(),
             };
             kernel_builds.push(build(Vec::new()));
-            module_builds.push(build(vec![
-                format!("{kernel}={version}"),
-                format!("{DRIVER}={}", variable(variables, "_nv_ver")?),
-            ]));
+            // The kernels' PKGBUILDs build no module before one names its
+            // driver.
+            if let Ok(driver) = variable(variables, "_nv_ver") {
+                module_builds.push(build(vec![
+                    format!("{kernel}={version}"),
+                    format!("{DRIVER}={driver}"),
+                ]));
+            }
         }
         packages.push(cachyos_package(kernel, true, kernel_builds));
         packages.push(cachyos_package(&module, false, module_builds));
     }
-    let (sources, path) = DRIVER_SOURCES;
-    let history = pkgbuild_history(fetcher, sources, path)?;
-    let builds = versions(&history, |variables| {
-        Ok(format!(
-            "{}-{}",
-            variable(variables, "pkgver")?,
-            variable(variables, "pkgrel")?
-        ))
-    })?
-    .into_iter()
-    .map(|(at, version, _)| Build {
-        version,
-        built: at,
-        offered: at,
-        base: DRIVER.to_owned(),
-        groups: Vec::new(),
-        depends: Vec::new(),
-        provides: Vec::new(),
-    })
-    .collect();
-    packages.push(cachyos_package(DRIVER, false, builds));
+    packages.push(driver_package(fetcher, days, DRIVER, &[])?);
+    packages.push(driver_package(fetcher, days, LIB32_DRIVER, &[DRIVER])?);
     Ok(packages)
+}
+
+/// One of the packages CachyOS builds of NVIDIA's driver, each from a
+/// PKGBUILD of its own, with those it requires at the driver's version.
+fn driver_package(
+    fetcher: &mut Fetcher,
+    days: Days,
+    name: &str,
+    requires: &[&str],
+) -> Result<Package> {
+    let path = format!("nvidia/{name}/PKGBUILD");
+    let history = pkgbuild_history(fetcher, days, DRIVER_SOURCES, &path)?;
+    let builds = versions(&history)?
+        .into_iter()
+        .map(|(at, version, variables)| {
+            let driver = variable(variables, "pkgver")?;
+            Ok(Build {
+                version,
+                built: at,
+                offered: at,
+                base: name.to_owned(),
+                groups: Vec::new(),
+                depends: requires
+                    .iter()
+                    .map(|required| format!("{required}={driver}"))
+                    .collect(),
+                provides: Vec::new(),
+            })
+        })
+        .collect::<Result<_>>()?;
+    Ok(cachyos_package(name, false, builds))
 }
 
 fn cachyos_package(name: &str, kernel: bool, builds: Vec<Build>) -> Package {
@@ -489,6 +567,7 @@ type Variables = HashMap<String, String>;
 /// the last commit before the first day to the last day.
 fn pkgbuild_history(
     fetcher: &mut Fetcher,
+    days: Days,
     repository: &str,
     path: &str,
 ) -> Result<Vec<(Timestamp, Variables)>> {
@@ -506,7 +585,7 @@ fn pkgbuild_history(
         date: Timestamp,
     }
 
-    let until = start_of(LAST_DAY.tomorrow()?);
+    let until = days.end()?;
     let url = format!(
         "https://api.github.com/repos/{repository}/commits?path={path}&until={}&per_page=100",
         Timestamp::from_second(until)?
@@ -518,7 +597,7 @@ fn pkgbuild_history(
     commits.sort_by_key(|commit| commit.commit.committer.date);
     let first = commits
         .iter()
-        .rposition(|commit| commit.commit.committer.date.as_second() < start_of(FIRST_DAY))
+        .rposition(|commit| commit.commit.committer.date.as_second() < days.start())
         .unwrap_or(0);
     let mut history = Vec::new();
     for commit in &commits[first..] {
@@ -554,6 +633,16 @@ fn variables(pkgbuild: &str) -> Variables {
         .collect()
 }
 
+/// The version a PKGBUILD builds: its pkgver, which can be made of its other
+/// variables (`${_major}.${_minor}`), and its pkgrel.
+fn version(variables: &Variables) -> Result<String> {
+    let pkgver = variables.iter().fold(
+        variable(variables, "pkgver")?.to_owned(),
+        |pkgver, (name, value)| pkgver.replace(&format!("${{{name}}}"), value),
+    );
+    Ok(format!("{pkgver}-{}", variable(variables, "pkgrel")?))
+}
+
 fn variable<'v>(variables: &'v Variables, name: &str) -> Result<&'v str> {
     variables
         .get(name)
@@ -564,10 +653,7 @@ fn variable<'v>(variables: &'v Variables, name: &str) -> Result<&'v str> {
 /// Each version a PKGBUILD's history moved forward to, with the commit's
 /// time and the variables then. A commit that moves it back is a revert,
 /// which builds nothing new.
-fn versions(
-    history: &[(Timestamp, Variables)],
-    version: impl Fn(&Variables) -> Result<String>,
-) -> Result<Vec<(Timestamp, String, &Variables)>> {
+fn versions(history: &[(Timestamp, Variables)]) -> Result<Vec<(Timestamp, String, &Variables)>> {
     let mut versions: Vec<(Timestamp, String, &Variables)> = Vec::new();
     for (at, variables) in history {
         let current = version(variables)?;
@@ -615,7 +701,7 @@ fn name_of(relation: &str) -> &str {
 
 /// Every issue in the tracker open at some time from the first day to the
 /// last, without its author, body or anything else.
-fn issues(fetcher: &mut Fetcher) -> Result<Vec<Issue>> {
+fn issues(fetcher: &mut Fetcher, days: Days) -> Result<Vec<Issue>> {
     #[derive(Deserialize)]
     struct Item {
         number: u64,
@@ -627,7 +713,7 @@ fn issues(fetcher: &mut Fetcher) -> Result<Vec<Issue>> {
     let url = format!(
         "https://api.github.com/repos/{TRACKER}/issues?state=all&sort=created&direction=asc&per_page=100"
     );
-    let (first, last) = (start_of(FIRST_DAY), start_of(LAST_DAY.tomorrow()?));
+    let (first, last) = (days.start(), days.end()?);
     let mut issues = Vec::new();
     for page in fetcher.pages(&url)? {
         for item in serde_json::from_slice::<Vec<Item>>(&page)? {
@@ -653,169 +739,6 @@ fn start_of(day: Date) -> i64 {
     TimeZone::UTC
         .to_timestamp(day.to_datetime(Time::midnight()))
         .map_or(i64::MIN, Timestamp::as_second)
-}
-
-/// Reads over HTTPS and keeps each answer in a directory, so that it is
-/// read only once.
-struct Fetcher {
-    easy: Easy,
-    cache: PathBuf,
-}
-
-impl Fetcher {
-    fn new(cache: PathBuf) -> Self {
-        Self {
-            easy: Easy::new(),
-            cache,
-        }
-    }
-
-    /// What is at `url`, or none when there is nothing there.
-    fn get(&mut self, url: &str) -> Result<Option<Vec<u8>>> {
-        Ok(self.request(url)?.map(|(body, _)| body))
-    }
-
-    /// The `.PKGINFO` of the package file at `url`, read as the planner
-    /// reads an archived build's. The file is kept as far as `.PKGINFO`.
-    fn pkginfo(&mut self, url: &str) -> Result<PkgInfo> {
-        let kept = self.kept("pkginfo", url);
-        let mut reader = PkgInfoReader::new()?;
-        if let Ok(start) = fs::read(&kept) {
-            return reader
-                .feed(&start)?
-                .ok_or_else(|| format!("{} has no .PKGINFO", kept.display()).into());
-        }
-        let easy = self.prepare(url)?;
-        easy.range(&format!("0-{}", PkgInfoReader::CAP - 1))?;
-        let mut start = Vec::new();
-        let mut read = None;
-        let performed = {
-            let mut transfer = easy.transfer();
-            transfer.write_function(|data| {
-                start.extend_from_slice(data);
-                Ok(match reader.feed(data) {
-                    Ok(None) => data.len(),
-                    done => {
-                        read = Some(done);
-                        0
-                    }
-                })
-            })?;
-            transfer.perform()
-        };
-        match performed {
-            Ok(()) => {}
-            Err(error) if error.is_write_error() && read.is_some() => {}
-            Err(error) => return Err(error.into()),
-        }
-        match easy.response_code()? {
-            200 | 206 => {}
-            status => return Err(format!("{url} answered {status}").into()),
-        }
-        let pkginfo = read
-            .transpose()?
-            .flatten()
-            .ok_or_else(|| format!("{url} ends before its .PKGINFO"))?;
-        fs::write(&kept, &start)?;
-        Ok(pkginfo)
-    }
-
-    /// Every page of a list that GitHub paginates, from `url` on.
-    fn pages(&mut self, url: &str) -> Result<Vec<Vec<u8>>> {
-        let mut pages = Vec::new();
-        let mut next = Some(url.to_owned());
-        while let Some(url) = next.take() {
-            let (body, link) = self
-                .request(&url)?
-                .ok_or_else(|| format!("{url} is missing"))?;
-            pages.push(body);
-            next = link;
-        }
-        Ok(pages)
-    }
-
-    /// What is at `url`, and the address of the next page as GitHub's
-    /// `Link` header gives it; none when there is nothing at `url`.
-    fn request(&mut self, url: &str) -> Result<Option<(Vec<u8>, Option<String>)>> {
-        let kept = self.kept("body", url);
-        let link_kept = self.kept("next", url);
-        if let Ok(body) = fs::read(&kept) {
-            let next = fs::read_to_string(&link_kept)
-                .ok()
-                .filter(|next| !next.is_empty());
-            return Ok(Some((body, next)));
-        }
-        if self.kept("missing", url).exists() {
-            return Ok(None);
-        }
-        let easy = self.prepare(url)?;
-        let mut body = Vec::new();
-        let mut next = None;
-        {
-            let mut transfer = easy.transfer();
-            transfer.write_function(|data| {
-                body.extend_from_slice(data);
-                Ok(data.len())
-            })?;
-            transfer.header_function(|line| {
-                if let Some(link) = std::str::from_utf8(line).ok().and_then(next_link) {
-                    next = Some(link);
-                }
-                true
-            })?;
-            transfer.perform()?;
-        }
-        match easy.response_code()? {
-            200 => {
-                fs::write(&link_kept, next.as_deref().unwrap_or_default())?;
-                fs::write(&kept, &body)?;
-                Ok(Some((body, next)))
-            }
-            404 => {
-                fs::write(self.kept("missing", url), "")?;
-                Ok(None)
-            }
-            status => Err(format!("{url} answered {status}").into()),
-        }
-    }
-
-    fn prepare(&mut self, url: &str) -> Result<&mut Easy> {
-        let easy = &mut self.easy;
-        easy.reset();
-        easy.url(url)?;
-        easy.useragent("saferupdate-replay-corpus")?;
-        let mut headers = List::new();
-        headers.append("Accept: application/vnd.github+json")?;
-        easy.http_headers(headers)?;
-        Ok(easy)
-    }
-
-    /// Where the answer of `kind` for `url` is kept.
-    fn kept(&self, kind: &str, url: &str) -> PathBuf {
-        let name: String = url
-            .chars()
-            .map(|c| {
-                if c.is_ascii_alphanumeric() || ".-".contains(c) {
-                    c
-                } else {
-                    '_'
-                }
-            })
-            .collect();
-        Path::new(&self.cache).join(format!("{name}.{kind}"))
-    }
-}
-
-/// The next page's address in a `Link` header line.
-fn next_link(header: &str) -> Option<String> {
-    let (name, value) = header.split_once(':')?;
-    if !name.trim().eq_ignore_ascii_case("link") {
-        return None;
-    }
-    value.split(',').find_map(|link| {
-        let (url, parameters) = link.trim().strip_prefix('<')?.split_once('>')?;
-        parameters.contains("rel=\"next\"").then(|| url.to_owned())
-    })
 }
 
 /// Writes JSON a record to a line, for a corpus whose changes read well in a

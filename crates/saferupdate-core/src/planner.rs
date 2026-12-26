@@ -22,7 +22,7 @@ use crate::plan::{
     Plan, PlanEntry, Rebuild, Status,
 };
 use crate::record::Held;
-use crate::rules::{self, Graph, Rules};
+use crate::rules::{self, Decisions, Graph, Rules};
 use crate::sources::{Maintainers, NewsItem, Sources};
 use alpm::{Dep, Depend};
 use std::collections::btree_map::Entry;
@@ -303,73 +303,84 @@ pub fn plan(
         match attempt {
             Attempt::Accepted(installs) => {
                 let foreign = rules::foreign(&graph, &resolution.holds, updates.clone(), &news);
-                // The archived builds fit what the rules held, and the package
-                // manager has held more, perhaps something one of them needs.
-                let redecide = !decisions.archived.is_empty()
-                    && resolution.holds.len() > decisions.holds.len();
-                // A library that drops a soname waits while the package
-                // needing it cannot be built again.
-                let unbuilt = foreign.iter().find_map(|entry| match &entry.status {
-                    Status::Hold { .. } => match entry.update.rebuild.as_ref()? {
-                        Rebuild::Dropped {
-                            library, soname, ..
-                        } if !resolution.holds.contains_key(library) => {
-                            Some((&entry.update.name, library, soname))
-                        }
-                        _ => None,
-                    },
-                    Status::Install => None,
-                });
-                if redecide || unbuilt.is_some() {
-                    held = resolution.holds.clone();
-                    if let Some((name, library, soname)) = unbuilt {
-                        assumed.remove(soname);
-                        held.insert(
-                            library.clone(),
-                            HoldReason::NeededByHeld {
-                                waits_for: name.clone(),
-                                dependency: soname.clone(),
-                            },
-                        );
+                let unbuilt = unbuilt(&foreign, &resolution.holds);
+                if unbuilt.is_none() && !resolution.may_unfit(&decisions) {
+                    // What only a foreign update that waits needed is not
+                    // added.
+                    if resolution.hold_foreign(&foreign) {
+                        continue;
                     }
-                    decisions = rules.decide(&graph, &mut sources, now, &held, &news);
-                    resolution = Resolution::new(&offers, manager, decisions.holds.clone());
-                    resolution.provide_for(&updates, &barred, &graph, manager);
-                    refused = None;
-                    continue;
+                    let foreign = without_needless_rebuilds(foreign, &resolution.holds);
+                    let archived = decisions
+                        .archived
+                        .into_iter()
+                        .map(|Replacement { build, fits, .. }| ArchivedEntry {
+                            offered_waits: resolution.holds.get(&build.name).cloned(),
+                            build,
+                            fits,
+                        })
+                        .collect();
+                    let pending = offers.iter().map(|offer| offer.package.clone()).collect();
+                    let packages = resolution.into_entries(pending, installs)?;
+                    let mut plan = Plan::new(packages, archived, foreign, news, created);
+                    for warning in warnings.into_iter().chain(decisions.warnings) {
+                        plan.warn(warning);
+                    }
+                    return Ok(plan);
                 }
-                // What only a foreign update that waits needed is not added.
-                if resolution.hold_foreign(&foreign) {
-                    continue;
+                held.clone_from(&resolution.holds);
+                if let Some((library, soname, waits_for)) = unbuilt {
+                    assumed.remove(soname);
+                    held.insert(
+                        library.to_owned(),
+                        HoldReason::NeededByHeld {
+                            waits_for: waits_for.to_owned(),
+                            dependency: soname.to_owned(),
+                        },
+                    );
                 }
-                let foreign = without_needless_rebuilds(foreign, &resolution.holds);
-                let archived = decisions
-                    .archived
-                    .into_iter()
-                    .map(|Replacement { build, fits, .. }| ArchivedEntry {
-                        offered_waits: resolution.holds.get(&build.name).cloned(),
-                        build,
-                        fits,
-                    })
-                    .collect();
-                let pending = offers.iter().map(|offer| offer.package.clone()).collect();
-                let packages = resolution.into_entries(pending, installs)?;
-                let mut plan = Plan::new(packages, archived, foreign, news, created);
-                for warning in warnings.into_iter().chain(decisions.warnings) {
-                    plan.warn(warning);
-                }
-                return Ok(plan);
             }
             Attempt::Refused(problems) => {
                 let changed = resolution.resolve(&problems, manager);
                 refused = Some(problems);
-                if !changed {
+                if changed {
+                    continue;
+                }
+                if !resolution.may_unfit(&decisions) {
                     break;
                 }
+                held.clone_from(&resolution.holds);
             }
         }
+        // More waits than the rules decided on.
+        decisions = rules.decide(&graph, &mut sources, now, &held, &news);
+        resolution = Resolution::new(&offers, manager, decisions.holds.clone());
+        resolution.provide_for(&updates, &barred, &graph, manager);
     }
     Err(refused.map_or(Error::Unsettled(MAX_ATTEMPTS), Error::Unresolved))
+}
+
+/// A library that installs and drops a soname of its own, the soname, and the
+/// foreign package that needs it and cannot be built again.
+fn unbuilt<'e>(
+    foreign: &'e [ForeignEntry],
+    holds: &BTreeMap<String, HoldReason>,
+) -> Option<(&'e str, &'e str, &'e str)> {
+    foreign.iter().find_map(|entry| {
+        let (Status::Hold { .. }, Some(rebuild)) = (&entry.status, &entry.update.rebuild) else {
+            return None;
+        };
+        match rebuild {
+            Rebuild::Dropped {
+                library, soname, ..
+            } if !holds.contains_key(library) => Some((
+                library.as_str(),
+                soname.as_str(),
+                entry.update.name.as_str(),
+            )),
+            _ => None,
+        }
+    })
 }
 
 /// The news that asks for manual steps with an update, read only when there
@@ -467,6 +478,14 @@ impl Resolution {
             holds,
             additions: BTreeMap::new(),
         }
+    }
+
+    /// Whether the package manager has held more than the rules `decided`,
+    /// with archived builds to install, which fit what the rules held: one
+    /// may need what waits now, or something that waits now may need the
+    /// build it replaces.
+    fn may_unfit(&self, decided: &Decisions) -> bool {
+        !decided.archived.is_empty() && self.holds.len() > decided.holds.len()
     }
 
     fn held(&self) -> BTreeSet<String> {

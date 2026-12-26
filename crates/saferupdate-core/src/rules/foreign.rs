@@ -4,7 +4,7 @@
 //! Updates to packages no repository offers, judged on what waits once the
 //! upgrade is settled.
 
-use super::graph::Graph;
+use super::graph::{Graph, Keeps};
 use crate::plan::{Built, ForeignEntry, ForeignUpdate, HoldReason, Status};
 use crate::sources::NewsItem;
 use alpm::{Dep, Depend};
@@ -43,12 +43,12 @@ pub(crate) fn foreign(
                             let waits_for = node.name().to_owned();
                             let dependency_ = need.clone();
                             if ties {
-                                graph.ties(node, &dependency, holds).then_some(
-                                    HoldReason::DependsOnHeld {
+                                graph
+                                    .ties(node, &dependency, holds, &Keeps::new())
+                                    .then_some(HoldReason::DependsOnHeld {
                                         waits_for,
                                         dependency: dependency_,
-                                    },
-                                )
+                                    })
                             } else {
                                 graph.needs_new_build(node, &dependency, holds).then_some(
                                     HoldReason::BuildNeedsHeld {

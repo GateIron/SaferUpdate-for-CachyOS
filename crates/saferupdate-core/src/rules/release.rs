@@ -102,18 +102,32 @@ impl ReleaseRules {
 }
 
 /// When Arch first published a version of `package` in `series`, leaving
-/// out alpha, beta and release-candidate versions. None when Arch has none,
-/// or its archive cannot be read.
+/// out alpha, beta and release-candidate versions, and builds of a lower
+/// epoch than its newest: raising the epoch is how Arch withdraws a series
+/// it published too early. None when Arch has none, or its archive cannot be
+/// read.
 fn first_seen(history: &mut dyn History, package: &str, wanted: &str, parts: usize) -> Option<i64> {
-    history
-        .published(package)
-        .ok()?
-        .into_iter()
-        .filter(|published| {
-            !is_prerelease(&published.version) && series(&published.version, parts) == wanted
-        })
+    let mut published = history.published(package).ok()?;
+    published.retain(|published| {
+        !is_prerelease(&published.version) && series(&published.version, parts) == wanted
+    });
+    let newest = published
+        .iter()
+        .map(|published| epoch(&published.version))
+        .max()?;
+    published
+        .iter()
+        .filter(|published| epoch(&published.version) == newest)
         .map(|published| published.date)
         .min()
+}
+
+/// A version's epoch, zero when it states none.
+fn epoch(version: &str) -> u32 {
+    version
+        .split_once(':')
+        .and_then(|(epoch, _)| epoch.parse().ok())
+        .unwrap_or_default()
 }
 
 /// The first `parts` parts of a version, its epoch and release left out
@@ -136,7 +150,30 @@ fn is_prerelease(version: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_prerelease, series};
+    use super::{first_seen, is_prerelease, series};
+    use crate::sources::{History, Published, Unavailable};
+    use crate::web::published_in;
+
+    /// A package's directory in Arch's archive.
+    struct Directory(&'static str);
+
+    impl History for Directory {
+        fn published(&mut self, package: &str) -> Result<Vec<Published>, Unavailable> {
+            Ok(published_in(self.0, package))
+        }
+    }
+
+    #[test]
+    fn a_series_is_dated_from_its_first_build_however_it_is_compressed() {
+        let mut history = Directory(
+            "<a href=\"mesa-19.2.0-1-x86_64.pkg.tar.xz\">mesa-19.2.0-1-x86_64.pkg.tar.xz</a> \
+             01-Jan-1970 01:00     20M\n\
+             <a href=\"mesa-19.2.1-1-x86_64.pkg.tar.zst\">mesa-19.2.1-1-x86_64.pkg.tar.zst</a> \
+             02-Jan-1970 00:00     20M",
+        );
+
+        assert_eq!(first_seen(&mut history, "mesa", "19.2", 2), Some(3_600));
+    }
 
     #[test]
     fn a_series_is_the_leading_parts_of_the_version() {

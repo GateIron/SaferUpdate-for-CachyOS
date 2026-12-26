@@ -320,6 +320,56 @@ fn a_series_is_dated_from_its_first_release() {
     );
 }
 
+/// A snapshot of GRUB can write configuration files that the GRUB already in
+/// the boot sector cannot read, and Arch packages several to a release.
+#[test]
+fn a_new_snapshot_of_grub_is_a_series_of_its_own() {
+    let plan = Machine::new()
+        .installed([pkg("grub", "2:2.06.r297.g0c6c1aff2-1")])
+        .repo(
+            "core",
+            [pkg("grub", "2:2.06.r322.gd9b4638c5-2").built(days_ago(2))],
+        )
+        .plan_with(
+            &Rules::default(),
+            &mut Recorded::new()
+                .published("grub", "2:2.06.r297.g0c6c1aff2-1", days_ago(11))
+                .published("grub", "2:2.06.r322.gd9b4638c5-1", days_ago(4)),
+        );
+
+    assert_eq!(
+        holds(&plan, "grub"),
+        &HoldReason::NewSeries {
+            series: "2.06.r322".to_owned(),
+            qualifies: days_ago(4) + 7 * DAY,
+        }
+    );
+}
+
+/// Raising the epoch is how Arch goes back to an earlier series. The one it
+/// withdrew counts from when it is published again. CachyOS's builds have an
+/// epoch of their own.
+#[test]
+fn a_series_arch_withdrew_is_dated_from_its_return() {
+    let recorded = Recorded::new()
+        .published("mesa", "23.2.0-1", days_ago(62))
+        .published("mesa", "1:23.1.8-1", days_ago(9))
+        .published("mesa", "1:23.2.1-1", days_ago(2));
+
+    let plan = Machine::new()
+        .installed([pkg("mesa", "3:23.1.8-1")])
+        .repo("cachyos", [pkg("mesa", "3:23.2.1-1").built(days_ago(2))])
+        .plan_with(&Rules::default(), &mut { recorded });
+
+    assert_eq!(
+        holds(&plan, "mesa"),
+        &HoldReason::NewSeries {
+            series: "23.2".to_owned(),
+            qualifies: days_ago(2) + 7 * DAY,
+        }
+    );
+}
+
 #[test]
 fn a_series_arch_never_carried_is_dated_from_its_build() {
     let plan = frameworks_and_browser(pkg("kcoreaddons", "6.33.0-1").built(days_ago(3))).plan();
@@ -1126,6 +1176,184 @@ fn what_waited_only_for_a_driver_that_installs_installs_with_it() {
 
     installs(&plan, "nvidia-utils");
     installs(&plan, "lib32-nvidia-utils");
+}
+
+/// A new package release of the version installed is a build, not a series.
+#[test]
+fn a_rebuilt_bootloader_waits_only_as_a_build() {
+    let plan = Machine::new()
+        .installed([pkg("grub", "2:2.06.r322.gd9b4638c5-1")])
+        .repo(
+            "core",
+            [pkg("grub", "2:2.06.r322.gd9b4638c5-4").built(days_ago(0))],
+        )
+        .plan_with(
+            &Rules::default(),
+            &mut Recorded::new().published("grub", "2:2.06.r322.gd9b4638c5-1", days_ago(2)),
+        );
+
+    assert_eq!(
+        holds(&plan, "grub"),
+        &HoldReason::NewBuild {
+            qualifies: days_ago(0) + DAY,
+        }
+    );
+}
+
+/// NVIDIA's driver with its 32-bit libraries, which are built apart from it
+/// and need its exact version. The driver `new_driver`, out 3 days, is offered
+/// with `new_libraries`, and the archive has `archived_driver`, out 16.
+fn driver_with_32_bit_libraries(
+    new_driver: &str,
+    new_libraries: Vec<Pkg>,
+    archived_driver: &str,
+) -> (Machine, Recorded) {
+    let machine = Machine::new()
+        .installed(driver("620.85.02-1"))
+        .installed(lib32_driver("620.85.02"))
+        .repo(
+            KERNEL_REPO,
+            offered(driver(new_driver), days_ago(3))
+                .into_iter()
+                .chain(offered(new_libraries, days_ago(16))),
+        );
+    let recorded = ["nvidia-utils", "opencl-nvidia"]
+        .iter()
+        .fold(Recorded::new(), |recorded, name| {
+            recorded.archived(KERNEL_REPO, name, archived_driver, days_ago(16), &[])
+        });
+    (machine, recorded)
+}
+
+/// The 32-bit libraries of a driver, at release 1.
+fn lib32_driver(driver: &str) -> Vec<Pkg> {
+    let version = format!("{driver}-1");
+    vec![
+        pkg("lib32-nvidia-utils", &version).depends(&format!("nvidia-utils={driver}")),
+        pkg("lib32-opencl-nvidia", &version).base("lib32-nvidia-utils"),
+    ]
+}
+
+#[test]
+fn an_archived_driver_brings_its_32_bit_libraries_from_the_archive() {
+    let (machine, recorded) =
+        driver_with_32_bit_libraries("625.10.02-1", lib32_driver("625.10.02"), "625.10.01-2");
+    let mut recorded = recorded
+        .archived(
+            KERNEL_REPO,
+            "lib32-nvidia-utils",
+            "625.10.01-1",
+            days_ago(16),
+            &["nvidia-utils=625.10.01"],
+        )
+        .archived(
+            KERNEL_REPO,
+            "lib32-opencl-nvidia",
+            "625.10.01-1",
+            days_ago(16),
+            &[],
+        );
+
+    let plan = machine.plan_with(&Rules::default(), &mut recorded);
+
+    assert_eq!(
+        archived_versions(&plan),
+        [
+            ("nvidia-utils", "625.10.01-2"),
+            ("opencl-nvidia", "625.10.01-2"),
+            ("lib32-nvidia-utils", "625.10.01-1"),
+            ("lib32-opencl-nvidia", "625.10.01-1"),
+        ]
+    );
+}
+
+#[test]
+fn a_driver_stays_when_the_archive_has_no_32_bit_libraries_for_it() {
+    let (machine, mut recorded) =
+        driver_with_32_bit_libraries("625.10.02-1", lib32_driver("625.10.02"), "625.10.01-2");
+
+    let plan = machine.plan_with(&Rules::default(), &mut recorded);
+
+    assert_eq!(archived_versions(&plan), []);
+}
+
+/// A rebuild of the driver waits, and the build before it, which the 32-bit
+/// libraries offered fit too, installs with them.
+#[test]
+fn an_offered_build_that_fits_the_archived_driver_installs_with_it() {
+    let (machine, mut recorded) =
+        driver_with_32_bit_libraries("625.10.02-2", lib32_driver("625.10.02"), "625.10.02-1");
+
+    let plan = machine.plan_with(&Rules::default(), &mut recorded);
+
+    installs(&plan, "lib32-nvidia-utils");
+    assert_eq!(
+        archived_versions(&plan),
+        [
+            ("nvidia-utils", "625.10.02-1"),
+            ("opencl-nvidia", "625.10.02-1"),
+        ]
+    );
+}
+
+/// The 32-bit libraries offered would fit the archived driver, but pacman
+/// holds them back for something no repository offers, and the ones installed
+/// need the driver installed. The driver stays, and everything else installs.
+#[test]
+fn an_archived_driver_waits_with_what_pacman_holds_back() {
+    let new_libraries = lib32_driver("625.10.02")
+        .into_iter()
+        .map(|package| package.depends("lib32-missing"))
+        .collect();
+    let (machine, mut recorded) =
+        driver_with_32_bit_libraries("625.10.02-2", new_libraries, "625.10.02-1");
+    let machine = machine
+        .installed([pkg("browser", "150.0-1")])
+        .repo("extra", [pkg("browser", "151.0-1")]);
+
+    let plan = machine.plan_with(&Rules::default(), &mut recorded);
+
+    installs(&plan, "browser");
+    assert!(matches!(
+        holds(&plan, "lib32-nvidia-utils"),
+        HoldReason::MissingDependency(_)
+    ));
+    assert_eq!(archived_versions(&plan), []);
+}
+
+/// The archived build answers fewer names than the one installed, and a
+/// package that stays needs one of them.
+#[test]
+fn an_archived_build_that_breaks_another_package_is_passed_over() {
+    let provides_vulkan = |version| {
+        driver(version)
+            .into_iter()
+            .map(|package| match package.name() {
+                "nvidia-utils" => package.provides("vulkan-driver"),
+                _ => package,
+            })
+            .collect::<Vec<_>>()
+    };
+    let machine = Machine::new()
+        .installed(provides_vulkan("620.85.02-1"))
+        .installed([pkg("game", "1.0-1").depends("vulkan-driver")])
+        .repo(
+            KERNEL_REPO,
+            offered(provides_vulkan("625.10.02-1"), days_ago(3)),
+        );
+    let mut recorded = ["nvidia-utils", "opencl-nvidia"]
+        .iter()
+        .fold(Recorded::new(), |recorded, name| {
+            recorded.archived(KERNEL_REPO, name, "625.10.01-1", days_ago(16), &[])
+        });
+
+    let plan = machine.plan_with(&Rules::default(), &mut recorded);
+
+    assert!(matches!(
+        holds(&plan, "nvidia-utils"),
+        HoldReason::NewBootBuild { .. }
+    ));
+    assert_eq!(archived_versions(&plan), []);
 }
 
 /// The rules see nothing wrong with the driver that qualifies, but pacman

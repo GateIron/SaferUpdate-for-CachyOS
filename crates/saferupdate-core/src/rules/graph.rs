@@ -83,6 +83,15 @@ impl<'a> Graph<'a> {
         self.nodes.iter()
     }
 
+    /// `node`, then the other packages offered that are built from its
+    /// source.
+    pub(super) fn built_together<'g>(&'g self, node: &'g Node<'a>) -> Vec<&'g Node<'a>> {
+        let siblings = self
+            .nodes()
+            .filter(|other| other.base() == node.base() && other.name() != node.name());
+        std::iter::once(node).chain(siblings).collect()
+    }
+
     /// The installed packages the upgrade keeps, with their builds.
     pub(super) fn kept(&self) -> impl Iterator<Item = (&'a str, &Build)> {
         self.kept.iter().map(|(name, build)| (*name, build))
@@ -163,7 +172,7 @@ impl<'a> Graph<'a> {
                 .names(held.name())
                 .filter_map(|name| dependents.get(name))
                 .flatten()
-                .filter(|(_, dependency)| self.ties(held, dependency, holds))
+                .filter(|(_, dependency)| self.ties(held, dependency, holds, keeps))
                 .map(|&(node, dependency)| {
                     let reason = HoldReason::DependsOnHeld {
                         waits_for: waits_for(),
@@ -208,9 +217,10 @@ impl<'a> Graph<'a> {
     /// a version, a soname among them: a provide named with no version is a
     /// virtual package that others answer to as well, such as a graphics
     /// driver. A pin to an exact version of the package by name that the
-    /// installed build also satisfies is no tie: with no release in it, it
-    /// says the dependent fits either build, as every NVIDIA module requires
-    /// its driver's version, which a rebuild of that version keeps. A soname
+    /// build it keeps, from `keeps` or else the installed one, also satisfies
+    /// is no tie: with no release in it, it says the dependent fits either
+    /// build, as every NVIDIA module requires its driver's version, which a
+    /// rebuild of that version keeps. A soname
     /// is no such pin, keeping its number while a release adds symbols that
     /// a dependent built against it may use. And there is no tie when what
     /// stays on the machine satisfies the dependency anyway.
@@ -219,13 +229,18 @@ impl<'a> Graph<'a> {
         held: &Node<'a>,
         dependency: &Dep,
         holds: &BTreeMap<String, HoldReason>,
+        keeps: &Keeps<'_>,
     ) -> bool {
         let by_name = dependency.name() == held.name();
         let modifier = dependency.depmodver();
         let pinned = by_name && matches!(modifier, DepModVer::Eq(_));
+        let kept_satisfies = || match keeps.get(held.name()) {
+            Some(kept) => kept.satisfies(held.name(), dependency),
+            None => held.installed_satisfies(dependency),
+        };
         (by_name || !matches!(modifier, DepModVer::Any))
             && held.offered_satisfies(dependency)
-            && !(pinned && held.installed_satisfies(dependency))
+            && !(pinned && kept_satisfies())
             && !self.satisfied_without(held, dependency, holds)
     }
 
@@ -377,6 +392,17 @@ impl Build {
     /// and each it provides.
     pub(super) fn names<'s>(&'s self, name: &'s str) -> impl Iterator<Item = &'s str> {
         std::iter::once(name).chain(self.provides.iter().map(|provided| provided.name()))
+    }
+
+    /// Whether every pin this build has to an exact version of `name` is met
+    /// by `build` of it.
+    pub(super) fn pins_fit(&self, name: &str, build: &Self) -> bool {
+        self.depends
+            .iter()
+            .filter(|dependency| {
+                dependency.name() == name && matches!(dependency.depmodver(), DepModVer::Eq(_))
+            })
+            .all(|dependency| build.satisfies(name, dependency))
     }
 
     /// Whether this build of `name` satisfies `dependency`.

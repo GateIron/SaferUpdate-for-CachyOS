@@ -16,9 +16,10 @@
 # soname or anything else provided at a version. A virtual package, provided
 # with no version (opengl-driver, which every graphics driver provides), ties
 # nothing, and nor does a dependency that what stays on the machine satisfies
-# anyway. A pin to an exact version by name that the installed build also
-# satisfies ties nothing either: it names no release, so the dependent fits
-# both builds, as every NVIDIA module requires its driver's version.
+# anyway. A pin to an exact version by name that the build it keeps also
+# satisfies, installed or archived, ties nothing either: it names no release,
+# so the dependent fits both builds, as every NVIDIA module requires its
+# driver's version.
 
 # Kernels and the packages named here are what start the machine, and one
 # update can replace all of them. Each kernel installed is found from its
@@ -69,18 +70,21 @@ excluded_phrases = ["secure boot", "boot-time"]
 # build offered, when only another package held it back (a driver the
 # installed module needs the old version of), or one kept here, newer than
 # the one installed. The packages named above choose first, then each kernel
-# takes the newest build that fits the driver. The archive keeps the last
+# takes the newest build that fits the driver. What needs one of them at its
+# exact version and is built apart from it, as the driver's 32-bit libraries
+# are, takes its own archived build with it. The archive keeps the last
 # three builds of each package, so often none qualifies, and the installed
 # one stays. Every address the rules give must be HTTPS.
 [boot.archive]
 url = "https://archive.cachyos.org/archive/"
 repositories = ["cachyos", "cachyos-v3", "cachyos-v4"]
 
-# Releases that are tested only as a whole, and the foundation everything is
-# built on. A new series of one of these packages waits series_wait_days from
-# when the series first came out, as Arch's archive dates it (CachyOS rebuilds
-# Arch's packages); for a package Arch does not carry, from the build's date.
-# Any new build waits build_wait_days from its build date.
+# Releases that are tested only as a whole, the bootloaders, and the
+# foundation everything is built on. A new series of one of these packages
+# waits series_wait_days from when the series first came out, as Arch's
+# archive dates it (CachyOS rebuilds Arch's packages); for a package Arch does
+# not carry, from the build's date. Any new build waits build_wait_days from
+# its build date.
 [releases]
 series_wait_days = 7
 build_wait_days = 1
@@ -102,6 +106,11 @@ kwin = { series = 2 }
 plasma-login-manager = { series = 2 }
 sddm = { series = 2 }
 mesa = { series = 2 }
+# The bootloaders. Arch packages snapshots of GRUB between its releases, so
+# three parts tell one from the next (2.06.r322 of 2.06.r322.gd9b4638c5).
+grub = { series = 3 }
+limine = { series = 2 }
+refind = { series = 2 }
 glibc = { series = 2, holds = "everything" }
 systemd = { series = 1, holds = "everything" }
 mkinitcpio = { series = 1, holds = "everything" }

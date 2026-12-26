@@ -55,7 +55,12 @@ impl BootRules {
     /// the packages named.
     pub(super) fn starts_machine(&self, node: &Node<'_>) -> bool {
         let offer = node.offer();
-        offer.kernel || self.packages.contains(&offer.package.name)
+        offer.kernel || self.names(&offer.package.name)
+    }
+
+    /// Whether the rules name `package` as starting the machine.
+    pub(super) fn names(&self, package: &str) -> bool {
+        self.packages.iter().any(|named| named == package)
     }
 
     /// Asks the tracker for its open issues, when a boot package is offered.

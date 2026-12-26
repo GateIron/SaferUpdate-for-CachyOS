@@ -137,9 +137,14 @@ QVariantList Plan::news() const
     return m_news;
 }
 
-QStringList Plan::newMaintainers() const
+QVariantList Plan::setAside() const
 {
-    return m_newMaintainers;
+    return m_setAside;
+}
+
+QString Plan::setAsideShown() const
+{
+    return m_setAsideShown;
 }
 
 void Plan::load(const QString &json)
@@ -151,7 +156,6 @@ void Plan::load(const QString &json)
     QList<PackageList::Package> foreign;
     QList<PackageList::Package> gateiron;
     QList<Holds::Held> held;
-    QStringList newMaintainers;
     if (m_valid) {
         for (const QJsonValue &value : plan.value(u"packages").toArray()) {
             const QJsonObject entry = value.toObject();
@@ -174,16 +178,11 @@ void Plan::load(const QString &json)
             if (installs(entry)) {
                 const QString version = entry.value(u"version").toString();
                 const QString from = entry.value(u"from").toString();
-                const QString versions = from == version ? version : i18nc("@item a version change", "%1 → %2", from, version);
+                const QString versions = from.isEmpty() || from == version ? version : i18nc("@item a version change", "%1 → %2", from, version);
                 const PackageList::Package package{name, versions, rebuilt(entry.value(u"rebuild").toObject())};
                 (entry.value(u"origin").toString() == u"gateiron" ? gateiron : foreign) << package;
             } else {
-                const QJsonObject reason = entry.value(u"reason").toObject();
-                const QString kind = reason.value(u"kind").toString();
-                if (kind == u"maintainer_changed" || kind == u"co_maintainers_added") {
-                    newMaintainers << name;
-                }
-                held << Holds::Held{name, entry.value(u"version").toString(), reason};
+                held << Holds::Held{name, entry.value(u"version").toString(), entry.value(u"reason").toObject()};
             }
         }
     }
@@ -192,7 +191,8 @@ void Plan::load(const QString &json)
     m_created = m_valid ? QDateTime::fromSecsSinceEpoch(plan.value(u"created").toInteger()) : QDateTime();
     m_warnings = m_valid ? plan.value(u"warnings").toVariant().toStringList() : QStringList();
     m_news = m_valid ? plan.value(u"news").toArray().toVariantList() : QVariantList();
-    m_newMaintainers = newMaintainers;
+    m_setAside = holds.setAside;
+    m_setAsideShown = holds.setAsideShown;
     m_liftedBySkip = holds.liftedBySkip;
     m_ready->setPackages(ready);
     m_foreign->setPackages(foreign);

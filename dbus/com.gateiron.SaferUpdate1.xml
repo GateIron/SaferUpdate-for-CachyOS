@@ -75,11 +75,16 @@ Cancel. Both changes come with PropertiesChanged.
       <arg name="ids" type="as" direction="in"/>
     </method>
 
-    <!-- Accepts who now maintains the packages with these names, from the
-         plan's updates from the AUR that wait for a new maintainer, so that
-         their builds install. The next Check plans with them. -->
-    <method name="AcceptMaintainers">
-      <arg name="names" type="as" direction="in"/>
+    <!-- Installs the updates set aside for a person's approval that were
+         shown to them: a JSON list of those entries, each its name, version
+         and reason, as the plan kept gives them, or else the last run's
+         record. An update is planned and installed as Update does, with
+         each of these installing only if it still waits for that version
+         and reason. Fails with org.freedesktop.DBus.Error.InvalidArgs,
+         installing nothing, when the list is empty, or when any of them no
+         longer waits as shown: what a person approved is what they saw. -->
+    <method name="InstallSetAside">
+      <arg name="shown" type="s" direction="in"/>
     </method>
 
     <!-- What runs: "idle", "checking", "countdown", "updating",

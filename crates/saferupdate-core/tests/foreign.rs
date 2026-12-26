@@ -8,8 +8,11 @@
 
 mod support;
 
-use saferupdate_core::plan::{Built, Change, HoldReason, Missing, Need, Plan, Rebuild, Status};
+use saferupdate_core::plan::{
+    Built, Change, ForeignChange, HoldReason, Missing, Need, Plan, Rebuild, Status,
+};
 use saferupdate_core::planner::Local;
+use saferupdate_core::record::Held;
 use saferupdate_core::rules::Rules;
 use saferupdate_core::sources::Seen;
 use std::collections::BTreeSet;
@@ -65,7 +68,7 @@ fn the_aur_s_answer_gives_each_update_and_how_it_is_built() {
     let paru = foreign(&plan, "paru");
     assert_eq!(paru.status, Status::Install);
     assert_eq!(paru.update.version, "2.2.1-1");
-    assert_eq!(paru.update.from, "2.1.0-1");
+    assert_eq!(paru.update.installed(), Some("2.1.0-1"));
     assert_eq!(paru.update.built, Built::Here);
     let paru_bin = foreign(&plan, "paru-bin");
     assert_eq!(paru_bin.status, Status::Install);
@@ -510,27 +513,327 @@ fn a_package_for_the_python_before_is_built_again() {
     );
 }
 
+/// `tool` and `other` from the AUR installed, with updates there; `tool`'s
+/// needs `helper`, which nothing installed provides, and `helper` needs
+/// `codec`, both from the AUR.
+fn needs_new() -> (Machine, Recorded) {
+    let machine = Machine::new()
+        .installed([pkg("tool", "1-1"), pkg("other", "1-1")])
+        .repo("core", [pkg("glibc", "2.42-1")]);
+    let recorded = Recorded::new()
+        .in_aur("tool", "2-1", &["helper>=1"], &[])
+        .in_aur("other", "2-1", &[], &[])
+        .in_aur("helper", "1-1", &["glibc"], &["codec"])
+        .in_aur("codec", "1-1", &[], &[]);
+    (machine, recorded)
+}
+
+/// Why a package new to the machine waits, for `need`, the only one that
+/// meets it.
+fn new_from_aur(need: Need) -> HoldReason {
+    HoldReason::NewFromAur {
+        need,
+        alternatives: Vec::new(),
+    }
+}
+
+/// An approval of `name` at `version`, new to the machine for `need`.
+fn approved_new(name: &str, version: &str, need: Need) -> Held {
+    Held {
+        name: name.to_owned(),
+        version: version.to_owned(),
+        reason: new_from_aur(need),
+    }
+}
+
 #[test]
-fn an_update_needing_a_package_the_aur_has_and_nothing_installed_waits() {
+fn what_an_update_needs_new_from_the_aur_waits_for_approval_and_the_rest_installs() {
+    let (machine, mut recorded) = needs_new();
+
+    let plan = machine.plan_with(&Rules::default(), &mut recorded);
+
+    let helper = foreign(&plan, "helper");
+    assert_eq!(
+        helper.update.change,
+        ForeignChange::Dependency(need("helper>=1", "tool"))
+    );
+    let reason = waits(&plan, "helper");
+    assert_eq!(*reason, new_from_aur(need("helper>=1", "tool")));
+    assert_eq!(
+        reason.to_string(),
+        "it is new to this computer, needed by tool; it installs once approved"
+    );
+    assert_eq!(
+        *waits(&plan, "codec"),
+        new_from_aur(need("codec", "helper")),
+        "and in turn what it needs"
+    );
+    assert!(matches!(
+        waits(&plan, "tool"),
+        HoldReason::DependsOnHeld { waits_for, .. } if waits_for == "helper"
+    ));
+    assert_eq!(*status(&plan, "other"), Status::Install);
+    assert_eq!(
+        plan.set_aside()
+            .iter()
+            .map(|held| held.name.as_str())
+            .collect::<Vec<_>>(),
+        ["codec", "helper"],
+        "only what needs a person is set aside"
+    );
+}
+
+#[test]
+fn approved_new_packages_install_with_what_needs_them() {
+    let (machine, mut recorded) = needs_new();
+    let mut local = Local {
+        approved: vec![
+            approved_new("helper", "1-1", need("helper>=1", "tool")),
+            approved_new("codec", "1-1", need("codec", "helper")),
+        ],
+        ..Local::default()
+    };
+
+    let plan = machine.plan_settled(&Rules::default(), &mut recorded, &mut local);
+
+    for name in ["tool", "other", "helper", "codec"] {
+        assert_eq!(*status(&plan, name), Status::Install, "{name}: {plan:#?}");
+    }
+    assert_eq!(plan.set_aside(), []);
+}
+
+#[test]
+fn an_approval_of_another_version_is_asked_again() {
+    let (machine, mut recorded) = needs_new();
+    let mut local = Local {
+        approved: vec![approved_new("helper", "0.9-1", need("helper>=1", "tool"))],
+        ..Local::default()
+    };
+
+    let plan = machine.plan_settled(&Rules::default(), &mut recorded, &mut local);
+
+    assert!(matches!(
+        waits(&plan, "helper"),
+        HoldReason::NewFromAur { .. }
+    ));
+}
+
+#[test]
+fn what_the_aur_has_only_in_another_version_is_not_added() {
+    let machine = Machine::new()
+        .installed([pkg("tool", "1-1")])
+        .repo("core", []);
+    let mut recorded = Recorded::new()
+        .in_aur("tool", "2-1", &["helper>=2"], &[])
+        .in_aur("helper", "1-1", &[], &[]);
+
+    let plan = machine.plan_with(&Rules::default(), &mut recorded);
+
+    assert!(
+        plan.foreign()
+            .iter()
+            .all(|entry| entry.update.name != "helper")
+    );
+    assert_eq!(
+        *waits(&plan, "tool"),
+        HoldReason::MissingDependency(need("helper>=2", "tool"))
+    );
+}
+
+#[test]
+fn what_a_repository_has_is_not_taken_from_the_aur() {
+    let machine = Machine::new()
+        .installed([pkg("tool", "1-1")])
+        .repo("extra", [pkg("helper", "1-1")]);
+    let mut recorded = Recorded::new()
+        .in_aur("tool", "2-1", &["helper"], &[])
+        .in_aur("helper", "9-1", &[], &[]);
+
+    let plan = machine.plan_with(&Rules::default(), &mut recorded);
+
+    assert!(
+        plan.foreign()
+            .iter()
+            .all(|entry| entry.update.name != "helper")
+    );
+    assert_eq!(
+        installs(&plan, "helper").change,
+        Change::Dependency(need("helper", "tool"))
+    );
+}
+
+#[test]
+fn a_need_every_update_has_of_a_package_is_checked() {
+    let machine = Machine::new()
+        .installed([pkg("tool", "1-1"), pkg("other", "1-1")])
+        .repo("core", []);
+    let mut recorded = Recorded::new()
+        .in_aur("tool", "2-1", &["helper>=1"], &[])
+        .in_aur("other", "2-1", &["helper>=3"], &[])
+        .in_aur("helper", "2-1", &[], &[]);
+
+    let plan = machine.plan_with(&Rules::default(), &mut recorded);
+
+    assert!(
+        plan.foreign()
+            .iter()
+            .all(|entry| entry.update.name != "helper"),
+        "{plan:#?}"
+    );
+}
+
+#[test]
+fn a_name_one_aur_package_provides_takes_that_package() {
+    let machine = Machine::new()
+        .installed([pkg("tool", "1-1")])
+        .repo("core", []);
+    let mut recorded = Recorded::new()
+        .in_aur("tool", "2-1", &["libtinfo5"], &[])
+        .in_aur("ncurses5-compat-libs", "6.5-1", &[], &[])
+        .providing("ncurses5-compat-libs", "libtinfo5=6.5");
+
+    let plan = machine.plan_with(&Rules::default(), &mut recorded);
+
+    let provider = foreign(&plan, "ncurses5-compat-libs");
+    assert_eq!(
+        provider.update.change,
+        ForeignChange::Dependency(need("libtinfo5", "tool"))
+    );
+    assert_eq!(
+        *waits(&plan, "ncurses5-compat-libs"),
+        new_from_aur(need("libtinfo5", "tool")),
+        "as one named directly"
+    );
+    assert!(matches!(
+        waits(&plan, "tool"),
+        HoldReason::DependsOnHeld { waits_for, .. } if waits_for == "ncurses5-compat-libs"
+    ));
+}
+
+#[test]
+fn of_several_aur_packages_providing_a_name_the_first_by_name_is_offered() {
+    let machine = Machine::new()
+        .installed([pkg("tool", "1-1")])
+        .repo("core", []);
+    let mut recorded = Recorded::new()
+        .in_aur("tool", "2-1", &["libpamac"], &[])
+        .in_aur("libpamac-nosnap", "11.7-1", &[], &[])
+        .providing("libpamac-nosnap", "libpamac=11.7")
+        .in_aur("libpamac-full", "11.7-1", &[], &[])
+        .providing("libpamac-full", "libpamac=11.7");
+
+    let plan = machine.plan_with(&Rules::default(), &mut recorded);
+
+    let reason = waits(&plan, "libpamac-full");
+    assert_eq!(
+        *reason,
+        HoldReason::NewFromAur {
+            need: need("libpamac", "tool"),
+            alternatives: vec!["libpamac-nosnap".to_owned()],
+        }
+    );
+    assert_eq!(
+        reason.to_string(),
+        "it is new to this computer, needed by tool for libpamac, which libpamac-nosnap can \
+         also provide; it installs once approved"
+    );
+    assert!(
+        plan.foreign()
+            .iter()
+            .all(|entry| entry.update.name != "libpamac-nosnap")
+    );
+    assert!(matches!(
+        waits(&plan, "tool"),
+        HoldReason::DependsOnHeld { waits_for, .. } if waits_for == "libpamac-full"
+    ));
+}
+
+#[test]
+fn the_aur_failing_partway_holds_what_needed_it_and_says_why() {
     let machine = Machine::new()
         .installed([pkg("tool", "1-1")])
         .repo("core", []);
     let mut recorded = Recorded::new()
         .in_aur("tool", "2-1", &["helper"], &[])
-        .in_aur("helper", "1-1", &[], &[]);
+        .in_aur("helper", "1-1", &[], &[])
+        .aur_answers_only(1);
 
     let plan = machine.plan_with(&Rules::default(), &mut recorded);
 
-    let reason = waits(&plan, "tool");
     assert_eq!(
-        *reason,
-        HoldReason::NeedsFromAur {
+        *waits(&plan, "tool"),
+        HoldReason::AurUnread {
             dependency: "helper".to_owned()
         }
     );
+    assert!(
+        plan.warnings()
+            .iter()
+            .any(|warning| warning.starts_with("the AUR could not be read")),
+        "{:?}",
+        plan.warnings()
+    );
+}
+
+#[test]
+fn a_chain_of_new_packages_is_followed_only_so_far() {
+    let machine = Machine::new()
+        .installed([pkg("tool", "1-1")])
+        .repo("core", []);
+    let mut recorded = Recorded::new().in_aur("tool", "2-1", &["link-0"], &[]);
+    for link in 0..12 {
+        let next = format!("link-{}", link + 1);
+        recorded = recorded.in_aur(&format!("link-{link}"), "1-1", &[&next], &[]);
+    }
+
+    let plan = machine.plan_with(&Rules::default(), &mut recorded);
+
+    assert!(
+        plan.foreign()
+            .iter()
+            .any(|entry| entry.update.name == "link-9")
+    );
+    assert!(
+        plan.foreign()
+            .iter()
+            .all(|entry| entry.update.name != "link-10")
+    );
+    assert!(
+        plan.warnings()
+            .iter()
+            .any(|warning| warning.contains("a chain of more than 10")),
+        "{:?}",
+        plan.warnings()
+    );
+}
+
+#[test]
+fn no_more_than_fifty_new_packages_are_taken() {
+    let machine = Machine::new()
+        .installed([pkg("tool", "1-1")])
+        .repo("core", []);
+    let names: Vec<String> = (0..51).map(|index| format!("part-{index:02}")).collect();
+    let depends: Vec<&str> = names.iter().map(String::as_str).collect();
+    let mut recorded = Recorded::new().in_aur("tool", "2-1", &depends, &[]);
+    for name in &names {
+        recorded = recorded.in_aur(name, "1-1", &[], &[]);
+    }
+
+    let plan = machine.plan_with(&Rules::default(), &mut recorded);
+
     assert_eq!(
-        reason.to_string(),
-        "needs helper from the AUR, which is not installed: install it by hand"
+        plan.foreign()
+            .iter()
+            .filter(|entry| entry.update.name.starts_with("part-"))
+            .count(),
+        50
+    );
+    assert!(
+        plan.warnings()
+            .iter()
+            .any(|warning| warning.contains("more than 50 packages")),
+        "{:?}",
+        plan.warnings()
     );
 }
 
@@ -618,13 +921,31 @@ fn a_new_maintainer_since_the_version_installed_holds_the_update() {
     );
     assert_eq!(
         reason.to_string(),
-        "maintainer changed from before to maintainer: review it, then accept the change or update it by hand"
+        "its maintainer in the AUR changed from before to maintainer since it was last updated; \
+         it installs once approved"
     );
     assert_eq!(
         local.maintainers.packages["tool"].maintainer.as_deref(),
         Some("before"),
         "the change is not taken as seen"
     );
+}
+
+#[test]
+fn an_approved_maintainer_change_installs() {
+    let mut local = seen(Some("before"), "1-1");
+    local.approved = vec![Held {
+        name: "tool".to_owned(),
+        version: "2-1".to_owned(),
+        reason: HoldReason::MaintainerChanged {
+            from: Some("before".to_owned()),
+            to: MAINTAINER.to_owned(),
+        },
+    }];
+
+    let plan = tool_machine().plan_settled(&Rules::default(), &mut tool_update(), &mut local);
+
+    assert_eq!(*status(&plan, "tool"), Status::Install);
 }
 
 #[test]
@@ -651,7 +972,7 @@ fn an_orphaned_package_adopted_since_holds_its_update() {
     );
 }
 
-/// The person reviewed it and updated it by hand, as the hold asked.
+/// Someone updated it by hand since.
 #[test]
 fn a_version_installed_since_the_record_takes_the_maintainer_now() {
     let mut local = seen(Some("before"), "0.9-1");

@@ -119,6 +119,16 @@ pub struct Held {
 }
 
 impl LastRun {
+    /// What waited for a person's approval.
+    #[must_use]
+    pub fn set_aside(&self) -> Vec<Held> {
+        self.held
+            .iter()
+            .filter(|held| held.reason.needs_approval())
+            .cloned()
+            .collect()
+    }
+
     /// Writes the record to `path`, whole or not at all.
     ///
     /// # Errors

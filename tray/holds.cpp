@@ -9,6 +9,7 @@
 #include <QDateTime>
 #include <QHash>
 #include <QJsonArray>
+#include <QJsonDocument>
 #include <QLocale>
 
 using namespace Qt::StringLiterals;
@@ -70,6 +71,7 @@ Holds::Breakdown Holds::breakDown(const QList<Held> &held)
     }
 
     Breakdown breakdown;
+    QJsonArray shown;
     for (const Held &package : held) {
         const PackageList::Package row{package.name, package.version, describe(package.reason)};
         breakdown.all << row;
@@ -82,7 +84,12 @@ Holds::Breakdown Holds::breakDown(const QList<Held> &held)
         if (isTimeWait(kind(root(package, byName).reason))) {
             ++breakdown.liftedBySkip;
         }
+        if (const QString why = needsApproval(package.reason); !why.isEmpty()) {
+            breakdown.setAside << QVariantMap{{u"name"_s, package.name}, {u"why"_s, why}};
+            shown << QJsonObject{{u"name"_s, package.name}, {u"version"_s, package.version}, {u"reason"_s, package.reason}};
+        }
     }
+    breakdown.setAsideShown = QString::fromUtf8(QJsonDocument(shown).toJson(QJsonDocument::Compact));
     return breakdown;
 }
 
@@ -190,27 +197,12 @@ QString Holds::describe(const QJsonObject &reason)
                      text(reason, u"device"),
                      text(reason, u"instead"));
     }
-    if (kind == u"maintainer_changed") {
-        const QString from = text(reason, u"from");
-        return from.isEmpty() ? i18nc("@info why a package waits; %1 is an AUR account",
-                                      "Orphaned in the AUR before, and now maintained by %1. Review it, then accept the change or update it by hand.",
-                                      text(reason, u"to"))
-                              : i18nc("@info why a package waits; %1 and %2 are AUR accounts",
-                                      "Its maintainer in the AUR changed from %1 to %2. Review it, then accept the change or update it by hand.",
-                                      from,
-                                      text(reason, u"to"));
+    if (const QString why = needsApproval(reason); !why.isEmpty()) {
+        return i18nc("@info why a package waits; %1 is why it needs approval, in a few words", "%1. It installs once you approve it.", why);
     }
-    if (kind == u"co_maintainers_added") {
-        return i18nc("@info why a package waits; %1 is a list of AUR accounts",
-                     "New co-maintainers in the AUR: %1. Review it, then accept the change or update it by hand.",
-                     list(reason.value(u"names")));
-    }
-    if (kind == u"orphaned") {
-        return i18nc("@info why a package waits", "Orphaned in the AUR, with no maintainer. Review it, then update it by hand.");
-    }
-    if (kind == u"needs_from_aur") {
+    if (kind == u"aur_unread") {
         return i18nc("@info why a package waits; %1 is the dependency as it is stated",
-                     "Needs %1 from the AUR, which is not installed. Install it by hand.",
+                     "Needs %1, which no repository has, and the AUR could not be read to look for it. It waits until the next check.",
                      text(reason, u"dependency"));
     }
     if (kind == u"changed_in_aur") {
@@ -219,7 +211,7 @@ QString Holds::describe(const QJsonObject &reason)
                      text(reason, u"now"));
     }
     if (kind == u"srcinfo_differs") {
-        return i18nc("@info why a package waits", "Its .SRCINFO in the AUR does not say what its PKGBUILD builds. Tell its maintainer, or update it by hand.");
+        return i18nc("@info why a package waits", "Its .SRCINFO in the AUR does not say what its PKGBUILD builds. It waits until its maintainer corrects it.");
     }
     if (kind == u"no_builder") {
         const QString missing = text(reason, u"missing");
@@ -247,4 +239,35 @@ QString Holds::describe(const QJsonObject &reason)
         return i18nc("@info why a package waits", "Its release from GateIron is not signed with GateIron's key.");
     }
     return i18nc("@info why a package waits, for a reason added after this version", "Waits for a reason this version of SaferUpdate does not know.");
+}
+
+QString Holds::needsApproval(const QJsonObject &reason)
+{
+    const QString kind = ::kind(reason);
+    if (kind == u"maintainer_changed") {
+        const QString from = text(reason, u"from");
+        return from.isEmpty()
+            ? i18nc("@info why a package needs approval; %1 is an AUR account", "Had no maintainer in the AUR, and %1 maintains it now", text(reason, u"to"))
+            : i18nc("@info why a package needs approval; %1 and %2 are AUR accounts",
+                    "Its maintainer in the AUR changed from %1 to %2",
+                    from,
+                    text(reason, u"to"));
+    }
+    if (kind == u"co_maintainers_added") {
+        return i18nc("@info why a package needs approval; %1 is a list of AUR accounts", "New co-maintainers in the AUR: %1", list(reason.value(u"names")));
+    }
+    if (kind == u"orphaned") {
+        return i18nc("@info why a package needs approval", "Has no maintainer in the AUR");
+    }
+    if (kind == u"new_from_aur") {
+        const QJsonArray alternatives = reason.value(u"alternatives").toArray();
+        return alternatives.isEmpty()
+            ? i18nc("@info why a package needs approval; %1 is a package", "New to this computer, needed by %1", text(reason, u"needed_by"))
+            : i18nc("@info why a package needs approval; %1 is a package, %2 what it needs, %3 a list of packages",
+                    "New to this computer, needed by %1 for %2, which %3 can also provide",
+                    text(reason, u"needed_by"),
+                    text(reason, u"dependency"),
+                    list(alternatives));
+    }
+    return {};
 }

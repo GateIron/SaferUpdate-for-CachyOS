@@ -79,6 +79,42 @@ void Notifier::onLastRunChanged()
     case LastRun::Outcome::Cancelled:
         break;
     }
+    offerSetAside(run);
+}
+
+void Notifier::offerSetAside(const LastRun *run)
+{
+    const QVariantList setAside = run->setAside();
+    if (setAside.isEmpty()) {
+        return;
+    }
+    QStringList items;
+    for (const QVariant &held : setAside) {
+        const QVariantMap map = held.toMap();
+        items << i18nc("@item a package and why it needs approval",
+                       "• %1 — %2",
+                       map.value(u"name"_s).toString().toHtmlEscaped(),
+                       map.value(u"why"_s).toString().toHtmlEscaped());
+    }
+    // A line each, in markup rather than with newlines: KNotification makes
+    // the text plain for a server that takes no markup, and a newline does
+    // not survive that.
+    KNotification *notification = notify(u"setAside"_s,
+                                         i18nc("@title notification", "Updates Need Your OK"),
+                                         i18ncp("@info notification %2 is a list of packages from the AUR, one a line, each with why it needs approval",
+                                                "1 needs your OK first:<br/>%2",
+                                                "%1 need your OK first:<br/>%2",
+                                                setAside.size(),
+                                                items.join(u"<br/>")),
+                                         u"update-medium"_s);
+    notification->setFlags(KNotification::Persistent);
+    const QString shown = run->setAsideShown();
+    connect(notification->addAction(i18nc("@action:button", "Install These")), &KNotificationAction::activated, m_backend->client(), [this, shown] {
+        m_backend->client()->installSetAside(shown);
+    });
+    // Closing it is Not Now.
+    offerOpen(notification);
+    replace(m_setAside, notification);
 }
 
 void Notifier::onCountdown()
@@ -133,8 +169,8 @@ void Notifier::onFailed(ServiceClient::Operation operation, const QString &messa
     case ServiceClient::Operation::AcknowledgeNews:
         title = i18nc("@title notification", "The News Was Not Acknowledged");
         break;
-    case ServiceClient::Operation::AcceptMaintainers:
-        title = i18nc("@title notification", "The New Maintainers Were Not Accepted");
+    case ServiceClient::Operation::InstallSetAside:
+        title = i18nc("@title notification", "The Updates Set Aside Were Not Installed");
         break;
     }
     KNotification *notification = notify(u"problem"_s, title, message, u"update-high"_s);

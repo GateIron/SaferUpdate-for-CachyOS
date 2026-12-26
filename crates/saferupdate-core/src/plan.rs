@@ -6,7 +6,10 @@
 //! describes, and every view reads it rather than working it out again.
 
 use crate::atomic;
+use crate::record::Held;
 use crate::sources::NewsItem;
+use alpm::{Dep, Depend};
+use alpm_utils::depends::{satisfies_dep, satisfies_provide};
 use jiff::Timestamp;
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, Serialize};
@@ -194,15 +197,20 @@ impl Plan {
         serde_json::from_slice(&std::fs::read(path)?).map_err(io::Error::other)
     }
 
-    /// The foreign updates that wait for their new maintainers to be
-    /// accepted.
-    pub fn maintainer_changes(&self) -> impl Iterator<Item = &ForeignUpdate> {
-        self.foreign.iter().filter_map(|entry| match &entry.status {
-            Status::Hold {
-                reason: HoldReason::MaintainerChanged { .. } | HoldReason::CoMaintainersAdded { .. },
-            } => Some(&entry.update),
-            _ => None,
-        })
+    /// What waits for a person's approval, as it would be shown to them.
+    #[must_use]
+    pub fn set_aside(&self) -> Vec<Held> {
+        self.foreign
+            .iter()
+            .filter_map(|entry| match &entry.status {
+                Status::Hold { reason } if reason.needs_approval() => Some(Held {
+                    name: entry.update.name.clone(),
+                    version: entry.update.version.clone(),
+                    reason: reason.clone(),
+                }),
+                _ => None,
+            })
+            .collect()
     }
 
     /// Writes the plan to `path`, whole or not at all.
@@ -264,6 +272,20 @@ pub enum Change {
     /// replaces.
     Replacement,
     /// A package new to the machine, which another one needs.
+    Dependency(Need),
+}
+
+/// What installing a foreign package changes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "change", rename_all = "snake_case")]
+pub enum ForeignChange {
+    /// Another build of an installed package: newer, or the same version
+    /// built again.
+    Upgrade {
+        /// The version installed now.
+        from: String,
+    },
+    /// A package new to the machine, which another update needs.
     Dependency(Need),
 }
 
@@ -439,9 +461,20 @@ pub enum HoldReason {
     /// No one maintains it in the AUR, so anyone may adopt it and change
     /// its build.
     Orphaned,
-    /// Building it needs a package that only the AUR has, which is not
-    /// installed: SaferUpdate builds updates, never what is new.
-    NeedsFromAur {
+    /// It is new to the machine, from the AUR, for an update that needs
+    /// it.
+    NewFromAur {
+        /// The dependency it meets, and the update that needs it first.
+        #[serde(flatten)]
+        need: Need,
+        /// The other packages the AUR has that provide the dependency, when
+        /// it was chosen among several.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        alternatives: Vec<String>,
+    },
+    /// What an update from the AUR needs that no repository has could not
+    /// be looked for in the AUR, which could not be read.
+    AurUnread {
         /// The dependency, as it is stated.
         dependency: String,
     },
@@ -465,6 +498,21 @@ pub enum HoldReason {
         /// What is wrong.
         problem: Unsigned,
     },
+}
+
+impl HoldReason {
+    /// Whether it waits for a person's approval, which installs it: what
+    /// the AUR has that no one here has trusted yet.
+    #[must_use]
+    pub fn needs_approval(&self) -> bool {
+        matches!(
+            self,
+            Self::MaintainerChanged { .. }
+                | Self::CoMaintainersAdded { .. }
+                | Self::Orphaned
+                | Self::NewFromAur { .. }
+        )
+    }
 }
 
 /// Why a release of one of GateIron's packages counts as unsigned.
@@ -614,30 +662,51 @@ impl fmt::Display for HoldReason {
                 "the {series} driver no longer supports the graphics card {device}: \
                  install chwd's {instead} in its place (sudo chwd -i {instead})"
             ),
-            Self::MaintainerChanged { from, to } => write!(
+            Self::MaintainerChanged {
+                from: Some(from),
+                to,
+            } => write!(
                 f,
-                "maintainer changed from {} to {to}: review it, then accept the change or \
-                 update it by hand",
-                from.as_deref().unwrap_or("nobody")
+                "its maintainer in the AUR changed from {from} to {to} since it was last \
+                 updated; it installs once approved"
+            ),
+            Self::MaintainerChanged { from: None, to } => write!(
+                f,
+                "it had no maintainer in the AUR when it was last updated, and {to} maintains it \
+                 now; it installs once approved"
             ),
             Self::CoMaintainersAdded { names } => write!(
                 f,
-                "new co-maintainers {}: review it, then accept the change or update it by hand",
+                "it has new co-maintainers in the AUR, {}; it installs once approved",
                 names.join(", ")
             ),
             Self::Orphaned => write!(
                 f,
-                "orphaned in the AUR, with no maintainer: review it, then update it by hand"
+                "it has no maintainer in the AUR; it installs once approved"
             ),
-            Self::NeedsFromAur { dependency } => write!(
+            Self::NewFromAur { need, alternatives } if alternatives.is_empty() => write!(
                 f,
-                "needs {dependency} from the AUR, which is not installed: install it by hand"
+                "it is new to this computer, needed by {}; it installs once approved",
+                need.needed_by
+            ),
+            Self::NewFromAur { need, alternatives } => write!(
+                f,
+                "it is new to this computer, needed by {} for {}, which {} can also provide; \
+                 it installs once approved",
+                need.needed_by,
+                need.dependency,
+                alternatives.join(", ")
+            ),
+            Self::AurUnread { dependency } => write!(
+                f,
+                "it needs {dependency}, which no repository has, and the AUR could not be read \
+                 to look for it; it waits until the next check"
             ),
             Self::ChangedInAur { now } => write!(f, "{now}: it waits until it is planned again"),
             Self::SrcinfoDiffers => write!(
                 f,
-                "its .SRCINFO does not say what its PKGBUILD builds: tell its maintainer, \
-                 or update it by hand"
+                "its .SRCINFO does not say what its PKGBUILD builds; it waits until its \
+                 maintainer corrects it"
             ),
             Self::NoBuilder { missing } => {
                 write!(f, "building it needs {missing}, which is missing")
@@ -686,8 +755,11 @@ pub struct ForeignUpdate {
     pub base: String,
     /// The version that would be installed.
     pub version: String,
-    /// The version installed now.
-    pub from: String,
+    /// What installing it changes: an upgrade, a build again at the
+    /// version installed, or a package new to the machine that another
+    /// update needs.
+    #[serde(flatten)]
+    pub change: ForeignChange,
     /// Where the update comes from.
     pub origin: Origin,
     /// Whether it is built from source here, or packages a build made
@@ -699,6 +771,9 @@ pub struct ForeignUpdate {
     /// What building it needs besides: its build and check dependencies.
     #[serde(skip)]
     pub make_depends: Vec<String>,
+    /// What else it provides, besides its own name.
+    #[serde(skip)]
+    pub provides: Vec<String>,
     /// Why it is built again, when it is. A plan from before these were
     /// listed has none.
     #[serde(default)]
@@ -735,6 +810,37 @@ impl ForeignUpdate {
     /// What building it needs: its dependencies and build dependencies.
     pub fn needs(&self) -> impl Iterator<Item = &String> {
         self.depends.iter().chain(&self.make_depends)
+    }
+
+    /// The version installed now, unless it is new to the machine.
+    #[must_use]
+    pub fn installed(&self) -> Option<&str> {
+        match &self.change {
+            ForeignChange::Upgrade { from } => Some(from),
+            ForeignChange::Dependency(_) => None,
+        }
+    }
+
+    /// Whether it goes by `name`, as its own or as what else it provides,
+    /// whatever the version.
+    #[must_use]
+    pub fn goes_by(&self, name: &str) -> bool {
+        self.name == name
+            || self
+                .provides
+                .iter()
+                .any(|provide| Depend::new(provide.as_str()).name() == name)
+    }
+
+    /// Whether installing it meets `dependency`, by its own name and
+    /// version or by what else it provides.
+    #[must_use]
+    pub fn answers(&self, dependency: &Dep) -> bool {
+        satisfies_dep(dependency, &self.name, alpm::Version::new(&*self.version))
+            || self
+                .provides
+                .iter()
+                .any(|provide| satisfies_provide(dependency, Depend::new(provide.as_str())))
     }
 }
 

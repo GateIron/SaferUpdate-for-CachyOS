@@ -35,9 +35,11 @@ class Plan : public QObject
     // The news that asks for manual steps and holds everything until it is
     // acknowledged: each item's id, title and link.
     Q_PROPERTY(QVariantList news READ news NOTIFY changed)
-    // The packages from the AUR that wait for who now maintains them to be
-    // accepted.
-    Q_PROPERTY(QStringList newMaintainers READ newMaintainers NOTIFY changed)
+    // The updates set aside for a person's approval: each a map of its
+    // name and why, in a few words.
+    Q_PROPERTY(QVariantList setAside READ setAside NOTIFY changed)
+    // The same, as InstallSetAside takes them back.
+    Q_PROPERTY(QString setAsideShown READ setAsideShown NOTIFY changed)
 
 public:
     explicit Plan(QObject *parent = nullptr);
@@ -54,7 +56,8 @@ public:
     int liftedBySkip() const;
     QStringList warnings() const;
     QVariantList news() const;
-    QStringList newMaintainers() const;
+    QVariantList setAside() const;
+    QString setAsideShown() const;
 
     // Reads the plan's JSON; anything else, an empty string included, is no plan.
     void load(const QString &json);
@@ -74,5 +77,6 @@ private:
     int m_liftedBySkip = 0;
     QStringList m_warnings;
     QVariantList m_news;
-    QStringList m_newMaintainers;
+    QVariantList m_setAside;
+    QString m_setAsideShown;
 };

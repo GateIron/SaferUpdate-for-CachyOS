@@ -58,7 +58,7 @@ recent_days = 30
 phrases = ["manual intervention"]
 
 [aur]
-info = "https://aur.archlinux.org/rpc/v5/info"
+rpc = "https://aur.archlinux.org/rpc/v5"
 git = "https://aur.archlinux.org"
 build_timeout_minutes = 60
 builds_timeout_minutes = 240

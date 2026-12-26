@@ -66,8 +66,9 @@ pub struct Rules {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Aur {
-    /// The AUR's RPC interface, for package information.
-    info: values::HttpsUrl,
+    /// The AUR's RPC interface, version 5, asked for package information
+    /// at `<rpc>/info` and for providers at `<rpc>/search/<name>`.
+    rpc: values::HttpsUrl,
     /// Where each package's build is cloned from, as `<git>/<base>.git`.
     git: values::HttpsUrl,
     /// The longest a package's build may take, in minutes.
@@ -291,9 +292,9 @@ impl Rules {
         &self.releases.history
     }
 
-    /// The address the AUR answers for package information at.
-    pub(crate) fn aur_info_url(&self) -> &str {
-        &self.aur.info
+    /// The address of the AUR's RPC interface.
+    pub(crate) fn aur_rpc_url(&self) -> &str {
+        self.aur.rpc.trim_end_matches('/')
     }
 
     /// Where each package's build is cloned from.

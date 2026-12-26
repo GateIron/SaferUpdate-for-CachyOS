@@ -21,6 +21,12 @@ Kirigami.ScrollablePage {
     readonly property Plan plan: backend.plan
     readonly property bool idle: client.state === ServiceClient.State.Idle
     readonly property bool countingDown: client.state === ServiceClient.State.Countdown
+    // What waits for a person's approval, as the service takes it: from the
+    // plan while there is one, or else from the last run's record.
+    readonly property var setAside: plan.valid ? plan.setAside : backend.lastRun.setAside
+    readonly property string setAsideShown: plan.valid ? plan.setAsideShown : backend.lastRun.setAsideShown
+    // What was put off with Not Now, which shows again only should it change.
+    property string putOff: ""
 
     // Text from elsewhere, such as a feed's title, as rich text shows it.
     function escaped(text: string): string {
@@ -117,20 +123,31 @@ Kirigami.ScrollablePage {
             }
         }
         Kirigami.InlineMessage {
-            objectName: "newMaintainers"
+            objectName: "setAside"
             Layout.fillWidth: true
             type: Kirigami.MessageType.Warning
-            visible: page.idle && page.plan.newMaintainers.length > 0
-            text: KI18n.i18nc("@info %1 is a list of packages",
-                              "Who maintains %1 in the AUR changed. Review each one's build there, then accept the change to let its updates install.",
-                              page.plan.newMaintainers.join(", "))
-            actions: Kirigami.Action {
-                objectName: "acceptMaintainers"
-                text: KI18n.i18nc("@action:button", "Accept")
-                icon.name: "dialog-ok"
-                enabled: !page.client.pending
-                onTriggered: page.client.acceptMaintainers(page.plan.newMaintainers)
-            }
+            visible: page.idle && page.setAside.length > 0 && page.setAsideShown !== page.putOff
+            text: KI18n.i18ncp("@info %2 is a list of packages from the AUR, one a line, each with why it needs approval",
+                               "1 needs your OK first:<br/>%2",
+                               "%1 need your OK first:<br/>%2",
+                               page.setAside.length,
+                               page.setAside.map(held => KI18n.i18nc("@item a package and why it needs approval", "• %1 — %2",
+                                                                     page.escaped(held.name), page.escaped(held.why))).join("<br/>"))
+            actions: [
+                Kirigami.Action {
+                    objectName: "installSetAside"
+                    text: KI18n.i18nc("@action:button", "Install These")
+                    icon.name: "dialog-ok"
+                    enabled: !page.client.pending
+                    onTriggered: page.client.installSetAside(page.setAsideShown)
+                },
+                Kirigami.Action {
+                    objectName: "notNow"
+                    text: KI18n.i18nc("@action:button", "Not Now")
+                    icon.name: "dialog-cancel"
+                    onTriggered: page.putOff = page.setAsideShown
+                }
+            ]
         }
         CountdownSection {
             objectName: "countdown"

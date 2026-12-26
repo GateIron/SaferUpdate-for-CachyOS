@@ -104,7 +104,7 @@ impl Web {
                 read: HashMap::new(),
             },
             aur: AurRpc {
-                url: rules.aur_info_url().to_owned(),
+                url: rules.aur_rpc_url().to_owned(),
                 http: Http::default(),
                 failed: None,
             },
@@ -444,20 +444,9 @@ struct AurRpc {
     failed: Option<Unavailable>,
 }
 
-impl Aur for AurRpc {
-    fn info(&mut self, names: &[String]) -> Result<Vec<AurPackage>, Unavailable> {
-        let form: String = names
-            .iter()
-            .map(|name| format!("arg[]={}", percent_encode(name)))
-            .collect::<Vec<_>>()
-            .join("&");
-        let answer = self
-            .http
-            .post(&self.url, &form)
-            .map_err(|failure| failure.at(&self.url))
-            .and_then(|response| {
-                parse_aur_info(&response.body).map_err(|error| Unavailable::new(&self.url, error))
-            });
+impl AurRpc {
+    /// Keeps why the AUR could not be read, should `answer` say it could not.
+    fn noting<T>(&mut self, answer: Result<T, Unavailable>) -> Result<T, Unavailable> {
         if let Err(unavailable) = &answer {
             self.failed = Some(unavailable.clone());
         }
@@ -465,8 +454,60 @@ impl Aur for AurRpc {
     }
 }
 
-/// The packages in an answer of the AUR's RPC interface.
-fn parse_aur_info(body: &[u8]) -> Result<Vec<AurPackage>, String> {
+impl Aur for AurRpc {
+    fn info(&mut self, names: &[String]) -> Result<Vec<AurPackage>, Unavailable> {
+        let url = format!("{}/info", self.url);
+        let form: String = names
+            .iter()
+            .map(|name| format!("arg[]={}", percent_encode(name)))
+            .collect::<Vec<_>>()
+            .join("&");
+        let answer = self
+            .http
+            .post(&url, &form)
+            .map_err(|failure| failure.at(&url))
+            .and_then(|response| {
+                parse_aur_answer(&response.body, "multiinfo")
+                    .map_err(|error| Unavailable::new(&url, error))
+            });
+        self.noting(answer)
+    }
+
+    /// Asks the AUR's search by what packages provide, whose answer names
+    /// them without what they depend on, then asks for those.
+    fn providers(&mut self, name: &str) -> Result<Vec<AurPackage>, Unavailable> {
+        let url = format!("{}/search/{}?by=provides", self.url, percent_encode(name));
+        let found = self
+            .http
+            .get(&url, &[])
+            .map_err(|failure| failure.at(&url))
+            .and_then(|response| {
+                parse_aur_answer(&response.body, "search")
+                    .map_err(|error| Unavailable::new(&url, error))
+            });
+        let names: Vec<String> = self
+            .noting(found)?
+            .into_iter()
+            .map(|found| found.name)
+            .collect();
+        if names.is_empty() {
+            return Ok(Vec::new());
+        }
+        let answers = self.info(&names)?;
+        Ok(answers
+            .into_iter()
+            .filter(|answer| {
+                answer
+                    .provides
+                    .iter()
+                    .any(|provide| alpm::Depend::new(provide.as_str()).name() == name)
+            })
+            .collect())
+    }
+}
+
+/// The packages in an answer of the AUR's RPC interface of type `kind`.
+fn parse_aur_answer(body: &[u8], kind: &str) -> Result<Vec<AurPackage>, String> {
     #[derive(Deserialize)]
     struct Answer {
         #[serde(rename = "type")]
@@ -478,9 +519,9 @@ fn parse_aur_info(body: &[u8]) -> Result<Vec<AurPackage>, String> {
     }
     let answer: Answer = serde_json::from_slice(body).map_err(|error| error.to_string())?;
     match (answer.kind.as_str(), answer.error) {
-        ("multiinfo", _) => Ok(answer.results),
+        (answered, _) if answered == kind => Ok(answer.results),
         (_, Some(error)) => Err(format!("the AUR answered: {error}")),
-        (kind, None) => Err(format!("an answer of type {kind:?}")),
+        (answered, None) => Err(format!("an answer of type {answered:?}")),
     }
 }
 
@@ -1289,7 +1330,7 @@ fn now() -> i64 {
 mod tests {
     use super::{
         Failure, Headers, Http, Listed, Page, Pages, PkgInfo, PkgInfoReader, autoindex_listing,
-        fancy_listing, forget_other_releases, next_link, parse_aur_info, parse_issues, parse_rss,
+        fancy_listing, forget_other_releases, next_link, parse_aur_answer, parse_issues, parse_rss,
         percent_decode, percent_encode, version_of, without_tags,
     };
     use crate::planner::Relations;
@@ -1330,7 +1371,7 @@ mod tests {
 
     #[test]
     fn the_aur_answer_gives_each_package_with_what_building_it_needs() {
-        let packages = parse_aur_info(AUR_INFO).unwrap();
+        let packages = parse_aur_answer(AUR_INFO, "multiinfo").unwrap();
 
         assert_eq!(packages.len(), 2);
         assert_eq!(packages[0].name, "paru");
@@ -1339,6 +1380,18 @@ mod tests {
         assert!(packages[0].depends.contains(&"pacman>=7.1".to_owned()));
         assert_eq!(packages[1].name, "paru-bin");
         assert_eq!(packages[1].make_depends, Vec::<String>::new());
+        assert_eq!(packages[1].provides, ["paru"]);
+    }
+
+    #[test]
+    fn a_search_answer_gives_each_package_by_name() {
+        let answer = br#"{"resultcount":1,"results":[{"Name":"paru-bin","PackageBase":"paru-bin","Version":"2.2.1-1","Maintainer":null}],"type":"search","version":5}"#;
+
+        let packages = parse_aur_answer(answer, "search").unwrap();
+
+        assert_eq!(packages.len(), 1);
+        assert_eq!(packages[0].name, "paru-bin");
+        assert_eq!(packages[0].maintainer, None);
     }
 
     #[test]
@@ -1346,7 +1399,7 @@ mod tests {
         let answer = br#"{"error":"Incorrect request type specified.","resultcount":0,"results":[],"type":"error","version":5}"#;
 
         assert_eq!(
-            parse_aur_info(answer).unwrap_err(),
+            parse_aur_answer(answer, "multiinfo").unwrap_err(),
             "the AUR answered: Incorrect request type specified."
         );
     }

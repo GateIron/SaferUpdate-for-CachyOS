@@ -159,7 +159,7 @@ phrases = [
 # they need from the repositories installs with the rest of the update, and
 # what only building needed is removed after.
 [aur]
-info = "https://aur.archlinux.org/rpc/v5/info"
+rpc = "https://aur.archlinux.org/rpc/v5"
 git = "https://aur.archlinux.org"
 build_timeout_minutes = 60
 builds_timeout_minutes = 240

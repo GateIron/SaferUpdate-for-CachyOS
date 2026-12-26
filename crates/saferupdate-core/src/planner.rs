@@ -21,10 +21,10 @@ use crate::plan::{
     ArchivedBuild, ArchivedEntry, ForeignEntry, ForeignUpdate, HoldReason, Need, PendingUpgrade,
     Plan, PlanEntry, Rebuild, Status,
 };
+use crate::record::Held;
 use crate::rules::{self, Graph, Rules};
 use crate::sources::{Maintainers, NewsItem, Sources};
 use alpm::{Dep, Depend};
-use alpm_utils::depends::satisfies_dep;
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -224,6 +224,22 @@ pub struct Local {
     pub unbuildable: Option<HoldReason>,
     /// Who maintains each foreign package, which planning brings up to date.
     pub maintainers: Maintainers,
+    /// What a person approved of what waited for approval, as it was shown
+    /// to them.
+    pub approved: Vec<Held>,
+}
+
+impl Local {
+    /// Whether a person approved `name` at `version` while it waited for
+    /// `reason`. An approval holds only for what was shown: should the AUR
+    /// have changed since, such as by changing hands again, it is asked
+    /// afresh.
+    #[must_use]
+    pub fn approves(&self, name: &str, version: &str, reason: &HoldReason) -> bool {
+        self.approved
+            .iter()
+            .any(|held| held.name == name && held.version == version && held.reason == *reason)
+    }
 }
 
 /// The most attempts before planning gives up. Every refused attempt holds
@@ -255,7 +271,6 @@ pub fn plan(
         mut updates,
         mut barred,
         mut held,
-        from_aur,
         mut warnings,
     } = foreign::updates(&pending, manager, rules, sources.aur, local);
     // Temporary, with the rules' [gateiron].
@@ -276,7 +291,7 @@ pub fn plan(
         .collect();
     let mut decisions = rules.decide(&graph, &mut sources, now, &held, &news);
     let mut resolution = Resolution::new(&offers, manager, decisions.holds.clone());
-    resolution.provide_for(&updates, &barred, &from_aur, &graph, manager);
+    resolution.provide_for(&updates, &barred, &graph, manager);
     let mut refused = None;
     for _ in 0..MAX_ATTEMPTS {
         let attempt = manager.attempt(
@@ -319,7 +334,7 @@ pub fn plan(
                     }
                     decisions = rules.decide(&graph, &mut sources, now, &held, &news);
                     resolution = Resolution::new(&offers, manager, decisions.holds.clone());
-                    resolution.provide_for(&updates, &barred, &from_aur, &graph, manager);
+                    resolution.provide_for(&updates, &barred, &graph, manager);
                     refused = None;
                     continue;
                 }
@@ -396,8 +411,9 @@ fn without_needless_rebuilds(
                 .is_some_and(|package| holds.contains_key(package));
             if library_waits {
                 entry.update.rebuild = None;
-                let newer = alpm::vercmp(entry.update.version.as_str(), entry.update.from.as_str())
-                    == std::cmp::Ordering::Greater;
+                let newer = entry.update.installed().is_some_and(|from| {
+                    alpm::vercmp(entry.update.version.as_str(), from) == std::cmp::Ordering::Greater
+                });
                 return newer.then_some(entry);
             }
             Some(entry)
@@ -459,15 +475,13 @@ impl Resolution {
 
     /// Adds what each foreign update needs that nothing on the machine
     /// answers, or holds the update when it cannot be had, and holds those
-    /// `barred`, for which nothing is added. One that only the AUR could
-    /// answer, among `from_aur`, waits for a person to install it. A need only
-    /// the new build of a package that waits answers is left to the rules,
-    /// and so is one another foreign update answers.
+    /// `barred`, for which nothing is added. A need only the new build of a
+    /// package that waits answers is left to the rules, and so is one
+    /// another foreign update answers.
     fn provide_for(
         &mut self,
         updates: &[ForeignUpdate],
         barred: &BTreeMap<String, HoldReason>,
-        from_aur: &BTreeSet<String>,
         graph: &Graph<'_>,
         manager: &impl PackageManager,
     ) {
@@ -483,9 +497,7 @@ impl Resolution {
             for need in update.needs() {
                 let dependency = Depend::new(need.as_str());
                 let dependency: &Dep = &dependency;
-                let foreign = updates.iter().any(|other| {
-                    satisfies_dep(dependency, &other.name, alpm::Version::new(&*other.version))
-                });
+                let foreign = updates.iter().any(|other| other.answers(dependency));
                 if foreign || graph.answers(dependency) {
                     continue;
                 }
@@ -505,16 +517,6 @@ impl Resolution {
                             .insert(update.name.clone());
                     }
                     Remedy::Hold(reason) => {
-                        let reason = match reason {
-                            HoldReason::MissingDependency(need)
-                                if from_aur.contains(dependency.name()) =>
-                            {
-                                HoldReason::NeedsFromAur {
-                                    dependency: need.dependency,
-                                }
-                            }
-                            reason => reason,
-                        };
                         self.holds.insert(update.name.clone(), reason);
                         break;
                     }
@@ -730,6 +732,10 @@ mod tests {
 
     impl Aur for Silent {
         fn info(&mut self, _: &[String]) -> Result<Vec<AurPackage>, Unavailable> {
+            Ok(Vec::new())
+        }
+
+        fn providers(&mut self, _: &str) -> Result<Vec<AurPackage>, Unavailable> {
             Ok(Vec::new())
         }
     }

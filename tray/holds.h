@@ -27,10 +27,21 @@ struct Breakdown {
     QList<PackageList::Package> reported;
     // How many would install with the waiting period skipped.
     int liftedBySkip = 0;
+    // Those set aside for a person's approval, which installs them: what
+    // the AUR has that no one here has trusted yet. Each as a map of its
+    // name and why it needs approval, in a few words.
+    QVariantList setAside;
+    // The same, as the service takes them back to install: a JSON list of
+    // each one's name, version and reason, exactly as shown.
+    QString setAsideShown;
 };
 
 Breakdown breakDown(const QList<Held> &held);
 
 // Why a package waits, in a sentence for a person to read.
 QString describe(const QJsonObject &reason);
+
+// Why a package waits for a person's approval, in a few words, or nothing
+// when it does not.
+QString needsApproval(const QJsonObject &reason);
 }

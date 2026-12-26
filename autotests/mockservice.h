@@ -75,7 +75,7 @@ public Q_SLOTS:
     void RankMirrors();
     void TestMirrors();
     void AcknowledgeNews(const QStringList &ids);
-    void AcceptMaintainers(const QStringList &names);
+    void InstallSetAside(const QString &shown);
 
 Q_SIGNALS:
     void callsChanged();

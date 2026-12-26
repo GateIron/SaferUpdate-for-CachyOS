@@ -10,12 +10,14 @@
 #include <QPointer>
 
 class Backend;
+class LastRun;
 class KNotification;
 class QWindow;
 
 // The desktop's notifications, for what someone should know while the
 // window is not in front: an update installed or failed, a restart it
-// needs, and the countdown before a scheduled update.
+// needs, what it set aside for approval, and the countdown before a
+// scheduled update.
 class Notifier : public QObject
 {
     Q_OBJECT
@@ -29,6 +31,7 @@ Q_SIGNALS:
 
 private:
     void onLastRunChanged();
+    void offerSetAside(const LastRun *run);
     void onCountdown();
     void onFailed(ServiceClient::Operation operation, const QString &message);
     bool windowInFront() const;
@@ -42,5 +45,6 @@ private:
     QDateTime m_since;
     QPointer<KNotification> m_countdown;
     QPointer<KNotification> m_restart;
+    QPointer<KNotification> m_setAside;
     QPointer<KNotification> m_problem;
 };

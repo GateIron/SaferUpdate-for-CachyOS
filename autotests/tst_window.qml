@@ -122,17 +122,17 @@ TestCase {
         waitForPlan("held.plan.json");
         compare(backend.status.kind, Status.UpdatesReady);
         compare(backend.plan.readyCount, 6, "two upgrades, the archived kernel, two from the AUR and one from GateIron");
-        compare(backend.plan.held.count, 12);
+        compare(backend.plan.held.count, 13);
         compare(backend.plan.delayed.count, 2, "the new kernel and the new Qt series");
         compare(backend.plan.reported.count, 1);
         compare(backend.plan.liftedBySkip, 7, "all but the reported kernel");
         verify(item("delayedRows").visible);
         verify(item("reportedRows").visible);
-        verify(item("heldSentence").text.indexOf("12 updates") >= 0, item("heldSentence").text);
+        verify(item("heldSentence").text.indexOf("13 updates") >= 0, item("heldSentence").text);
 
         const reasons = details(backend.plan.held);
-        compare(reasons.length, 12);
-        const kinds = ["new_boot_build", "same_source", "reported_boot_build", "new_series", "same_group", "depends_on_held", "unsupported_gpu", "no_builder", "maintainer_changed", "base_devel", "unsigned_release", "no_signature"];
+        compare(reasons.length, 13);
+        const kinds = ["new_boot_build", "same_source", "reported_boot_build", "new_series", "same_group", "depends_on_held", "unsupported_gpu", "no_builder", "maintainer_changed", "new_from_aur", "base_devel", "unsigned_release", "no_signature"];
         for (const reason of reasons) {
             verify(reason !== "", "every package says why it waits");
             verify(!kinds.some(kind => reason.indexOf(kind) >= 0), "a reason shows a kind's raw name: " + reason);
@@ -142,7 +142,8 @@ TestCase {
         verify(details(backend.plan.delayed).some(reason => reason.startsWith("Begins the new 6.13 series")));
         verify(reasons.some(reason => reason.endsWith("sudo chwd -i nvidia-dkms-580xx")));
         verify(reasons.some(reason => reason.startsWith("The account saferupdate-build, which builds packages from the AUR, is missing.")));
-        verify(reasons.indexOf("Its maintainer in the AUR changed from original to newcomer. Review it, then accept the change or update it by hand.") >= 0);
+        verify(reasons.indexOf("Its maintainer in the AUR changed from original to newcomer. It installs once you approve it.") >= 0);
+        verify(reasons.indexOf("New to this computer, needed by example-tool. It installs once you approve it.") >= 0);
         compare(details(backend.plan.foreign), ["", "Built again for the new icu."]);
         compare(backend.plan.gateiron.count, 1);
         verify(item("gateironRows").visible);
@@ -169,13 +170,51 @@ TestCase {
         tryCompare(news, "visible", false);
     }
 
-    function test_newMaintainersWaitUntilAccepted() {
+    function test_setAsideInstallsOnceApproved() {
         waitForPlan("held.plan.json");
-        const message = item("newMaintainers");
+        const message = item("setAside");
         verify(message.visible);
-        verify(message.text.indexOf("example-helper") >= 0, message.text);
-        item("acceptMaintainers").trigger();
-        tryCompare(mock, "calls", ["AcceptMaintainers(example-helper)", "Check"]);
+        compare(message.text, "2 need your OK first:<br/>"
+                + "• example-helper — Its maintainer in the AUR changed from original to newcomer<br/>"
+                + "• example-codec — New to this computer, needed by example-tool");
+        item("installSetAside").trigger();
+        tryCompare(mock, "calls", ["InstallSetAside(example-helper 1.1-1, example-codec 0.3-1)"]);
+    }
+
+    function test_setAsideStaysAfterAFailedPasswordOrAClosedPrompt() {
+        waitForPlan("held.plan.json");
+        mock.refuseNext("org.freedesktop.DBus.Error.AccessDenied");
+        item("installSetAside").trigger();
+        tryCompare(item("callError"), "visible", true);
+        verify(item("callError").text.startsWith("Not allowed"), item("callError").text);
+        verify(item("setAside").visible);
+
+        mock.refuseNext("com.gateiron.SaferUpdate1.Error.Cancelled");
+        item("installSetAside").trigger();
+        tryCompare(item("callError"), "visible", false);
+        verify(item("setAside").visible, "a closed prompt is not Not Now");
+    }
+
+    function test_setAsideByTheLastRunWithNoPlan() {
+        waitForLastRun("set-aside.last-run.json");
+        compare(backend.plan.valid, false);
+        const message = item("setAside");
+        verify(message.visible);
+        verify(message.text.indexOf("• example-codec — New to this computer, needed by example-viewer") >= 0, message.text);
+    }
+
+    function test_notNowPutsOffOnlyWhatWasShown() {
+        waitForPlan("held.plan.json");
+        const message = item("setAside");
+        item("notNow").trigger();
+        tryCompare(message, "visible", false);
+        compare(mock.calls, []);
+        waitForLastRun("set-aside.last-run.json");
+        mock.setPlan("");
+        tryCompare(backend.plan, "valid", false);
+        verify(message.visible, "example-codec, needed by another update in the record, is asked again");
+        item("notNow").trigger();
+        tryCompare(message, "visible", false);
     }
 
     function test_newsLinksOpenOnlyOnTheWeb() {

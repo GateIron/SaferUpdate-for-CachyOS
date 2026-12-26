@@ -28,6 +28,9 @@
         "libssl.so",
         "libcrypto.so"
       ],
+      "Provides": [
+        "paru"
+      ],
       "Maintainer": "maintainer"
     }
   ],

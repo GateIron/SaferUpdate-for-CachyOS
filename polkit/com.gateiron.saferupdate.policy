@@ -110,14 +110,15 @@ SPDX-License-Identifier: GPL-3.0-or-later
     </defaults>
   </action>
 
-  <!-- Accepting a new maintainer lets their builds install from then on. -->
-  <action id="com.gateiron.saferupdate.accept-maintainers">
-    <description>Accept new maintainers of packages from the AUR</description>
-    <message>Authentication is required to accept new maintainers of packages from the AUR.</message>
+  <!-- What was set aside is what no one here has trusted yet, so the
+       password is asked each time rather than kept from an earlier one. -->
+  <action id="com.gateiron.saferupdate.install-set-aside">
+    <description>Install updates set aside for your approval</description>
+    <message>Authentication is required to install updates set aside for your approval.</message>
     <defaults>
-      <allow_any>auth_admin_keep</allow_any>
-      <allow_inactive>auth_admin_keep</allow_inactive>
-      <allow_active>auth_admin_keep</allow_active>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
     </defaults>
   </action>
 </policyconfig>

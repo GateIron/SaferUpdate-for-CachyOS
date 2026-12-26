@@ -25,7 +25,7 @@ saferupdate update [--skip-wait]  install it; --skip-wait lets new packages in e
 saferupdate schedule on [HH:MM]   update every night, at 03:00 unless given
 saferupdate schedule off
 saferupdate acknowledge           the news the plan shows is read and acted on
-saferupdate accept PACKAGE...     the new maintainers of these AUR packages are reviewed
+saferupdate approve [PACKAGE...]  install what was set aside for your OK
 ```
 
 A service, started when asked, does the work; polkit asks for an
@@ -39,15 +39,16 @@ machine was off is made up only once the last update is three days old.
 Packages from the AUR update after the rest, and only once it has
 installed. Each is cloned from the AUR's git, over https, and built by
 makepkg as `saferupdate-build`, a system account the package makes that
-signs nobody in and has no rights to install or to use sudo. Each build
+signs nobody in and has no rights to install or to use sudo, so that a
+build never runs with superuser rights. Each build
 starts in an empty directory of its own, with its own home and keyring.
 It runs in a systemd sandbox that hides `/home`, the system bus and other
 processes, gives it its own `/tmp`, keeps the rest of the system
 read-only, takes every capability, and limits its memory, its processes
 and its time (`[aur]` in the rules). systemd cannot limit the disk it
 writes, which it shares with `/var`. What it needs from the repositories installs
-first, with the rest of the update, and what only building needed is
-removed after. The service then checks that each package built is the name
+first, with the rest of the update, and what only building needed, from
+the repositories or the AUR, is removed after, as pamac does. The service then checks that each package built is the name
 and version planned and installs it through libalpm, as it installs the
 rest. A key a source is signed with is fetched from the keyservers by its
 full fingerprint, as paru does; any other kind of key fails the build.
@@ -68,13 +69,28 @@ A package is built again when a library the update installs drops the
 soname it needs, when a library it links is already gone, or when it
 installs into the directory of a Python, Perl or Ruby version no longer
 installed. One the AUR cannot build waits with the library it needs, if
-it says so, or is warned of; so is one built again that still needs it. An update that needs another package from the
-AUR not installed waits for you to install that one by hand.
+it says so, or is warned of; so is one built again that still needs it.
 
-An AUR package whose maintainer or co-maintainers have changed since the
-version installed, or that no one maintains, waits for you to review it,
-then accept the change (`saferupdate accept <package>`, or Accept in the
-window) or update it by hand. The AUR keeps no history of its maintainers,
+What an update needs that no repository has comes from the AUR, and in
+turn what that needs, each built before what needs it and installed as a
+dependency. A name no AUR package has is looked for among what AUR
+packages provide. When several provide it, the first by name is offered,
+as paru and pamac take the first they list when no one chooses, and the
+offer names the others: to have one of those instead, install it, and
+the next check finds the name provided. No more than 50 packages new to
+the machine are taken in one update, and no chain longer than 10; past
+either, what needs the rest waits, with a warning. Should the AUR not
+answer partway, what needed it waits for the next check.
+
+What no one here has trusted yet is set aside for your OK, and only it:
+a package new to the machine, and one whose maintainer or co-maintainers
+have changed since the version installed, or that no one maintains.
+Everything else installs, and an update then offers the rest, in the
+window, in a notification and at the end of `saferupdate update`:
+Install These asks once for an administrator's password and installs
+them, Not Now leaves them waiting (`saferupdate approve` later). An OK
+holds for the version and reason shown: should either change, it is asked
+again. The AUR keeps no history of its maintainers,
 so SaferUpdate keeps its own, in `/var/lib/saferupdate/aur-maintainers.json`:
 each package's maintainers as first seen, and as of each update. A change
 made before a package was first seen goes unnoticed.

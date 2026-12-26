@@ -64,6 +64,12 @@ std::optional<ServiceClient::Step> stepFrom(const QString &step)
     return found == steps.cend() ? std::nullopt : std::optional(*found);
 }
 
+// Whether the operation runs an update, whose record says how it ended.
+bool runsUpdate(ServiceClient::Operation operation)
+{
+    return operation == ServiceClient::Operation::Update || operation == ServiceClient::Operation::InstallSetAside;
+}
+
 // Why a call failed, for a person to read; empty when it was no failure,
 // as when it was asked to stop or there was nothing to stop, and when the
 // update's own record says why.
@@ -73,11 +79,14 @@ QString describe(ServiceClient::Operation operation, const QDBusError &error)
     if (name == errorPrefix + u"Cancelled" || name == errorPrefix + u"Idle") {
         return {};
     }
-    if (operation == ServiceClient::Operation::Update && (name == errorPrefix + u"Refused" || name == errorPrefix + u"Failed")) {
+    if (runsUpdate(operation) && (name == errorPrefix + u"Refused" || name == errorPrefix + u"Failed")) {
         return {};
     }
     if (error.type() == QDBusError::AccessDenied || name == u"org.freedesktop.DBus.Error.InteractiveAuthorizationRequired") {
         return i18nc("@info", "Not allowed: this needs an administrator's password.");
+    }
+    if (error.type() == QDBusError::InvalidArgs) {
+        return i18nc("@info %1 is why, as the service says it", "Not done: %1.", error.message());
     }
     if (name == errorPrefix + u"Busy") {
         return i18nc("@info", "Another check or update is running. Try again once it ends.");
@@ -214,11 +223,9 @@ void ServiceClient::acknowledgeNews(const QStringList &ids)
     });
 }
 
-void ServiceClient::acceptMaintainers(const QStringList &names)
+void ServiceClient::installSetAside(const QString &shown)
 {
-    call(Operation::AcceptMaintainers, m_service->AcceptMaintainers(names), [this] {
-        check();
-    });
+    call(Operation::InstallSetAside, m_service->InstallSetAside(shown));
 }
 
 void ServiceClient::onPropertiesChanged(const QString &interface, const QVariantMap &changed, const QStringList &invalidated)
@@ -304,7 +311,7 @@ void ServiceClient::apply(const QVariantMap &properties)
 void ServiceClient::call(Operation operation, const QDBusPendingCall &pending, const std::function<void()> &succeeded)
 {
     setError({});
-    if (!m_warnings.isEmpty() && (operation == Operation::Check || operation == Operation::Update)) {
+    if (!m_warnings.isEmpty() && (operation == Operation::Check || runsUpdate(operation))) {
         m_warnings.clear();
         Q_EMIT warningsChanged();
     }

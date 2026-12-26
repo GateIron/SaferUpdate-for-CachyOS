@@ -68,9 +68,10 @@ mod client {
         #[zbus(allow_interactive_auth)]
         fn acknowledge_news(&self, ids: &[&str]) -> zbus::Result<()>;
 
-        /// Accepts the new maintainers of the packages with these names.
+        /// Installs the updates set aside for approval that were `shown`, as
+        /// a JSON list of them as the plan or the last run gives them.
         #[zbus(allow_interactive_auth)]
-        fn accept_maintainers(&self, names: &[&str]) -> zbus::Result<()>;
+        fn install_set_aside(&self, shown: &str) -> zbus::Result<()>;
 
         /// What runs.
         #[zbus(property)]

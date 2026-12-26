@@ -1,0 +1,26 @@
+{
+  "format_version": 1,
+  "started": 1798196405,
+  "finished": 1798196817,
+  "outcome": "installed",
+  "installed": [
+    {"name": "example-tool", "from": "1.3-2", "version": "1.4-1"},
+    {"name": "mesa", "from": "1:26.0.1-1", "version": "1:26.0.2-1"}
+  ],
+  "removed": [],
+  "archived": [],
+  "held": [
+    {
+      "name": "example-helper",
+      "version": "1.1-1",
+      "reason": {"kind": "maintainer_changed", "from": "original", "to": "newcomer"}
+    },
+    {
+      "name": "example-codec",
+      "version": "0.3-1",
+      "reason": {"kind": "new_from_aur", "dependency": "example-codec>=0.3", "needed_by": "example-viewer"}
+    }
+  ],
+  "errors": [],
+  "restart": false
+}

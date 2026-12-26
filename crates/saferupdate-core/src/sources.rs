@@ -98,6 +98,9 @@ pub struct AurPackage {
     /// What checking the build needs besides.
     #[serde(default)]
     pub check_depends: Vec<String>,
+    /// What else it provides, besides its own name.
+    #[serde(default)]
+    pub provides: Vec<String>,
     /// Its maintainer's account, or none when it is orphaned.
     #[serde(default)]
     pub maintainer: Option<String>,
@@ -118,6 +121,14 @@ pub trait Aur {
     ///
     /// When the AUR cannot be read.
     fn info(&mut self, names: &[String]) -> Result<Vec<AurPackage>, Unavailable>;
+
+    /// The packages the AUR has that provide `name`, as what else they
+    /// provide says.
+    ///
+    /// # Errors
+    ///
+    /// When the AUR cannot be read.
+    fn providers(&mut self, name: &str) -> Result<Vec<AurPackage>, Unavailable>;
 }
 
 /// An item in a news feed.

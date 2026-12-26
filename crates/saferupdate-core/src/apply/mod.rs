@@ -39,7 +39,8 @@ pub use verify::Difference;
 use crate::Error;
 use crate::pacman::{Pacman, cache_servers, configured_alpm, link_local_db};
 use crate::plan::{
-    Change, ForeignUpdate, HoldReason, Missing, Need, Plan, PlanEntry, Rebuild, Status,
+    Change, ForeignChange, ForeignUpdate, HoldReason, Missing, Need, Plan, PlanEntry, Rebuild,
+    Status,
 };
 use crate::planner::{self, Local};
 use crate::record::{self, Changes, Held, LastRun, Outcome, Review};
@@ -292,6 +293,7 @@ pub struct Update<'a> {
     rules: &'a Rules,
     cancel: Cancel,
     reporter: Reporter,
+    approved: Vec<Held>,
 }
 
 impl<'a> Update<'a> {
@@ -303,7 +305,16 @@ impl<'a> Update<'a> {
             rules,
             cancel: Cancel::new(),
             reporter: Reporter::default(),
+            approved: Vec::new(),
         }
+    }
+
+    /// Installs what waited for approval and a person `approved`, as it
+    /// was shown to them, should it wait for nothing else.
+    #[must_use]
+    pub fn with_approved(mut self, approved: Vec<Held>) -> Self {
+        self.approved = approved;
+        self
     }
 
     /// Reports progress to `sender` as the run goes.
@@ -332,7 +343,7 @@ impl<'a> Update<'a> {
     #[must_use = "the record says how the run ended"]
     pub fn run(&self, sources: Sources<'_>) -> LastRun {
         let started = now();
-        let mut run = Run::new(&self.target, self.rules, &self.cancel, &self.reporter);
+        let mut run = Run::new(self);
         let result = run.apply(sources);
         let record = run.record(started, &result);
         if let Err(error) = fs::create_dir_all(&self.target.state_dir)
@@ -353,7 +364,7 @@ impl<'a> Update<'a> {
     ///
     /// [`Error::Refused`] when a run is going, and any error planning meets.
     pub fn plan(&self, sources: Sources<'_>) -> Result<Plan, Error> {
-        let mut run = Run::new(&self.target, self.rules, &self.cancel, &self.reporter);
+        let mut run = Run::new(self);
         let config = self.target.config()?;
         let _lock = RunLock::take(&self.target.state_dir)?;
         run.plan(&config, sources)
@@ -371,7 +382,7 @@ impl<'a> Update<'a> {
     /// [`Error::Refused`] when a run is going, any error planning meets,
     /// and when the plan does not prepare or the test is stopped.
     pub fn test_mirrors(&self, sources: Sources<'_>) -> Result<MirrorReport, Error> {
-        let mut run = Run::new(&self.target, self.rules, &self.cancel, &self.reporter);
+        let mut run = Run::new(self);
         let config = self.target.config()?;
         let _lock = RunLock::take(&self.target.state_dir)?;
         let plan = run.plan(&config, sources)?;
@@ -480,6 +491,7 @@ struct Run<'u> {
     rules: &'u Rules,
     cancel: &'u Cancel,
     reporter: &'u Reporter,
+    approved: &'u [Held],
     shared: Arc<Mutex<Shared>>,
     /// The plan, once made.
     plan: Option<Plan>,
@@ -497,18 +509,14 @@ struct Run<'u> {
 }
 
 impl<'u> Run<'u> {
-    fn new(
-        target: &'u Target,
-        rules: &'u Rules,
-        cancel: &'u Cancel,
-        reporter: &'u Reporter,
-    ) -> Self {
+    fn new(update: &'u Update<'_>) -> Self {
         Self {
-            target,
-            rules,
-            cancel,
-            reporter,
-            shared: Shared::new(reporter.clone()),
+            target: &update.target,
+            rules: update.rules,
+            cancel: &update.cancel,
+            reporter: &update.reporter,
+            approved: &update.approved,
+            shared: Shared::new(update.reporter.clone()),
             plan: None,
             log: None,
             running_kernel: None,
@@ -593,6 +601,7 @@ impl<'u> Run<'u> {
                 .as_ref()
                 .err()
                 .map(|&missing| HoldReason::NoBuilder { missing }),
+            approved: self.approved.to_vec(),
         };
         let mut plan = planner::plan(&mut pacman, rules, sources, &mut local, SystemTime::now())?;
         if let Err(error) = local.maintainers.save(&target.maintainers()) {
@@ -811,7 +820,9 @@ impl<'u> Run<'u> {
     }
 
     /// Installs the packages built for `base` that the plan updates, each
-    /// checked to be the name and version planned.
+    /// checked to be the name and version planned. Those new to the machine
+    /// install as dependencies, as pacman's --asdeps would, so that they go
+    /// with what needs them.
     fn install_built(
         &self,
         config: &Config,
@@ -835,24 +846,38 @@ impl<'u> Run<'u> {
                 },
                 other => other,
             })?;
-        transaction.commit().map_err(Error::Install)
+        transaction.commit().map_err(Error::Install)?;
+        let new: Vec<String> = base
+            .iter()
+            .filter(|update| update.installed().is_none())
+            .map(|update| update.name.clone())
+            .collect();
+        transaction.mark_dependencies(&new).map_err(Error::Install)
     }
 
     /// Removes what the plan added only for building the updates from the
-    /// AUR, and what it added for those in turn, as makepkg's --rmdeps
-    /// would, unless an update left `undone` still needs it. What anything
+    /// AUR, from the repositories or built from the AUR itself, and what it
+    /// added for those in turn, as makepkg's --rmdeps and pamac would,
+    /// unless an update left `undone` still needs it. What anything
     /// installed has come to need stays.
     fn remove_build_only(&self, config: &Config, plan: &Plan, undone: &[&ForeignUpdate]) {
         let runtime: Vec<&String> = plan.builds().flat_map(|update| &update.depends).collect();
-        let added: Vec<(&str, &Need)> = plan
+        let from_repositories = plan
             .packages()
             .iter()
             .filter(|entry| entry.status == Status::Install)
             .filter_map(|entry| match &entry.package.change {
                 Change::Dependency(need) => Some((entry.package.name.as_str(), need)),
                 _ => None,
-            })
-            .collect();
+            });
+        let built = plan
+            .builds()
+            .filter(|update| !undone.iter().any(|left| left.name == update.name))
+            .filter_map(|update| match &update.change {
+                ForeignChange::Dependency(need) => Some((update.name.as_str(), need)),
+                ForeignChange::Upgrade { .. } => None,
+            });
+        let added: Vec<(&str, &Need)> = from_repositories.chain(built).collect();
         let mut names: BTreeSet<&str> = added
             .iter()
             .filter(|(_, need)| {
@@ -1371,9 +1396,9 @@ fn build_order(mut left: Vec<&ForeignUpdate>) -> Vec<&ForeignUpdate> {
             .iter()
             .position(|update| {
                 !update.needs().any(|need| {
-                    let name = Depend::new(need.as_str()).name().to_owned();
+                    let need = Depend::new(need.as_str());
                     left.iter()
-                        .any(|other| other.name == name && other.base != update.base)
+                        .any(|other| other.base != update.base && other.answers(&need))
                 })
             })
             .unwrap_or(0);
@@ -1497,7 +1522,7 @@ fn now() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::build_order;
-    use crate::plan::{Built, ForeignUpdate, Origin};
+    use crate::plan::{Built, ForeignChange, ForeignUpdate, Origin};
 
     fn update(name: &str, depends: &[&str], make_depends: &[&str]) -> ForeignUpdate {
         let list = |items: &[&str]| items.iter().map(|&item| item.to_owned()).collect();
@@ -1505,11 +1530,14 @@ mod tests {
             name: name.to_owned(),
             base: name.to_owned(),
             version: "2-1".to_owned(),
-            from: "1-1".to_owned(),
+            change: ForeignChange::Upgrade {
+                from: "1-1".to_owned(),
+            },
             origin: Origin::Aur,
             built: Built::Here,
             depends: list(depends),
             make_depends: list(make_depends),
+            provides: Vec::new(),
             rebuild: None,
             maintainer: None,
             comaintainers: std::collections::BTreeSet::new(),

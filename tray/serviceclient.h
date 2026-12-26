@@ -71,7 +71,7 @@ public:
         Postpone,
         SetSchedule,
         AcknowledgeNews,
-        AcceptMaintainers,
+        InstallSetAside,
     };
     Q_ENUM(Operation)
 
@@ -97,9 +97,10 @@ public:
     Q_INVOKABLE void setSchedule(bool enabled, int time);
     // Acknowledges the plan's news items with these ids, then checks again.
     Q_INVOKABLE void acknowledgeNews(const QStringList &ids);
-    // Accepts who now maintains these packages from the AUR, then checks
-    // again.
-    Q_INVOKABLE void acceptMaintainers(const QStringList &names);
+    // Installs the updates set aside for a person's approval as they were
+    // shown, a plan's or a record's setAsideShown, in an update of their
+    // own.
+    Q_INVOKABLE void installSetAside(const QString &shown);
 
 Q_SIGNALS:
     void stateChanged();

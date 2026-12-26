@@ -77,7 +77,7 @@ fn a_signed_release_installs_as_an_update_from_gateiron() {
     assert_eq!(entry.update.origin, Origin::GateIron);
     assert_eq!(entry.update.built, Built::Prebuilt);
     assert_eq!(entry.update.version, "0.8.0-1");
-    assert_eq!(entry.update.from, "0.7.0-1");
+    assert_eq!(entry.update.installed(), Some("0.7.0-1"));
     assert_eq!(entry.update.depends, ["plasma-workspace"]);
     let file = entry.update.file.as_deref().expect("the release's file");
     assert_eq!(std::fs::read(file).unwrap(), lsp().build());

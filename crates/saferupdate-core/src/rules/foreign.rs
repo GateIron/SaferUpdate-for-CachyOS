@@ -84,7 +84,7 @@ fn needs(update: &ForeignUpdate) -> impl Iterator<Item = (&String, bool)> {
 
 /// A foreign update that installs and waits with another that waits, with
 /// the reason: one built elsewhere waits with any it depends on, one built
-/// here with one whose build installed does not do.
+/// here with one whose build installed, if there is one, does not do.
 fn waits_on_foreign(entries: &[ForeignEntry]) -> Option<(usize, HoldReason)> {
     let waiting: Vec<&ForeignUpdate> = entries
         .iter()
@@ -100,13 +100,10 @@ fn waits_on_foreign(entries: &[ForeignEntry]) -> Option<(usize, HoldReason)> {
             let dependency = Depend::new(need.as_str());
             let dependency: &Dep = &dependency;
             let waits_for = waiting.iter().find(|held| {
-                dependency.name() == held.name
-                    && !(here
-                        && satisfies_dep(
-                            dependency,
-                            &held.name,
-                            alpm::Version::new(held.from.as_str()),
-                        ))
+                let installed_fits = held.installed().is_some_and(|installed| {
+                    satisfies_dep(dependency, &held.name, alpm::Version::new(installed))
+                });
+                held.goes_by(dependency.name()) && !(here && installed_fits)
             })?;
             let reason = if here {
                 HoldReason::BuildNeedsHeld {

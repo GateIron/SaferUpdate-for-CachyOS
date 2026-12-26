@@ -7,6 +7,7 @@
 
 #include <QDateTime>
 #include <QFile>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 
@@ -209,9 +210,15 @@ void MockService::AcknowledgeNews(const QStringList &ids)
     admit(u"AcknowledgeNews(%1)"_s.arg(ids.join(u", ")));
 }
 
-void MockService::AcceptMaintainers(const QStringList &names)
+void MockService::InstallSetAside(const QString &shown)
 {
-    admit(u"AcceptMaintainers(%1)"_s.arg(names.join(u", ")));
+    QStringList names;
+    for (const QJsonValue &held : QJsonDocument::fromJson(shown.toUtf8()).array()) {
+        names << held[u"name"].toString() + u' ' + held[u"version"].toString();
+    }
+    if (admit(u"InstallSetAside(%1)"_s.arg(names.join(u", ")))) {
+        begin(u"updating"_s);
+    }
 }
 
 void MockService::Postpone()

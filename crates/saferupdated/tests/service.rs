@@ -14,7 +14,7 @@ use rustix::process::{Pid, Signal, kill_process};
 use saferupdate_core::bus::{INTERFACE, NAME, PATH, SaferUpdate};
 use saferupdate_core::plan::Plan;
 use saferupdate_core::record::{LastRun, Outcome};
-use saferupdate_core::sources::{Acknowledged, Maintainers};
+use saferupdate_core::sources::Acknowledged;
 use std::collections::BTreeSet;
 use std::fs;
 use std::os::unix::process::CommandExt;
@@ -314,7 +314,7 @@ fn every_method_asks_polkit_for_its_own_action_about_the_caller() {
     assert_eq!(error_name(service.rank_mirrors()), denied);
     assert_eq!(error_name(service.test_mirrors()), denied);
     assert_eq!(error_name(service.acknowledge_news(&["id"])), denied);
-    assert_eq!(error_name(service.accept_maintainers(&["tool"])), denied);
+    assert_eq!(error_name(service.install_set_aside("[]")), denied);
 
     let asked = running.system.asked();
     let actions: Vec<&str> = asked.iter().map(|asked| asked.action.as_str()).collect();
@@ -330,7 +330,7 @@ fn every_method_asks_polkit_for_its_own_action_about_the_caller() {
             "com.gateiron.saferupdate.rank-mirrors",
             "com.gateiron.saferupdate.test-mirrors",
             "com.gateiron.saferupdate.acknowledge-news",
-            "com.gateiron.saferupdate.accept-maintainers",
+            "com.gateiron.saferupdate.install-set-aside",
         ]
     );
     let me = running.client.unique_name().unwrap().as_str().to_owned();
@@ -412,22 +412,60 @@ fn only_the_plan_s_news_is_acknowledged_and_old_news_is_forgotten() {
     );
 }
 
+/// What the window shows set aside in the plan kept for `sandbox`, as it
+/// sends it to be installed.
+fn shown(sandbox: &Sandbox) -> String {
+    let plan = Plan::read(&sandbox.target.plan()).unwrap();
+    serde_json::to_string(&plan.set_aside()).unwrap()
+}
+
 #[test]
-fn only_the_plan_s_new_maintainers_are_accepted() {
+fn what_changed_since_it_was_shown_is_not_approved() {
     let sandbox = editor_sandbox();
     let running = Running::updating(&sandbox, 30, &[]);
     keep_plan(&sandbox, "held.plan.json", now());
+    let before = shown(&sandbox);
+    // A check since finds example-helper changed hands again.
+    let plan = fs::read_to_string(sandbox.target.plan()).unwrap();
+    fs::write(
+        sandbox.target.plan(),
+        plan.replace("\"newcomer\"", "\"someone-else\""),
+    )
+    .unwrap();
 
-    running
-        .service()
-        .accept_maintainers(&["example-helper", "example-tool"])
-        .unwrap();
+    let installs = running.service().install_set_aside(&before);
 
-    let seen = Maintainers::load(&sandbox.target.maintainers());
-    assert_eq!(seen.packages.keys().collect::<Vec<_>>(), ["example-helper"]);
-    let helper = &seen.packages["example-helper"];
-    assert_eq!(helper.maintainer.as_deref(), Some("newcomer"));
-    assert_eq!(helper.version, "1.0-1", "the version installed");
+    let invalid = "org.freedesktop.DBus.Error.InvalidArgs";
+    match installs {
+        Err(zbus::Error::MethodError(name, Some(message), _)) => {
+            assert_eq!(name.as_str(), invalid);
+            assert_eq!(message, "this changed since you saw it: example-helper");
+        }
+        other => panic!("refused as changed, but gave {other:?}"),
+    }
+    assert_eq!(
+        error_name(running.service().install_set_aside("[]")),
+        invalid
+    );
+    assert_eq!(sandbox.installed("editor").as_deref(), Some("1-1"));
+}
+
+#[test]
+fn approval_declined_or_a_failed_password_installs_nothing() {
+    for (policy, error) in [
+        (
+            Policy::Dismissed,
+            "com.gateiron.SaferUpdate1.Error.Cancelled",
+        ),
+        (Policy::Deny, "org.freedesktop.DBus.Error.AccessDenied"),
+    ] {
+        let running = Running::idle(policy);
+
+        let installs = running.service().install_set_aside("[]");
+
+        assert_eq!(error_name(installs), error);
+        assert_eq!(running.service().last_run().unwrap(), "", "nothing ran");
+    }
 }
 
 #[test]
@@ -683,6 +721,34 @@ fn the_command_line_turns_the_schedule_on_and_off() {
 }
 
 #[test]
+fn the_command_line_approves_only_what_was_set_aside() {
+    let sandbox = editor_sandbox();
+    let running = Running::updating(&sandbox, 30, &[]);
+    let nothing = (
+        Some(0),
+        "Nothing waits for your approval.\n".to_owned(),
+        String::new(),
+    );
+
+    assert_eq!(
+        running.saferupdate(&["approve"]),
+        nothing,
+        "no plan or record yet"
+    );
+    keep_plan(&sandbox, "held.plan.json", now());
+    assert_eq!(
+        running.saferupdate(&["approve", "example-helper", "example-tool"]),
+        (
+            Some(1),
+            String::new(),
+            "saferupdate: not waiting for your approval: example-tool\n".to_owned()
+        ),
+        "never a part of what was named"
+    );
+    assert_eq!(sandbox.installed("editor").as_deref(), Some("1-1"));
+}
+
+#[test]
 fn ctrl_c_stops_the_operation_and_the_command_line_exits_as_a_shell_expects() {
     let sandbox = editor_sandbox();
     let running = Running::updating(&sandbox, 30, &[Session::desktop()]);
@@ -810,14 +876,38 @@ fn others_may_call_and_read_but_neither_own_the_name_nor_set_a_property() {
 
 // --- End to end, installing.
 
-#[test]
-#[ignore = "installs packages: root in a throwaway container only"]
-fn check_then_update_installs_and_keeps_the_record() {
+fn assert_in_throwaway_container() {
     let container = Path::new("/run/.containerenv").exists() || Path::new("/.dockerenv").exists();
     assert!(
         container && rustix::process::geteuid().is_root(),
         "this test installs packages, as root in a throwaway container only"
     );
+}
+
+/// The window's held plan sets two aside; approving them runs an update,
+/// which here installs the editor.
+#[test]
+#[ignore = "installs packages: root in a throwaway container only"]
+fn approving_what_was_set_aside_runs_an_update() {
+    assert_in_throwaway_container();
+    let sandbox = editor_sandbox();
+    let running = Running::updating(&sandbox, 60, &[]);
+    keep_plan(&sandbox, "held.plan.json", now());
+
+    running
+        .service()
+        .install_set_aside(&shown(&sandbox))
+        .unwrap();
+
+    let record: LastRun = serde_json::from_str(&running.service().last_run().unwrap()).unwrap();
+    assert_eq!(record.outcome, Outcome::Installed);
+    assert_eq!(sandbox.installed("editor").as_deref(), Some("2-1"));
+}
+
+#[test]
+#[ignore = "installs packages: root in a throwaway container only"]
+fn check_then_update_installs_and_keeps_the_record() {
+    assert_in_throwaway_container();
     let sandbox = editor_sandbox();
     let running = Running::updating(&sandbox, 60, &[]);
     let service = running.service();

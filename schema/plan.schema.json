@@ -158,10 +158,6 @@
           },
           "uniqueItems": true
         },
-        "from": {
-          "description": "The version installed now.",
-          "type": "string"
-        },
         "last_modified": {
           "description": "When it last changed in the AUR, in seconds since the Unix epoch.",
           "type": "integer",
@@ -201,43 +197,82 @@
           "type": "string"
         }
       },
-      "oneOf": [
+      "allOf": [
         {
-          "description": "It installs with this update.",
-          "type": "object",
-          "properties": {
-            "status": {
-              "type": "string",
-              "const": "install"
+          "oneOf": [
+            {
+              "description": "Another build of an installed package: newer, or the same version built again.",
+              "type": "object",
+              "properties": {
+                "change": {
+                  "type": "string",
+                  "const": "upgrade"
+                },
+                "from": {
+                  "description": "The version installed now.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "change",
+                "from"
+              ]
+            },
+            {
+              "description": "A package new to the machine, which another update needs.",
+              "type": "object",
+              "properties": {
+                "change": {
+                  "type": "string",
+                  "const": "dependency"
+                }
+              },
+              "$ref": "#/$defs/Need",
+              "required": [
+                "change"
+              ]
             }
-          },
-          "required": [
-            "status"
           ]
         },
         {
-          "description": "It waits.",
-          "type": "object",
-          "properties": {
-            "reason": {
-              "description": "Why it waits.",
-              "$ref": "#/$defs/HoldReason"
+          "oneOf": [
+            {
+              "description": "It installs with this update.",
+              "type": "object",
+              "properties": {
+                "status": {
+                  "type": "string",
+                  "const": "install"
+                }
+              },
+              "required": [
+                "status"
+              ]
             },
-            "status": {
-              "type": "string",
-              "const": "hold"
+            {
+              "description": "It waits.",
+              "type": "object",
+              "properties": {
+                "reason": {
+                  "description": "Why it waits.",
+                  "$ref": "#/$defs/HoldReason"
+                },
+                "status": {
+                  "type": "string",
+                  "const": "hold"
+                }
+              },
+              "required": [
+                "status",
+                "reason"
+              ]
             }
-          },
-          "required": [
-            "status",
-            "reason"
           ]
         }
       ],
       "required": [
         "name",
         "version",
-        "from",
         "origin",
         "built"
       ]
@@ -703,7 +738,37 @@
           ]
         },
         {
-          "description": "Building it needs a package that only the AUR has, which is not installed: SaferUpdate builds updates, never what is new.",
+          "description": "It is new to the machine, from the AUR, for an update that needs it.",
+          "type": "object",
+          "properties": {
+            "alternatives": {
+              "description": "The other packages the AUR has that provide the dependency, when it was chosen among several.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "dependency": {
+              "description": "The dependency as the package states it, such as `libffi=3.8.2`.",
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "new_from_aur"
+            },
+            "needed_by": {
+              "description": "The package that has it.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "dependency",
+            "needed_by"
+          ]
+        },
+        {
+          "description": "What an update from the AUR needs that no repository has could not be looked for in the AUR, which could not be read.",
           "type": "object",
           "properties": {
             "dependency": {
@@ -712,7 +777,7 @@
             },
             "kind": {
               "type": "string",
-              "const": "needs_from_aur"
+              "const": "aur_unread"
             }
           },
           "required": [

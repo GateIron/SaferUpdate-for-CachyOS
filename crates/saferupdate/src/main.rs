@@ -7,11 +7,11 @@
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use saferupdate_core::bus::SaferUpdate;
-use saferupdate_core::plan::{Change, Origin, Plan, Status};
-use saferupdate_core::record::{LastRun, Outcome};
+use saferupdate_core::plan::{Change, ForeignChange, Origin, Plan, Status};
+use saferupdate_core::record::{Held, LastRun, Outcome};
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 use signal_hook::iterator::Signals;
-use std::io::{self, Write};
+use std::io::{self, IsTerminal, Write};
 use std::process::{self, ExitCode};
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::thread;
@@ -60,12 +60,9 @@ enum Command {
     /// Acknowledge the news the plan shows, having taken its steps, so
     /// that it holds the update no more, and check again.
     Acknowledge,
-    /// Accept who now maintains these packages from the AUR, having
-    /// reviewed their builds, so that their updates install, and check
-    /// again.
-    Accept {
-        /// The packages.
-        #[arg(required = true)]
+    /// Install the updates set aside for your approval.
+    Approve {
+        /// Only these of them.
         names: Vec<String>,
     },
 }
@@ -130,9 +127,9 @@ fn run(command: Command) -> Result<()> {
         Command::Update { skip_wait } => {
             operating(&service)?;
             service.update(skip_wait)?;
-            let record: LastRun = serde_json::from_str(&service.last_run()?)
-                .context("the service's record cannot be read")?;
-            print(&record_text(&record))
+            let record = read_record(&service)?;
+            print(&record_text(&record))?;
+            offer(&service, &record.set_aside())
         }
         Command::Cancel => Ok(service.cancel()?),
         Command::Schedule { action } => schedule(&service, action),
@@ -147,12 +144,24 @@ fn run(command: Command) -> Result<()> {
             service.check()?;
             print(&plan_text(&read_plan(&service)?))
         }
-        Command::Accept { names } => {
-            let names: Vec<&str> = names.iter().map(String::as_str).collect();
-            service.accept_maintainers(&names)?;
-            operating(&service)?;
-            service.check()?;
-            print(&plan_text(&read_plan(&service)?))
+        Command::Approve { names } => {
+            let set_aside = shown_set_aside(&service)?;
+            let unknown: Vec<&str> = names
+                .iter()
+                .map(String::as_str)
+                .filter(|name| !set_aside.iter().any(|held| held.name == *name))
+                .collect();
+            if !unknown.is_empty() {
+                bail!("not waiting for your approval: {}", unknown.join(", "));
+            }
+            let chosen: Vec<Held> = set_aside
+                .into_iter()
+                .filter(|held| names.is_empty() || names.contains(&held.name))
+                .collect();
+            if chosen.is_empty() {
+                return print("Nothing waits for your approval.\n");
+            }
+            approve(&service, &chosen)
         }
         Command::Mirrors { action } => {
             operating(&service)?;
@@ -199,6 +208,59 @@ fn schedule(service: &SaferUpdate<'static>, action: Option<ScheduleAction>) -> R
             })
         }
     }
+}
+
+/// The last run's record.
+fn read_record(service: &SaferUpdate<'_>) -> Result<LastRun> {
+    serde_json::from_str(&service.last_run()?).context("the service's record cannot be read")
+}
+
+/// What waits for approval, as the service takes it: from the plan while
+/// one is kept, or else from the last run's record, if there is one.
+fn shown_set_aside(service: &SaferUpdate<'_>) -> Result<Vec<Held>> {
+    let plan = service.plan()?;
+    if !plan.is_empty() {
+        let plan: Plan =
+            serde_json::from_str(&plan).context("the service's plan cannot be read")?;
+        return Ok(plan.set_aside());
+    }
+    if service.last_run()?.is_empty() {
+        return Ok(Vec::new());
+    }
+    Ok(read_record(service)?.set_aside())
+}
+
+/// Offers to install what was `set_aside`, asking on a terminal.
+fn offer(service: &SaferUpdate<'static>, set_aside: &[Held]) -> Result<()> {
+    if set_aside.is_empty() {
+        return Ok(());
+    }
+    let mut lines = vec![format!("{} need your OK first:", set_aside.len())];
+    lines.extend(
+        set_aside
+            .iter()
+            .map(|held| format!("  {}: {}", held.name, held.reason)),
+    );
+    if !(io::stdin().is_terminal() && io::stdout().is_terminal()) {
+        lines.push("To install them: saferupdate approve".to_owned());
+        return print(&(lines.join("\n") + "\n"));
+    }
+    lines.push("Install these? An administrator's password is asked. [y/N] ".to_owned());
+    print(&lines.join("\n"))?;
+    io::stdout().flush()?;
+    let mut answer = String::new();
+    io::stdin().read_line(&mut answer)?;
+    if !matches!(answer.trim(), "y" | "Y" | "yes") {
+        return print("Not now.\n");
+    }
+    approve(service, set_aside)
+}
+
+/// Installs what waits for approval as `shown`.
+fn approve(service: &SaferUpdate<'static>, shown: &[Held]) -> Result<()> {
+    operating(service)?;
+    service.install_set_aside(&serde_json::to_string(shown)?)?;
+    print(&record_text(&read_record(service)?))
 }
 
 /// The last plan, or why there is none.
@@ -414,15 +476,20 @@ fn plan_text(plan: &Plan) -> String {
     }
     for entry in plan.foreign() {
         let update = &entry.update;
-        let change = match &update.rebuild {
-            Some(rebuild) if update.from == update.version => {
+        let change = match (update.installed(), &update.rebuild) {
+            (Some(from), Some(rebuild)) if from == update.version => {
                 format!("{}, built again: {rebuild}", update.version)
             }
-            Some(rebuild) => format!(
-                "{} -> {}, built again: {rebuild}",
-                update.from, update.version
-            ),
-            None => format!("{} -> {}", update.from, update.version),
+            (Some(from), Some(rebuild)) => {
+                format!("{from} -> {}, built again: {rebuild}", update.version)
+            }
+            (Some(from), None) => format!("{from} -> {}", update.version),
+            (None, _) => match &update.change {
+                ForeignChange::Dependency(need) => {
+                    format!("{}, needed by {}", update.version, need.needed_by)
+                }
+                ForeignChange::Upgrade { .. } => update.version.clone(),
+            },
         };
         let change = match update.origin {
             Origin::GateIron => format!("{change}, from GateIron's release"),

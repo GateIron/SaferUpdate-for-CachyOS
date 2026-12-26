@@ -884,6 +884,19 @@ impl RecordedReleases {
 pub struct RecordedAur {
     packages: Vec<AurPackage>,
     down: bool,
+    answers_left: Option<usize>,
+}
+
+impl RecordedAur {
+    /// Whether it answers this question.
+    fn answers(&mut self) -> Result<(), Unavailable> {
+        let left = self.answers_left.map(|left| left.checked_sub(1));
+        if self.down || left == Some(None) {
+            return Err(Unavailable::new("the AUR", "offline"));
+        }
+        self.answers_left = left.flatten();
+        Ok(())
+    }
 }
 
 #[derive(Default)]
@@ -1031,6 +1044,7 @@ impl Recorded {
             depends: list(depends),
             make_depends: list(make),
             check_depends: Vec::new(),
+            provides: Vec::new(),
             maintainer: Some(MAINTAINER.to_owned()),
             comaintainers: BTreeSet::new(),
             last_modified: 0,
@@ -1059,6 +1073,27 @@ impl Recorded {
             .iter_mut()
             .find(|package| package.name == name);
         package.expect("a package the AUR has").maintainer = maintainer.map(str::to_owned);
+        self
+    }
+
+    /// The package `name` the AUR has, which also provides `provide`.
+    pub fn providing(mut self, name: &str, provide: &str) -> Self {
+        let package = self
+            .aur
+            .packages
+            .iter_mut()
+            .find(|package| package.name == name);
+        package
+            .expect("a package the AUR has")
+            .provides
+            .push(provide.to_owned());
+        self
+    }
+
+    /// The AUR answers `count` questions, then no more, as when it goes
+    /// down partway through a plan.
+    pub fn aur_answers_only(mut self, count: usize) -> Self {
+        self.aur.answers_left = Some(count);
         self
     }
 
@@ -1164,13 +1199,26 @@ impl Archive for RecordedArchive {
 
 impl Aur for RecordedAur {
     fn info(&mut self, names: &[String]) -> Result<Vec<AurPackage>, Unavailable> {
-        if self.down {
-            return Err(Unavailable::new("the AUR", "offline"));
-        }
+        self.answers()?;
         Ok(self
             .packages
             .iter()
             .filter(|package| names.contains(&package.name))
+            .cloned()
+            .collect())
+    }
+
+    fn providers(&mut self, name: &str) -> Result<Vec<AurPackage>, Unavailable> {
+        self.answers()?;
+        Ok(self
+            .packages
+            .iter()
+            .filter(|package| {
+                package
+                    .provides
+                    .iter()
+                    .any(|provide| provide.split(['<', '>', '=']).next() == Some(name))
+            })
             .cloned()
             .collect())
     }

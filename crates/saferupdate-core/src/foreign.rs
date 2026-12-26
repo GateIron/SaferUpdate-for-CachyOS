@@ -7,16 +7,18 @@
 //! is gone already, or when it installs into a directory of a language's
 //! version that is no longer the one installed, as rebuild-detector finds
 //! them. What is gone already is found afresh at every check, so a rebuild
-//! that failed or was cancelled is tried again. One whose maintainers
-//! changed since the version installed, or that no one maintains, waits for
-//! a person.
+//! that failed or was cancelled is tried again. What they need that no
+//! repository has comes from the AUR too, new to the machine, and in turn
+//! what that needs. One whose maintainers changed since the version
+//! installed, that no one maintains, or that is new to the machine waits
+//! for a person's approval.
 
-use crate::plan::{Built, ForeignUpdate, HoldReason, Origin, Rebuild};
+use crate::plan::{Built, ForeignChange, ForeignUpdate, HoldReason, Need, Origin, Rebuild};
 use crate::planner::{Kept, Local, Offer, PackageManager, Pending};
 use crate::rules::Rules;
-use crate::sources::{Aur, AurPackage, Maintainers, Seen};
+use crate::sources::{Aur, AurPackage, Maintainers, Seen, Unavailable};
 use alpm::{Dep, Depend, vercmp};
-use alpm_utils::depends::satisfies_provide;
+use alpm_utils::depends::{satisfies_dep, satisfies_provide};
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -35,22 +37,19 @@ struct Dropped<'o> {
 pub(crate) struct Found {
     pub updates: Vec<ForeignUpdate>,
     /// The updates that wait before anything is planned, by name, and why:
-    /// for a builder, or for a person to review them.
+    /// for a builder, or for a person's approval.
     pub barred: BTreeMap<String, HoldReason>,
     /// Repository packages that wait for a foreign package that cannot be
     /// built again, by name, and why.
     pub held: BTreeMap<String, HoldReason>,
-    /// What foreign updates need that the AUR has and nothing installed
-    /// provides, by name.
-    pub from_aur: BTreeSet<String>,
     pub warnings: Vec<String>,
 }
 
 /// The updates to the foreign packages `pending` keeps, by what the AUR
-/// has of them and what installing would leave them without. The
-/// maintainers `local` records are brought up to date with what the AUR
-/// says of each: a package not seen before, or since installed in another
-/// version, is seen afresh.
+/// has of them and what installing would leave them without, with the
+/// packages new to the machine they need from it. The maintainers `local`
+/// records are brought up to date with what the AUR says of each: a package
+/// not seen before, or since installed in another version, is seen afresh.
 pub(crate) fn updates(
     pending: &Pending,
     manager: &impl PackageManager,
@@ -71,32 +70,7 @@ pub(crate) fn updates(
     let names: Vec<String> = foreign.iter().map(|kept| kept.name.clone()).collect();
     let answers = match aur.info(&names) {
         Ok(answers) => answers,
-        Err(unavailable) => {
-            found.warnings.push(format!(
-                "the AUR could not be read, so packages from it were not checked: \
-                 {unavailable}: {}",
-                unavailable.source
-            ));
-            // A library whose new build drops what a foreign package declares
-            // would break it, with no way to build it again.
-            for (kept, rebuild) in &rebuilds {
-                if let Some(Rebuild::Dropped {
-                    library,
-                    soname,
-                    declared: true,
-                }) = rebuild
-                {
-                    found.held.insert(
-                        library.clone(),
-                        HoldReason::NeededByHeld {
-                            waits_for: kept.name.clone(),
-                            dependency: soname.clone(),
-                        },
-                    );
-                }
-            }
-            return found;
-        }
+        Err(unavailable) => return unread(&rebuilds, &unavailable),
     };
     local
         .maintainers
@@ -119,13 +93,7 @@ pub(crate) fn updates(
             }
             continue;
         };
-        // A name or version that is not one path component would lead the
-        // build, and what is kept of it, outside their directories.
-        if !is_component(&answer.package_base) || !is_component(&answer.version) {
-            found.warnings.push(format!(
-                "the AUR gives {} as {} {}, which cannot be built safely",
-                kept.name, answer.package_base, answer.version
-            ));
+        if !builds_safely(answer, &mut found.warnings) {
             continue;
         }
         let tried = local
@@ -152,15 +120,19 @@ pub(crate) fn updates(
         };
         let newer =
             vercmp(answer.version.as_str(), kept.build.version.as_str()) == Ordering::Greater;
-        let vetting = vetting(kept, answer, &mut local.maintainers);
+        let vetting = vetting(kept, answer, &mut local.maintainers)
+            .filter(|reason| !local.approves(&kept.name, &answer.version, reason));
         if newer || rebuild.is_some() {
             if let Some(reason) = local.unbuildable.clone().or(vetting) {
                 found.barred.insert(kept.name.clone(), reason);
             }
-            found.updates.push(update(rules, kept, answer, rebuild));
+            let change = ForeignChange::Upgrade {
+                from: kept.build.version.clone(),
+            };
+            found.updates.push(update(rules, answer, change, rebuild));
         }
     }
-    found.from_aur = from_aur(&found.updates, pending, aur);
+    add_new_dependencies(&mut found, pending, manager, rules, aur, local);
     found
 }
 
@@ -185,11 +157,55 @@ pub(crate) fn is_component(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || "@._+:~-".contains(c))
 }
 
-/// The update to `kept` that the AUR's `answer` gives.
+/// What is found when the AUR cannot be read: a warning, and the
+/// libraries held whose new builds drop what a foreign package among
+/// `rebuilds` declares, which would break it with no way to build it again.
+fn unread(rebuilds: &[(&Kept, Option<Rebuild>)], unavailable: &Unavailable) -> Found {
+    let mut found = Found::default();
+    found.warnings.push(format!(
+        "the AUR could not be read, so packages from it were not checked: {unavailable}: {}",
+        unavailable.source
+    ));
+    for (kept, rebuild) in rebuilds {
+        if let Some(Rebuild::Dropped {
+            library,
+            soname,
+            declared: true,
+        }) = rebuild
+        {
+            found.held.insert(
+                library.clone(),
+                HoldReason::NeededByHeld {
+                    waits_for: kept.name.clone(),
+                    dependency: soname.clone(),
+                },
+            );
+        }
+    }
+    found
+}
+
+/// Whether the AUR's `answer` can be built, adding to `warnings` when not.
+/// A name or version that is not one path component would lead the build,
+/// and what is kept of it, outside their directories.
+fn builds_safely(answer: &AurPackage, warnings: &mut Vec<String>) -> bool {
+    let safe = [&answer.name, &answer.package_base, &answer.version]
+        .into_iter()
+        .all(|part| is_component(part));
+    if !safe {
+        warnings.push(format!(
+            "the AUR gives {} as {} {}, which cannot be built safely",
+            answer.name, answer.package_base, answer.version
+        ));
+    }
+    safe
+}
+
+/// The update the AUR's `answer` gives, making `change`.
 fn update(
     rules: &Rules,
-    kept: &Kept,
     answer: &AurPackage,
+    change: ForeignChange,
     rebuild: Option<Rebuild>,
 ) -> ForeignUpdate {
     let built = if rules.is_prebuilt(&answer.name) || answer.make_depends.is_empty() {
@@ -198,10 +214,10 @@ fn update(
         Built::Here
     };
     ForeignUpdate {
-        name: kept.name.clone(),
+        name: answer.name.clone(),
         base: answer.package_base.clone(),
         version: answer.version.clone(),
-        from: kept.build.version.clone(),
+        change,
         origin: Origin::Aur,
         built,
         depends: answer.depends.clone(),
@@ -211,6 +227,7 @@ fn update(
             .chain(&answer.check_depends)
             .cloned()
             .collect(),
+        provides: answer.provides.clone(),
         rebuild,
         maintainer: answer.maintainer.clone(),
         comaintainers: answer.comaintainers.clone(),
@@ -219,10 +236,173 @@ fn update(
     }
 }
 
+/// The most packages new to the machine one plan takes from the AUR, and
+/// the longest chain of them. Far more than real packages need: a chain
+/// that reaches either is more likely a loop in the AUR, or a package
+/// someone got wrong, than what an update wants.
+const MOST_NEW: usize = 50;
+const DEEPEST: usize = 10;
+
+/// Adds to `found` what its updates need that nothing installed or
+/// installing provides, no repository has and the AUR does, new to the
+/// machine, and in turn what those need. Each waits for a person's
+/// approval unless `local` has it. A name no AUR package has is looked for
+/// among what AUR packages provide. What the AUR does not answer is left
+/// to the repositories, and waits as missing there; should the AUR not
+/// answer at all, what needed it waits for the next check.
+fn add_new_dependencies(
+    found: &mut Found,
+    pending: &Pending,
+    manager: &impl PackageManager,
+    rules: &Rules,
+    aur: &mut dyn Aur,
+    local: &Local,
+) {
+    let mut asked = BTreeSet::new();
+    let mut added = 0;
+    for _ in 0..DEEPEST {
+        let unmet = unmet(&found.updates, pending, manager, &asked);
+        if unmet.is_empty() {
+            return;
+        }
+        asked.extend(unmet.keys().cloned());
+        let candidates = match candidates(aur, &unmet) {
+            Ok(candidates) => candidates,
+            Err(unavailable) => {
+                wait_for_unread(found, &unmet, &unavailable);
+                return;
+            }
+        };
+        for (name, needs) in &unmet {
+            let Some((chosen, alternatives)) = choose(&candidates[name], needs) else {
+                continue;
+            };
+            if found
+                .updates
+                .iter()
+                .any(|update| update.name == chosen.name)
+                || !builds_safely(chosen, &mut found.warnings)
+            {
+                continue;
+            }
+            if added == MOST_NEW {
+                found.warnings.push(format!(
+                    "the updates from the AUR need more than {MOST_NEW} packages new to this \
+                     computer, so no more were looked for: {name} and what needs it wait"
+                ));
+                return;
+            }
+            added += 1;
+            let need = needs[0].clone();
+            let reason = HoldReason::NewFromAur {
+                need: need.clone(),
+                alternatives,
+            };
+            let approved = local.approves(&chosen.name, &chosen.version, &reason);
+            if let Some(reason) = local.unbuildable.clone().or((!approved).then_some(reason)) {
+                found.barred.insert(chosen.name.clone(), reason);
+            }
+            let change = ForeignChange::Dependency(need);
+            found.updates.push(update(rules, chosen, change, None));
+        }
+    }
+    let left = unmet(&found.updates, pending, manager, &asked);
+    if let Some(name) = left.keys().next() {
+        found.warnings.push(format!(
+            "the updates from the AUR need a chain of more than {DEEPEST} packages new to this \
+             computer, so it was followed no further: {name} and what needs it wait"
+        ));
+    }
+}
+
+/// What the AUR has for each name `unmet` gives: the package of that name,
+/// or else those that provide it.
+fn candidates(
+    aur: &mut dyn Aur,
+    unmet: &BTreeMap<String, Vec<Need>>,
+) -> Result<BTreeMap<String, Vec<AurPackage>>, Unavailable> {
+    let names: Vec<String> = unmet.keys().cloned().collect();
+    let answers = aur.info(&names)?;
+    let mut candidates = BTreeMap::new();
+    for name in names {
+        let own: Vec<AurPackage> = answers
+            .iter()
+            .filter(|answer| answer.name == name)
+            .cloned()
+            .collect();
+        let found = if own.is_empty() {
+            aur.providers(&name)?
+        } else {
+            own
+        };
+        candidates.insert(name, found);
+    }
+    Ok(candidates)
+}
+
+/// The package among `candidates` that meets every one of `needs`, and the
+/// others that would too. Of several, the first by name is taken, as paru
+/// and pamac take the first they list when no one answers. A person sees
+/// the others named when approving it, and installing one of them in its
+/// place settles it.
+fn choose<'c>(
+    candidates: &'c [AurPackage],
+    needs: &[Need],
+) -> Option<(&'c AurPackage, Vec<String>)> {
+    let meets = |candidate: &AurPackage, need: &Need| {
+        let dependency = Depend::new(need.dependency.as_str());
+        satisfies_dep(
+            &dependency,
+            &candidate.name,
+            alpm::Version::new(&*candidate.version),
+        ) || candidate
+            .provides
+            .iter()
+            .any(|provide| satisfies_provide(&dependency, Depend::new(provide.as_str())))
+    };
+    let mut fitting: Vec<&AurPackage> = candidates
+        .iter()
+        .filter(|candidate| needs.iter().all(|need| meets(candidate, need)))
+        .collect();
+    fitting.sort_by(|one, other| one.name.cmp(&other.name));
+    let (chosen, others) = fitting.split_first()?;
+    Some((
+        chosen,
+        others.iter().map(|other| other.name.clone()).collect(),
+    ))
+}
+
+/// Holds what needs any of `unmet`, which the AUR could not be read for,
+/// until the next check, and says why.
+fn wait_for_unread(
+    found: &mut Found,
+    unmet: &BTreeMap<String, Vec<Need>>,
+    unavailable: &Unavailable,
+) {
+    found.warnings.push(format!(
+        "the AUR could not be read, so what updates from it need was not looked for there: \
+         {unavailable}: {}",
+        unavailable.source
+    ));
+    for need in unmet.values().flatten() {
+        found
+            .barred
+            .entry(need.needed_by.clone())
+            .or_insert_with(|| HoldReason::AurUnread {
+                dependency: need.dependency.clone(),
+            });
+    }
+}
+
 /// What `updates` need that nothing installed or installing provides and
-/// the AUR has: SaferUpdate builds updates, never what is new, so these
-/// are for a person to install.
-fn from_aur(updates: &[ForeignUpdate], pending: &Pending, aur: &mut dyn Aur) -> BTreeSet<String> {
+/// no repository has, and was not `asked` of the AUR before: by name, with
+/// every update's need of it.
+fn unmet(
+    updates: &[ForeignUpdate],
+    pending: &Pending,
+    manager: &impl PackageManager,
+    asked: &BTreeSet<String>,
+) -> BTreeMap<String, Vec<Need>> {
     let provided = |name: &str| {
         let provides = |own: &str, provides: &[String]| {
             own == name
@@ -238,29 +418,31 @@ fn from_aur(updates: &[ForeignUpdate], pending: &Pending, aur: &mut dyn Aur) -> 
                 .offers
                 .iter()
                 .any(|offer| provides(&offer.package.name, &offer.relations.provides))
-            || updates.iter().any(|update| update.name == name)
+            || updates.iter().any(|update| update.goes_by(name))
     };
-    let unmet: Vec<String> = updates
-        .iter()
-        .flat_map(ForeignUpdate::needs)
-        .map(|need| Depend::new(need.as_str()).name().to_owned())
-        .filter(|name| !provided(name))
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect();
-    if unmet.is_empty() {
-        return BTreeSet::new();
+    let mut unmet: BTreeMap<String, Vec<Need>> = BTreeMap::new();
+    for update in updates {
+        for dependency in update.needs() {
+            let name = Depend::new(dependency.as_str()).name().to_owned();
+            if asked.contains(&name) || provided(&name) {
+                continue;
+            }
+            let satisfiers = manager.satisfiers(dependency);
+            if satisfiers.exact.is_some() || !satisfiers.providers.is_empty() {
+                continue;
+            }
+            unmet.entry(name).or_default().push(Need {
+                dependency: dependency.clone(),
+                needed_by: update.name.clone(),
+            });
+        }
     }
-    // Unread, what is unmet is left to the repositories, and failing them
-    // waits as missing.
-    aur.info(&unmet)
-        .map(|answers| answers.into_iter().map(|answer| answer.name).collect())
-        .unwrap_or_default()
+    unmet
 }
 
-/// Why a build of `kept` from the AUR waits for a person, if it does: no
-/// one maintains it, or someone maintains it who did not with the version
-/// installed.
+/// Why a build of `kept` from the AUR waits for a person's approval, if it
+/// does: no one maintains it, or someone maintains it who did not with the
+/// version installed.
 fn vetting(kept: &Kept, answer: &AurPackage, maintainers: &mut Maintainers) -> Option<HoldReason> {
     let Some(seen) = maintainers
         .packages

@@ -19,8 +19,8 @@
 mod support;
 
 use saferupdate_core::apply::{Progress, Step, Update};
-use saferupdate_core::plan::{HoldReason, Unsigned};
-use saferupdate_core::record::{Installed, LastRun, Outcome};
+use saferupdate_core::plan::{HoldReason, Need, Unsigned};
+use saferupdate_core::record::{Held, Installed, LastRun, Outcome};
 use saferupdate_core::rules::Rules;
 use saferupdate_core::sources::{Issue, Sources, Tracker, Unavailable};
 use std::fs;
@@ -904,9 +904,23 @@ fn build_account(sandbox: &Sandbox) {
 /// whose PKGBUILD builds `version` running `build`, which `sandbox` clones
 /// from.
 fn local_aur(sandbox: &mut Sandbox, listed: &str, version: &str, build: &str) -> tempfile::TempDir {
+    let aur = empty_aur(sandbox);
+    in_local_aur(aur.path(), "app", listed, version, build);
+    aur
+}
+
+/// An AUR with no repositories yet, which `sandbox` clones from.
+fn empty_aur(sandbox: &mut Sandbox) -> tempfile::TempDir {
     let aur = tempfile::tempdir().unwrap();
     fs::set_permissions(aur.path(), PermissionsExt::from_mode(0o755)).unwrap();
-    let repo = aur.path().join("app.git");
+    sandbox.target.aur_git = Some(format!("file://{}", aur.path().display()));
+    aur
+}
+
+/// Adds to the AUR at `aur` the git repository `name`, whose .SRCINFO says
+/// `listed` and whose PKGBUILD builds `version` running `build`.
+fn in_local_aur(aur: &Path, name: &str, listed: &str, version: &str, build: &str) {
+    let repo = aur.join(format!("{name}.git"));
     fs::create_dir(&repo).unwrap();
     let split = |version: &str| {
         let (ver, rel) = version.rsplit_once('-').unwrap();
@@ -917,17 +931,17 @@ fn local_aur(sandbox: &mut Sandbox, listed: &str, version: &str, build: &str) ->
     fs::write(
         repo.join("PKGBUILD"),
         format!(
-            "pkgname=app\npkgver={pkgver}\npkgrel={pkgrel}\narch=(any)\nlicense=(MIT)\n\
+            "pkgname={name}\npkgver={pkgver}\npkgrel={pkgrel}\narch=(any)\nlicense=(MIT)\n\
              build() {{\n  {build}\n}}\n\
-             package() {{\n  install -Dm0644 /dev/null \"$pkgdir/usr/share/app/{pkgver}\"\n}}\n"
+             package() {{\n  install -Dm0644 /dev/null \"$pkgdir/usr/share/{name}/{pkgver}\"\n}}\n"
         ),
     )
     .unwrap();
     fs::write(
         repo.join(".SRCINFO"),
         format!(
-            "pkgbase = app\n\tpkgver = {listed_ver}\n\tpkgrel = {listed_rel}\n\tarch = any\n\n\
-             pkgname = app\n"
+            "pkgbase = {name}\n\tpkgver = {listed_ver}\n\tpkgrel = {listed_rel}\n\tarch = any\n\n\
+             pkgname = {name}\n"
         ),
     )
     .unwrap();
@@ -948,7 +962,7 @@ fn local_aur(sandbox: &mut Sandbox, listed: &str, version: &str, build: &str) ->
     };
     git(&["init", "--quiet"]);
     git(&["add", "PKGBUILD", ".SRCINFO"]);
-    git(&["commit", "--quiet", "-m", "app"]);
+    git(&["commit", "--quiet", "-m", name]);
     // git serves a repository only to its owner unless told otherwise.
     let owned = Command::new("chown")
         .args(["-R", "saferupdate-build:"])
@@ -956,8 +970,6 @@ fn local_aur(sandbox: &mut Sandbox, listed: &str, version: &str, build: &str) ->
         .status()
         .unwrap();
     assert!(owned.success());
-    sandbox.target.aur_git = Some(format!("file://{}", aur.path().display()));
-    aur
 }
 
 /// The editor machine, with `app` 1-1 from the AUR installed, offered at
@@ -1011,6 +1023,78 @@ fn an_update_from_the_aur_builds_as_its_account_after_the_rest() {
     let changes = fs::read_to_string(&record.reviews[0].changes).unwrap();
     assert!(changes.contains("+pkgver=2"), "{changes}");
     assert!(!changes.contains(".SRCINFO"), "{changes}");
+}
+
+/// The editor machine with `app` from the AUR, whose update needs
+/// `helper`, new from the AUR, as `depends` or as `make_depends` say, and
+/// which a person approved. makepkg checks what a PKGBUILD depends on
+/// against the container's own system, not the sandbox's, so `app`'s
+/// leaves `helper` out: the AUR's answer is what orders the builds.
+fn needing_helper(
+    depends: &[&str],
+    make_depends: &[&str],
+) -> (Sandbox, Recorded, Held, tempfile::TempDir) {
+    let (mut sandbox, _) = aur_sandbox();
+    let recorded = Recorded::new()
+        .in_aur("app", "2-1", depends, make_depends)
+        .in_aur("helper", "1-1", &[], &[]);
+    let aur = empty_aur(&mut sandbox);
+    in_local_aur(aur.path(), "app", "2-1", "2-1", "true");
+    in_local_aur(aur.path(), "helper", "1-1", "1-1", "true");
+    let approved = Held {
+        name: "helper".to_owned(),
+        version: "1-1".to_owned(),
+        reason: HoldReason::NewFromAur {
+            need: Need {
+                dependency: "helper".to_owned(),
+                needed_by: "app".to_owned(),
+            },
+            alternatives: Vec::new(),
+        },
+    };
+    (sandbox, recorded, approved, aur)
+}
+
+#[test]
+#[ignore = "installs packages: root in a throwaway container only"]
+fn an_approved_new_dependency_builds_and_installs_first_as_a_dependency() {
+    let _serial = installing();
+    let (sandbox, mut recorded, approved, _aur) = needing_helper(&["helper"], &[]);
+    let rules = Rules::default();
+
+    let record = update(&sandbox, &rules)
+        .with_approved(vec![approved])
+        .run(recorded.sources());
+
+    assert_eq!(record.outcome, Outcome::Installed, "{record:#?}");
+    let log = sandbox.alpm_log();
+    let at = |event: &str| log.iter().position(|line| line.starts_with(event));
+    assert!(at("installed helper").is_some(), "{log:#?}");
+    assert!(at("installed helper") < at("upgraded app"), "{log:#?}");
+    assert!(sandbox.installed_as_dependency("helper"));
+    assert!(
+        record.installed.contains(&installed("helper", None, "1-1")),
+        "{record:#?}"
+    );
+}
+
+#[test]
+#[ignore = "installs packages: root in a throwaway container only"]
+fn a_new_package_only_building_needed_is_removed_after() {
+    let _serial = installing();
+    let (sandbox, mut recorded, approved, _aur) = needing_helper(&[], &["helper"]);
+    let rules = Rules::default();
+
+    let record = update(&sandbox, &rules)
+        .with_approved(vec![approved])
+        .run(recorded.sources());
+
+    assert_eq!(record.outcome, Outcome::Installed, "{record:#?}");
+    let log = sandbox.alpm_log();
+    let at = |event: &str| log.iter().position(|line| line.starts_with(event));
+    assert!(at("installed helper") < at("upgraded app"), "{log:#?}");
+    assert!(at("upgraded app") < at("removed helper"), "{log:#?}");
+    assert_eq!(sandbox.installed("helper"), None);
 }
 
 #[test]

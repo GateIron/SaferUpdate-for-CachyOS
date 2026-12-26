@@ -350,6 +350,10 @@ impl Aur for Nothing {
     fn info(&mut self, _: &[String]) -> Result<Vec<AurPackage>, Unavailable> {
         Ok(Vec::new())
     }
+
+    fn providers(&mut self, _: &str) -> Result<Vec<AurPackage>, Unavailable> {
+        Ok(Vec::new())
+    }
 }
 
 impl News for Nothing {

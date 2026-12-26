@@ -11,7 +11,7 @@
 //! elsewhere: it waits with what it is built on, and installs with the rest
 //! of the update, in the same transaction, checked against the plan.
 
-use crate::plan::{Built, ForeignUpdate, HoldReason, Origin, Unsigned};
+use crate::plan::{Built, ForeignChange, ForeignUpdate, HoldReason, Origin, Unsigned};
 use crate::planner::{Kept, PackageManager, Pending};
 use crate::rules::Rules;
 use crate::sources::{Releases, Unavailable};
@@ -99,11 +99,14 @@ fn update(
         name: name.clone(),
         base: name.clone(),
         version: release.version().to_owned(),
-        from: kept.build.version.clone(),
+        change: ForeignChange::Upgrade {
+            from: kept.build.version.clone(),
+        },
         origin: Origin::GateIron,
         built: Built::Prebuilt,
         depends: Vec::new(),
         make_depends: Vec::new(),
+        provides: Vec::new(),
         rebuild: None,
         maintainer: None,
         comaintainers: BTreeSet::new(),

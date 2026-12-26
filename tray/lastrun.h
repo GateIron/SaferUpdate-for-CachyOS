@@ -30,6 +30,11 @@ class LastRun : public QObject
     Q_PROPERTY(PackageList *reviews READ reviews CONSTANT)
     // Why it stopped, was refused or failed, for a person to read.
     Q_PROPERTY(QStringList errors READ errors NOTIFY changed)
+    // The updates set aside for a person's approval: each a map of its
+    // name and why, in a few words.
+    Q_PROPERTY(QVariantList setAside READ setAside NOTIFY changed)
+    // The same, as InstallSetAside takes them back.
+    Q_PROPERTY(QString setAsideShown READ setAsideShown NOTIFY changed)
 
 public:
     enum class Outcome {
@@ -55,6 +60,8 @@ public:
     PackageList *reported() const;
     PackageList *reviews() const;
     QStringList errors() const;
+    QVariantList setAside() const;
+    QString setAsideShown() const;
 
     // Reads the record's JSON; anything else, an empty string included, is no record.
     void load(const QString &json);
@@ -74,4 +81,6 @@ private:
     PackageList *m_reported;
     PackageList *m_reviews;
     QStringList m_errors;
+    QVariantList m_setAside;
+    QString m_setAsideShown;
 };

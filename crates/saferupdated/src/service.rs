@@ -15,9 +15,9 @@ use futures_lite::future;
 use jiff::ZonedDateTime;
 use saferupdate_core::apply::{Progress, Step, Target, Update};
 use saferupdate_core::plan::Plan;
-use saferupdate_core::record::{LastRun, Outcome};
+use saferupdate_core::record::{Held, LastRun, Outcome};
 use saferupdate_core::rules::Rules;
-use saferupdate_core::sources::{Acknowledged, Maintainers, Seen};
+use saferupdate_core::sources::Acknowledged;
 use saferupdate_core::web::Web;
 use std::fs;
 use std::io;
@@ -73,7 +73,7 @@ impl Service {
             self.settings.rules.clone()
         };
         let operation = self.begin(State::Updating, &emitter).await?;
-        let installed = self.install(&operation, &emitter, rules).await;
+        let installed = self.install(&operation, &emitter, rules, Vec::new()).await;
         self.end(operation, &emitter).await;
         installed.map(drop)
     }
@@ -210,41 +210,39 @@ impl Service {
         .await
     }
 
-    async fn accept_maintainers(
+    async fn install_set_aside(
         &self,
-        names: Vec<String>,
+        shown: String,
         #[zbus(header)] header: Header<'_>,
         #[zbus(connection)] connection: &Connection,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
     ) -> Result<(), Error> {
         let _call = self
-            .admit(connection, &header, Action::AcceptMaintainers)
+            .admit(connection, &header, Action::InstallSetAside)
             .await?;
+        let approved: Vec<Held> = serde_json::from_str(&shown).map_err(|error| {
+            Error::InvalidArgs(format!("what was shown cannot be read: {error}"))
+        })?;
+        if approved.is_empty() {
+            return Err(Error::InvalidArgs(
+                "nothing was named to install".to_owned(),
+            ));
+        }
+        let operation = self.begin(State::Updating, &emitter).await?;
+        // Read once the operation is running, so that no check changes
+        // what waits between this and the update.
         let target = self.settings.target.clone();
-        blocking::unblock(move || {
-            let plan = Plan::read(&target.plan())
-                .map_err(|error| Error::failed("cannot read the plan", error.to_string()))?;
-            let path = target.maintainers();
-            let mut maintainers = Maintainers::load(&path);
-            for update in plan
-                .maintainer_changes()
-                .filter(|update| names.contains(&update.name))
-            {
-                let seen = Seen {
-                    maintainer: update.maintainer.clone(),
-                    comaintainers: update.comaintainers.clone(),
-                    version: update.from.clone(),
-                    rebuilt: None,
-                };
-                maintainers.packages.insert(update.name.clone(), seen);
+        let set_aside = blocking::unblock(move || set_aside(&target)).await;
+        let installed = match set_aside.map(|now| changed_since_shown(&approved, &now)) {
+            Ok(None) => {
+                self.install(&operation, &emitter, self.settings.rules.clone(), approved)
+                    .await
             }
-            maintainers.save(&path).map_err(|error| {
-                Error::failed(
-                    "cannot keep the maintainers accepted",
-                    format!("{}: {error}", path.display()),
-                )
-            })
-        })
-        .await
+            Ok(Some(changed)) => Err(changed),
+            Err(error) => Err(error),
+        };
+        self.end(operation, &emitter).await;
+        installed.map(drop)
     }
 
     #[zbus(property)]
@@ -420,18 +418,19 @@ impl Service {
         Ok(plan)
     }
 
-    /// Plans and installs by `rules`, and keeps the record for the
-    /// `LastRun` property. The plan kept before no longer holds once
-    /// anything installed.
+    /// Plans and installs by `rules`, with what waited for approval and was
+    /// `approved`, and keeps the record for the `LastRun` property. The plan
+    /// kept before no longer holds once anything installed.
     async fn install(
         &self,
         operation: &Operation,
         emitter: &SignalEmitter<'_>,
         rules: Rules,
+        approved: Vec<Held>,
     ) -> Result<Outcome, Error> {
         let record = self
             .work(operation, emitter, rules, |update, web| {
-                update.run(web.sources())
+                update.with_approved(approved).run(web.sources())
             })
             .await;
         // A run that failed partway may still have changed packages.
@@ -494,7 +493,7 @@ impl Service {
         self.moved_on(operation, State::Updating, emitter).await;
         Ok(
             match self
-                .install(operation, emitter, self.settings.rules.clone())
+                .install(operation, emitter, self.settings.rules.clone(), Vec::new())
                 .await?
             {
                 Outcome::Installed => "updated",
@@ -515,7 +514,7 @@ impl Service {
     ) -> T
     where
         T: Send + 'static,
-        W: FnOnce(&Update<'_>, &mut Web) -> T + Send + 'static,
+        W: FnOnce(Update<'_>, &mut Web) -> T + Send + 'static,
     {
         let (sender, progress) = mpsc::channel();
         let emitter = emitter.to_owned();
@@ -535,7 +534,7 @@ impl Service {
                 .with_progress(sender)
                 .with_cancel(cancel);
             let mut web = Web::new(&rules).keeping_in(&settings.cache_dir);
-            work(&update, &mut web)
+            work(update, &mut web)
         })
         .await;
         forwarding.await;
@@ -553,6 +552,42 @@ fn last_update(target: &Target) -> Option<i64> {
     )
     .then(|| record.finished.try_into().ok())
     .flatten()
+}
+
+/// Why what was `shown` cannot be approved, should any of it no longer wait
+/// as shown in what is `now` set aside: an approval holds only for what a
+/// person saw.
+fn changed_since_shown(shown: &[Held], now: &[Held]) -> Option<Error> {
+    let changed: Vec<&str> = shown
+        .iter()
+        .filter(|held| !now.contains(held))
+        .map(|held| held.name.as_str())
+        .collect();
+    (!changed.is_empty()).then(|| {
+        Error::InvalidArgs(format!(
+            "this changed since you saw it: {}",
+            changed.join(", ")
+        ))
+    })
+}
+
+/// What waits for approval as a client shows it: from the plan, while one
+/// is kept, or else from the last run's record, if there is one.
+fn set_aside(target: &Target) -> Result<Vec<Held>, Error> {
+    let unreadable = |error: io::Error| Error::failed("cannot read what was set aside", error);
+    let missing = |error: &io::Error| error.kind() == io::ErrorKind::NotFound;
+    match Plan::read(&target.plan()) {
+        Ok(plan) => return Ok(plan.set_aside()),
+        Err(error) if !missing(&error) => return Err(unreadable(error)),
+        Err(_) => {}
+    }
+    match fs::read(target.last_run()) {
+        Ok(json) => serde_json::from_slice::<LastRun>(&json)
+            .map(|record| record.set_aside())
+            .map_err(|error| unreadable(io::Error::other(error))),
+        Err(error) if missing(&error) => Ok(Vec::new()),
+        Err(error) => Err(unreadable(error)),
+    }
 }
 
 /// What the service keeps at `path`, or nothing.

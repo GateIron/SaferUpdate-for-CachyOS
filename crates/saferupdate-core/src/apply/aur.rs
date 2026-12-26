@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Building the updates from the AUR with makepkg, as a system account of
-//! their own that signs nobody in and may do nothing as root.
+//! their own. Packages are built by an unprivileged account so that a build
+//! never runs with superuser rights, which closes one avenue of attack.
 //!
 //! A PKGBUILD is a script anyone with the AUR package can change, so what
 //! it may reach is what matters. An administrator's account would give it

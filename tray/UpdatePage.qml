@@ -112,7 +112,7 @@ Kirigami.ScrollablePage {
     Component {
         id: aboutPage
 
-        Kirigami.AboutPage {
+        AboutPage {
             objectName: "aboutPage"
             aboutData: page.aboutData
         }

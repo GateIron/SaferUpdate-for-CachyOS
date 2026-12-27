@@ -49,7 +49,7 @@ ColumnLayout {
         objectName: "leaveOn"
         Layout.fillWidth: true
         type: Kirigami.MessageType.Warning
-        text: KI18n.i18nc("@info", "Installing. Do not shut down your computer while the updates proceed. <b><i>Turning off your computer during the updates can leave your system un-bootable.</i></b>")
+        text: KI18n.i18nc("@info", "Installing. <b><i>Turning off your computer or restarting during the updates can leave your system un-bootable.</i></b>")
         visible: section.updating && !section.progress.cancellable
     }
 

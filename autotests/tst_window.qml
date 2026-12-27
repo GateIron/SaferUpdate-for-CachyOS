@@ -382,7 +382,7 @@ TestCase {
         tryCompare(item("installs"), "text", "2 of 5: linux-cachyos");
         verify(!cancel.enabled, "once packages install, the update finishes");
         verify(item("leaveOn").visible);
-        compare(backend.status.summary, "Installing. Do not shut down your computer.");
+        compare(backend.status.summary, "Installing. Do not turn off or restart your computer.");
 
         mock.setLastRun("installed.last-run.json");
         mock.finish();

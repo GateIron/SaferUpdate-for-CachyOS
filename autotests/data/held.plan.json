@@ -278,6 +278,6 @@
     }
   ],
   "warnings": [
-    "CacheServer is set for the core repository; SaferUpdate does not use it."
+    "An unrecognized setting in /etc/saferupdate.conf is ignored: [boot] wait_dayz"
   ]
 }

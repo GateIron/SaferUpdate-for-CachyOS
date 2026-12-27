@@ -76,6 +76,11 @@ mod client {
         /// system is set right by other means: whether there was one.
         fn discard(&self) -> zbus::Result<bool>;
 
+        /// Sets the administrator's settings aside, so that the shipped
+        /// ones apply.
+        #[zbus(allow_interactive_auth)]
+        fn revert_settings(&self) -> zbus::Result<()>;
+
         /// Installs now the updates from the AUR that wait to be trusted and
         /// were `shown`, as a JSON list of them as the plan or the last run
         /// gives them.

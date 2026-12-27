@@ -249,6 +249,12 @@ QString MockService::Finish()
     return u"nothing"_s;
 }
 
+void MockService::RevertSettings()
+{
+    m_settingsProblem.clear();
+    admit(u"RevertSettings"_s);
+}
+
 bool MockService::Discard()
 {
     admit(u"Discard"_s);

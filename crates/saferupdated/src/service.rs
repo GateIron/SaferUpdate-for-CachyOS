@@ -87,6 +87,7 @@ impl Service {
         let operation = self.begin(State::Updating, &emitter).await?;
         let installed = self.install(&operation, &emitter, rules, Vec::new()).await;
         self.end(operation, &emitter).await;
+        self.check_again(&emitter).await;
         installed.map(drop)
     }
 
@@ -158,6 +159,9 @@ impl Service {
             .scheduled(&operation, connection, &emitter, rules)
             .await;
         self.end(operation, &emitter).await;
+        if !matches!(outcome, Ok("nothing_to_install" | "postponed")) {
+            self.check_again(&emitter).await;
+        }
         outcome.map(str::to_owned)
     }
 
@@ -256,6 +260,7 @@ impl Service {
             Err(error) => Err(error),
         };
         self.end(operation, &emitter).await;
+        self.check_again(&emitter).await;
         installed.map(drop)
     }
 
@@ -301,6 +306,32 @@ impl Service {
             .await;
         self.end(operation, &emitter).await;
         Ok(discarded?)
+    }
+
+    /// Sets the administrator's settings aside, so that the shipped ones
+    /// apply: kept beside, not deleted, since someone wrote them.
+    async fn revert_settings(
+        &self,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] connection: &Connection,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+    ) -> Result<(), Error> {
+        let _call = self
+            .admit(connection, &header, Action::RevertSettings)
+            .await?;
+        let config = self.settings.config.clone();
+        blocking::unblock(move || {
+            let mut aside = config.clone().into_os_string();
+            aside.push(".old");
+            fs::rename(&config, aside).map_err(|error| {
+                Error::failed(
+                    "cannot set the settings aside",
+                    format!("{}: {error}", config.display()),
+                )
+            })
+        })
+        .await?;
+        self.rules(&emitter).await.map(drop)
     }
 
     #[zbus(property)]
@@ -490,6 +521,23 @@ impl Service {
         let _ = self.countdown_ends_changed(emitter).await;
     }
 
+    /// Plans afresh once an update has ended, however it ended, so that what
+    /// is shown as left is never older than the update itself. An operation
+    /// of its own: the update's may have been cancelled. Should it fail, or
+    /// another operation have begun, the update ended all the same.
+    async fn check_again(&self, emitter: &SignalEmitter<'_>) {
+        let checked = async {
+            let rules = self.rules(emitter).await?;
+            let operation = self.begin(State::Checking, emitter).await?;
+            let planned = self.make_plan(&operation, emitter, rules).await;
+            self.end(operation, emitter).await;
+            planned
+        };
+        if let Err(error) = checked.await {
+            eprintln!("cannot check again after the update: {error}");
+        }
+    }
+
     /// Plans, and keeps the plan for the `Plan` property.
     async fn make_plan(
         &self,
@@ -560,8 +608,12 @@ impl Service {
         if changed {
             match fs::remove_file(self.settings.target.plan()) {
                 Err(error) if error.kind() != io::ErrorKind::NotFound => {
-                    let _ = Self::warning(emitter, &format!("cannot remove the old plan: {error}"))
-                        .await;
+                    eprintln!("cannot remove the old plan: {error}");
+                    let _ = Self::warning(
+                        emitter,
+                        "This list may be out of date. Click Check Now to refresh it.",
+                    )
+                    .await;
                 }
                 _ => {}
             }
@@ -671,23 +723,20 @@ impl Service {
 /// The shipped rules are put right by reinstalling, not by editing them.
 fn paused(error: &saferupdate_core::Error) -> String {
     let (path, why) = match error {
-        saferupdate_core::Error::RulesInvalid { path, why } => {
-            (path, format!("aren't valid: {why}"))
-        }
-        saferupdate_core::Error::RulesUnreadable { path, source } => {
-            (path, format!("can't be read: {source}"))
-        }
-        other => return format!("{}. Updates are paused until it is fixed.", chain(other)),
+        saferupdate_core::Error::RulesInvalid { path, why } => (path, why.clone()),
+        saferupdate_core::Error::RulesUnreadable { path, source } => (path, source.to_string()),
+        other => return format!("Invalid settings prevented our updates. ({})", chain(other)),
     };
     if path == Path::new(Rules::DEFAULTS) {
         format!(
-            "The rules saferupdate ships in {} {why}. Updates are paused until saferupdate is \
-             reinstalled.",
+            "SaferUpdate cannot proceed due to one or more missing components. Reinstall \
+             SaferUpdate to resume. ({}: {why})",
             path.display()
         )
     } else {
         format!(
-            "The settings in {} {why}. Updates are paused until it is fixed.",
+            "Invalid settings prevented our updates. The config is at {} if you intended manual \
+             edits. ({why})",
             path.display()
         )
     }
@@ -821,13 +870,13 @@ mod tests {
 
         assert_eq!(
             paused(&invalid(Rules::DEFAULTS)),
-            "The rules saferupdate ships in /usr/share/saferupdate/rules.toml aren't valid: \
-             line 3: expected `=`. Updates are paused until saferupdate is reinstalled."
+            "SaferUpdate cannot proceed due to one or more missing components. Reinstall \
+             SaferUpdate to resume. (/usr/share/saferupdate/rules.toml: line 3: expected `=`)"
         );
         assert_eq!(
             paused(&invalid("/etc/saferupdate.conf")),
-            "The settings in /etc/saferupdate.conf aren't valid: line 3: expected `=`. Updates \
-             are paused until it is fixed."
+            "Invalid settings prevented our updates. The config is at /etc/saferupdate.conf if \
+             you intended manual edits. (line 3: expected `=`)"
         );
     }
 }

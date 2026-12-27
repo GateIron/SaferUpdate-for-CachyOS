@@ -31,6 +31,8 @@ class Plan : public QObject
     Q_PROPERTY(PackageList *delayed READ delayed CONSTANT)
     Q_PROPERTY(PackageList *reported READ reported CONSTANT)
     Q_PROPERTY(int readyCount READ readyCount NOTIFY changed)
+    // How many wait only for a core component being validated.
+    Q_PROPERTY(int dependentCount READ dependentCount NOTIFY changed)
     Q_PROPERTY(int liftedBySkip READ liftedBySkip NOTIFY changed)
     Q_PROPERTY(QStringList warnings READ warnings NOTIFY changed)
     // The news that asks for manual steps and holds everything until it is
@@ -41,6 +43,9 @@ class Plan : public QObject
     Q_PROPERTY(QVariantList setAside READ setAside NOTIFY changed)
     // The same, as InstallSetAside takes them back.
     Q_PROPERTY(QString setAsideShown READ setAsideShown NOTIFY changed)
+    // What installs only if a person agrees to what it removes: maps of
+    // name, why and shown, the last for ServiceClient::installSetAside.
+    Q_PROPERTY(QVariantList inTheWay READ inTheWay NOTIFY changed)
 
 public:
     explicit Plan(QObject *parent = nullptr);
@@ -56,10 +61,12 @@ public:
     PackageList *reported() const;
     int readyCount() const;
     int liftedBySkip() const;
+    int dependentCount() const;
     QStringList warnings() const;
     QVariantList news() const;
     QVariantList setAside() const;
     QString setAsideShown() const;
+    QVariantList inTheWay() const;
 
     // Reads the plan's JSON; anything else, an empty string included, is no plan.
     void load(const QString &json);
@@ -78,8 +85,10 @@ private:
     PackageList *m_delayed;
     PackageList *m_reported;
     int m_liftedBySkip = 0;
+    int m_dependentCount = 0;
     QStringList m_warnings;
     QVariantList m_news;
     QVariantList m_setAside;
     QString m_setAsideShown;
+    QVariantList m_inTheWay;
 };

@@ -74,6 +74,7 @@ public:
         SetSchedule,
         AcknowledgeNews,
         InstallSetAside,
+        RevertSettings,
     };
     Q_ENUM(Operation)
 
@@ -100,6 +101,8 @@ public:
     Q_INVOKABLE void setSchedule(bool enabled, int time);
     // Acknowledges the plan's news items with these ids, then checks again.
     Q_INVOKABLE void acknowledgeNews(const QStringList &ids);
+    // Sets /etc/saferupdate.conf aside, so that the shipped settings apply.
+    Q_INVOKABLE void revertSettings();
     // Installs now the updates that wait for a person's approval, as they
     // were shown, a plan's or a record's setAsideShown, in
     // an update of their own.

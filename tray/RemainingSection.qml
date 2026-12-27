@@ -51,13 +51,28 @@ ColumnLayout {
         packages: section.plan.reported
     }
     QQC2.Label {
+        // Those that wait for some other reason, which the sentence before
+        // does not count.
+        readonly property int others: section.heldCount - section.coreCount - section.plan.dependentCount
+
         objectName: "heldSentence"
         Layout.fillWidth: true
-        visible: section.heldCount > 0
-        text: section.coreCount > 0
-              ? KI18n.i18ncp("@info", "In all, <a href=\"held\">%1 update</a> waits for these, and installs once the wait ends.",
-                             "In all, <a href=\"held\">%1 updates</a> wait for these, and install once the wait ends.", section.heldCount)
-              : KI18n.i18ncp("@info", "<a href=\"held\">%1 update</a> waits.", "<a href=\"held\">%1 updates</a> wait.", section.heldCount)
+        visible: text !== ""
+        text: {
+            const sentences = [];
+            if (section.plan.dependentCount > 0) {
+                sentences.push(KI18n.i18ncp("@info", "<a href=\"held\">%1 additional update</a> is held as dependent on components under safety validation hold.",
+                                            "<a href=\"held\">%1 additional updates</a> are held as dependent on components under safety validation hold.",
+                                            section.plan.dependentCount));
+            }
+            if (others > 0 && others === section.heldCount) {
+                sentences.push(KI18n.i18ncp("@info", "<a href=\"held\">%1 update</a> is held.", "<a href=\"held\">%1 updates</a> are held.", others));
+            } else if (others > 0) {
+                sentences.push(KI18n.i18ncp("@info", "<a href=\"held\">%1 update</a> is held for other reasons.",
+                                            "<a href=\"held\">%1 updates</a> are held for other reasons.", others));
+            }
+            return sentences.join(" ");
+        }
         textFormat: Text.StyledText
         wrapMode: Text.Wrap
         onLinkActivated: section.listRequested(KI18n.i18nc("@title:window", "Waiting"), [{ title: "", packages: section.plan.held }])

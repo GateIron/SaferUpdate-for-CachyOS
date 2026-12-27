@@ -698,7 +698,7 @@ fn invalid_settings_pause_updates_until_they_are_put_right() {
     let running = Running::updating(&sandbox, 30, &[]);
     let config = running.dir.path().join("saferupdate.conf");
     let valid = fs::read_to_string(&config).unwrap();
-    fs::write(&config, format!("{valid}[boot]\nwait_dayz = 21\n")).unwrap();
+    fs::write(&config, format!("{valid}[boot]\nwait_days = -1\n")).unwrap();
     let service = running.service();
 
     let problem = service.settings_problem().unwrap();
@@ -710,14 +710,11 @@ fn invalid_settings_pause_updates_until_they_are_put_right() {
     let (fixed, out, err) = running.saferupdate(&["check"]);
 
     let start = format!(
-        "The settings in {} aren't valid: [boot] wait_dayz: unknown field `wait_dayz`",
+        "Invalid settings prevented our updates. The config is at {} if you intended manual \
+         edits. ([boot] wait_days: ",
         config.display()
     );
     assert!(problem.starts_with(&start), "{problem}");
-    assert!(
-        problem.ends_with(". Updates are paused until it is fixed."),
-        "{problem}"
-    );
     match refused {
         Err(zbus::Error::MethodError(name, message, _)) => {
             assert_eq!(name.as_str(), "com.gateiron.SaferUpdate1.Error.Refused");
@@ -742,6 +739,26 @@ fn invalid_settings_pause_updates_until_they_are_put_right() {
         "{err}"
     );
     assert_eq!(service.settings_problem().unwrap(), "");
+}
+
+#[test]
+fn invalid_settings_are_set_aside_when_asked() {
+    let running = Running::idle(Policy::Allow);
+    let config = running.dir.path().join("saferupdate.conf");
+    fs::write(&config, "[boot]\nwait_days = -1\n").unwrap();
+    let service = running.service();
+    let problem = service.settings_problem().unwrap();
+
+    service.revert_settings().unwrap();
+
+    assert_ne!(problem, "");
+    assert_eq!(service.settings_problem().unwrap(), "");
+    assert!(!config.exists());
+    assert_eq!(
+        fs::read_to_string(running.dir.path().join("saferupdate.conf.old")).unwrap(),
+        "[boot]\nwait_days = -1\n",
+        "what someone wrote is kept"
+    );
 }
 
 #[test]
@@ -978,7 +995,11 @@ fn check_then_update_installs_and_keeps_the_record() {
     assert_eq!(record.installed[0].name, "editor");
     assert_eq!(record.installed[0].version, "2-1");
     assert_eq!(packages.next().unwrap().args().unwrap().name, "editor");
-    assert_eq!(service.plan().unwrap(), "", "the old plan no longer holds");
+    let left: Plan = serde_json::from_str(&service.plan().unwrap()).unwrap();
+    assert!(
+        !left.installs_anything(),
+        "it checks again, and finds what is left"
+    );
     assert!(
         !service.restart_needed().unwrap(),
         "an editor starts nothing the machine runs"

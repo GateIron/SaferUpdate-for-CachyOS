@@ -844,8 +844,8 @@ impl fmt::Display for HoldReason {
                 instead,
             } => write!(
                 f,
-                "the {series} driver no longer supports the graphics card {device}: \
-                 install chwd's {instead} in its place (sudo chwd -i {instead})"
+                "the {series} driver no longer supports the graphics card {device}, which needs \
+                 {instead} in its place"
             ),
             Self::MaintainerChanged {
                 from: Some(from),

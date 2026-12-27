@@ -5,8 +5,10 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 # SaferUpdate for CachyOS
 
-Keeps CachyOS updating without installing the update that stops it from
-starting. New kernels and graphics drivers wait until they have been out long
+An update manager for Arch-based Linux distros, including CachyOS, designed to
+support the fast continuous update cycle Arch distros are known for, while
+preventing the occasional system-breaking updates that have historically come
+with it. New kernels and graphics drivers wait until they have been out long
 enough to collect reports and have no open report that they fail to boot. The
 parts of the desktop that can only update together wait for a new series to
 settle. Everything else updates as usual. A graphics driver that drops
@@ -189,12 +191,12 @@ wait, and nothing is downloaded.
 The rules ship in `/usr/share/saferupdate/rules.toml`, which says what each
 one waits for and why. To change one, set only that key in
 `/etc/saferupdate.conf`, under the same table; a list given there replaces
-the shipped one whole. A key the rules do not know is an error, not ignored:
-while the file holds one, or a value the rules refuse, updates and checks
-are paused, and the window, the tray, the command and the last run say
-which key and why. The shipped rules never stand in, so a setting written
-to make updates stricter is never passed over. The file is read again at
-each call, so the next check after it is put right runs. Should the
+the shipped one whole. A key the rules do not know is ignored, with a
+warning in each plan. While the file holds a value the rules refuse, or a key
+twice, updates and checks are paused, and the window, the tray, the command and
+the last run say which and why; the window offers to revert to the shipped
+settings, which keeps the file as `saferupdate.conf.old`. The file is read again
+at each call, so the next check after it is put right runs. Should the
 shipped file itself be broken, reinstalling saferupdate puts it right.
 Without the shipped file, as when run from the source tree, the rules built
 into the program apply.

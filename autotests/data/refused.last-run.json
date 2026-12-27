@@ -8,7 +8,7 @@
   "archived": [],
   "held": [],
   "errors": [
-    "The battery is at 12%, and an update starts with at least 30%. Plug the computer in, then update."
+    "Updates on low battery paused to prevent power loss mid-update. Charge above 40% to update on battery if you must. But it is always safer to plug in for updates. (It is at 12%.)"
   ],
   "restart": false
 }

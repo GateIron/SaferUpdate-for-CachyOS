@@ -33,29 +33,16 @@ QString detail(const QJsonObject &package)
     const QString kind = package.value(u"change").toString();
     const QStringList replaces = package.value(u"replaces").toVariant().toStringList();
     if (kind == u"dependency") {
-        return i18nc("@info a package new to the computer; %1 is the package that needs it", "New, needed by %1.", package.value(u"needed_by").toString());
+        return i18nc("@info a package new to the computer; %1 is the package that needs it",
+                     "New, needed by %1.",
+                     package.value(u"needed_by").toString().toHtmlEscaped());
     }
     if (!replaces.isEmpty()) {
-        return i18nc("@info %1 is a list of packages", "Replaces %1.", QLocale().createSeparatedList(replaces));
-    }
-    return {};
-}
-
-// Why a package from the AUR is built again, if it is.
-QString rebuilt(const QJsonObject &rebuild)
-{
-    const QString kind = rebuild.value(u"kind").toString();
-    if (kind == u"dropped") {
-        return i18nc("@info %1 is a package", "Built again for the new %1.", rebuild.value(u"library").toString());
-    }
-    if (kind == u"unresolved") {
-        return i18nc("@info %1 is a library file", "Built again: nothing installed provides %1.", rebuild.value(u"soname").toString());
-    }
-    if (kind == u"language") {
-        return i18nc("@info %1 is a language such as python, %2 its version",
-                     "Built again for %1 %2.",
-                     rebuild.value(u"package").toString(),
-                     rebuild.value(u"to").toString());
+        return i18ncp("@info %2 is one package or a list",
+                      "Replaces %2, which has been renamed or retired.",
+                      "Replaces %2, which have been renamed or retired.",
+                      replaces.size(),
+                      QLocale().createSeparatedList(replaces).toHtmlEscaped());
     }
     return {};
 }
@@ -133,6 +120,11 @@ int Plan::liftedBySkip() const
     return m_liftedBySkip;
 }
 
+int Plan::dependentCount() const
+{
+    return m_dependentCount;
+}
+
 QStringList Plan::warnings() const
 {
     return m_warnings;
@@ -151,6 +143,11 @@ QVariantList Plan::setAside() const
 QString Plan::setAsideShown() const
 {
     return m_setAsideShown;
+}
+
+QVariantList Plan::inTheWay() const
+{
+    return m_inTheWay;
 }
 
 void Plan::load(const QString &json)
@@ -177,13 +174,11 @@ void Plan::load(const QString &json)
             const QJsonObject entry = value.toObject();
             ready << PackageList::Package{entry.value(u"name").toString(),
                                           entry.value(u"version").toString(),
-                                          i18nc("@info", "An older build from CachyOS's archive, in place of the one that waits.")};
+                                          i18nc("@info", "A prior build that has passed the validation period.")};
         }
         for (const QJsonValue &value : plan.value(u"removals").toArray()) {
             const QJsonObject entry = value.toObject();
-            removals << PackageList::Package{entry.value(u"name").toString(),
-                                             entry.value(u"version").toString(),
-                                             Holds::describeRemoval(entry.value(u"because").toObject())};
+            removals << PackageList::Package{entry.value(u"name").toString(), entry.value(u"version").toString(), Holds::describeRemoval()};
         }
         for (const QJsonValue &value : plan.value(u"foreign").toArray()) {
             const QJsonObject entry = value.toObject();
@@ -191,8 +186,12 @@ void Plan::load(const QString &json)
             if (installs(entry)) {
                 const QString version = entry.value(u"version").toString();
                 const QString from = entry.value(u"from").toString();
-                const QString versions = from.isEmpty() || from == version ? version : i18nc("@item a version change", "%1 → %2", from, version);
-                const PackageList::Package package{name, versions, rebuilt(entry.value(u"rebuild").toObject())};
+                // The same version built again, to go with a library or a
+                // language that updates.
+                const QString versions = from.isEmpty() ? version
+                    : from == version                   ? i18nc("@item a version", "%1 (rebuilt)", version)
+                                                        : i18nc("@item a version change", "%1 → %2", from, version);
+                const PackageList::Package package{name, versions, QString()};
                 (entry.value(u"origin").toString() == u"gateiron" ? gateiron : foreign) << package;
             } else {
                 held << Holds::Held{name, entry.value(u"version").toString(), entry.value(u"reason").toObject()};
@@ -206,7 +205,9 @@ void Plan::load(const QString &json)
     m_news = m_valid ? plan.value(u"news").toArray().toVariantList() : QVariantList();
     m_setAside = holds.setAside;
     m_setAsideShown = holds.setAsideShown;
+    m_inTheWay = holds.inTheWay;
     m_liftedBySkip = holds.liftedBySkip;
+    m_dependentCount = holds.dependent;
     m_ready->setPackages(ready);
     m_foreign->setPackages(foreign);
     m_gateiron->setPackages(gateiron);

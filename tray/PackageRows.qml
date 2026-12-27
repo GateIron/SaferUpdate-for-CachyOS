@@ -46,13 +46,20 @@ ColumnLayout {
                 textFormat: Text.PlainText
                 wrapMode: Text.Wrap
             }
+            // Further in than the name, so that it reads as the package's.
             QQC2.Label {
                 Layout.fillWidth: true
+                Layout.leftMargin: Kirigami.Units.gridUnit
                 visible: text !== ""
                 text: row.detail
-                textFormat: Text.PlainText
+                textFormat: Text.StyledText
                 wrapMode: Text.Wrap
                 font: Kirigami.Theme.smallFont
+                onLinkActivated: link => Qt.openUrlExternally(link)
+
+                HoverHandler {
+                    cursorShape: parent.hoveredLink !== "" ? Qt.PointingHandCursor : Qt.ArrowCursor
+                }
             }
         }
     }

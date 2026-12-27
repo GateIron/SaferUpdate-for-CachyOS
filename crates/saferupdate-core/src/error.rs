@@ -57,6 +57,9 @@ pub enum Error {
     /// libalpm could not install the update.
     #[error("cannot install the update")]
     Install(#[source] alpm::Error),
+    /// Files already on the system are where an update's would go.
+    #[error("{0}")]
+    FileConflict(String),
     /// An update from the AUR could not be built or installed.
     #[error("cannot build the updates from the AUR (the whole account of it is in {})", log.display())]
     Build {

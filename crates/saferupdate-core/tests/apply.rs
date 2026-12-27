@@ -330,6 +330,45 @@ fn a_failed_install_puts_the_databases_back() {
     assert_eq!(sandbox.system_sync(), system_sync);
     assert!(!sandbox.db().join("sync/core.db").exists());
     assert_eq!(sandbox.locks_left(), Vec::<std::path::PathBuf>::new());
+    assert_eq!(
+        record.errors,
+        [
+            "editor could not be updated because /usr/share/stray already exists, and no package \
+          put it there. Move it somewhere else, then update again."
+        ]
+    );
+}
+
+#[test]
+#[ignore = "installs packages: root in a throwaway container only"]
+fn a_file_another_package_has_names_that_package() {
+    let _serial = installing();
+    let tool = || pkg("tool", "1-1").file("usr/share/shared", b"tool's".to_vec());
+    let sandbox = Machine::new()
+        .installed([pkg("editor", "1-1"), tool()])
+        .repo("core", [pkg("editor", "1-1"), tool()])
+        .mirror(
+            "core",
+            [
+                pkg("editor", "2-1").file("usr/share/shared", b"editor's".to_vec()),
+                tool(),
+            ],
+        )
+        .sandbox(&[None], &[]);
+    fs::create_dir_all(sandbox.root().join("usr/share")).unwrap();
+    fs::write(sandbox.root().join("usr/share/shared"), "tool's").unwrap();
+
+    let record = run(&sandbox, &mut Recorded::new());
+
+    assert_eq!(record.outcome, Outcome::Failed, "{record:#?}");
+    assert_eq!(sandbox.installed("editor").as_deref(), Some("1-1"));
+    assert_eq!(
+        record.errors,
+        [
+            "editor could not be updated because it conflicts with tool, which is also installed. \
+          Remove the one you don't want, then update again."
+        ]
+    );
 }
 
 /// pacman itself, upgrading from the databases the run installed from and

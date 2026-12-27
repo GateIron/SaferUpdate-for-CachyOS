@@ -141,7 +141,7 @@ ColumnLayout {
     QQC2.Label {
         Layout.fillWidth: true
         visible: (section.lastRun.outcome === LastRun.Installed || section.lastRun.outcome === LastRun.Finished) && !section.status.restartNeeded
-        text: KI18n.i18nc("@info", "Programs that are running take up some of the changes only once they are restarted.")
+        text: KI18n.i18nc("@info", "Running programs will receive their updates on next restart.")
         wrapMode: Text.Wrap
     }
     Kirigami.InlineMessage {

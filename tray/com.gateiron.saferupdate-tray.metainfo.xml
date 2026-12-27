@@ -12,9 +12,14 @@ SPDX-License-Identifier: CC0-1.0
   <summary>Install CachyOS updates, holding back those likely to stop it starting</summary>
   <description>
     <p>
-      SaferUpdate installs the updates CachyOS offers, and holds back new
-      kernels, graphics drivers and core desktop components until they have
-      had time to prove they start the computer. Its icon in the system tray
+      An update manager for Arch-based Linux distros, including CachyOS,
+      designed to support the fast continuous update cycle Arch distros are
+      known for, while preventing the occasional system-breaking updates that
+      have historically come with it.
+    </p>
+    <p>
+      It holds back new kernels, graphics drivers and core desktop components
+      until they have had time to prove they start the computer. Its icon in the system tray
       says whether updates are ready, waiting or installing, and whether the
       computer must restart to finish.
     </p>

@@ -25,26 +25,26 @@ struct Breakdown {
     QList<PackageList::Package> delayed;
     // Those reported not to start the computer.
     QList<PackageList::Package> reported;
+    // How many wait only for one of those.
+    int dependent = 0;
     // How many would install with the waiting period skipped.
     int liftedBySkip = 0;
-    // What a person may install though it waits. Each as a map of its name
-    // and why it waits, with how long if it installs by itself, in a phrase.
+    // What comes from the AUR and waits until it can be trusted, and a
+    // person may install before. Each as a map of its name and why it waits.
     QVariantList setAside;
     // The same, as the service takes them back to install: a JSON list of
     // each one's name, version and reason, exactly as shown.
     QString setAsideShown;
+    // What installs only if a person agrees to what it removes. Each as a
+    // map of its name, why, and itself as the service takes it back.
+    QVariantList inTheWay;
 };
 
 Breakdown breakDown(const QList<Held> &held);
 
-// Why a package waits, in a sentence for a person to read.
-QString describe(const QJsonObject &reason);
-
-// Why a package waits that a person may approve, in a phrase, or nothing
-// when none may: from the AUR until it can be trusted, with how long, or in
-// place of one that would be removed.
-QString approvable(const QJsonObject &reason);
+// Why the package called name waits, for a person to read, as rich text.
+QString describe(const QString &name, const QJsonObject &reason);
 
 // Why the update removes an installed package, in a sentence.
-QString describeRemoval(const QJsonObject &because);
+QString describeRemoval();
 }

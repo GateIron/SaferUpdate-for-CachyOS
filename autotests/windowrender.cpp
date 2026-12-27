@@ -104,7 +104,7 @@ const QList<State> states{
      [](MockService &mock) {
          mock.setPlan(u"ready.plan.json"_s);
          mock.setSettingsProblem(
-             u"The settings in /etc/saferupdate.conf aren't valid: [boot] wait_dayz: unknown field `wait_dayz`, expected one of `wait_days`, `tracker`. Updates are paused until it is fixed."_s);
+             u"Invalid settings prevented our updates. The config is at /etc/saferupdate.conf if you intended manual edits. (line 3: expected `=`)"_s);
      }},
     {"refused",
      [](MockService &mock) {
@@ -127,7 +127,7 @@ const QList<State> states{
     {"service-warning",
      [](MockService &mock) {
          mock.setPlan(u"ready.plan.json"_s);
-         mock.emitWarning(u"cannot remove the old plan: Permission denied (os error 13)"_s);
+         mock.emitWarning(u"This list may be out of date. Click Check Now to refresh it."_s);
      }},
     {"list-dialog",
      [](MockService &mock) {
@@ -149,6 +149,10 @@ const QList<State> states{
      [](MockService &) { },
      [](QQuickWindow *window) {
          invoke(window, "aboutAction", "trigger");
+     }},
+    {"in-the-way",
+     [](MockService &mock) {
+         mock.setPlan(u"removals.plan.json"_s);
      }},
     {"news",
      [](MockService &mock) {

@@ -27,6 +27,17 @@ Kirigami.ScrollablePage {
     readonly property string setAsideShown: plan.valid ? plan.setAsideShown : backend.lastRun.setAsideShown
     // What was put off with Not Now, which shows again only should it change.
     property string putOff: ""
+    readonly property var inTheWay: plan.valid ? plan.inTheWay : backend.lastRun.inTheWay
+    // Those kept with Keep It and Skip, by what was shown.
+    property list<string> skipped: []
+    // The settings' problem closed with Cancel, which shows again only
+    // should it change.
+    property string closedProblem: ""
+
+    // Who published a news item, by where it is.
+    function publisher(link: string): string {
+        return link.startsWith("https://cachyos.org/") ? "CachyOS" : "Arch Linux";
+    }
 
     // Text from elsewhere, such as a feed's title, as rich text shows it.
     function escaped(text: string): string {
@@ -66,8 +77,26 @@ Kirigami.ScrollablePage {
             Layout.fillWidth: true
             position: Kirigami.InlineMessage.Position.Header
             type: Kirigami.MessageType.Error
-            visible: page.client.settingsProblem !== ""
+            visible: page.client.settingsProblem !== "" && page.client.settingsProblem !== page.closedProblem
             text: page.client.settingsProblem
+            actions: [
+                // Only the person's own file can be set aside: a broken
+                // shipped one takes a reinstall.
+                Kirigami.Action {
+                    objectName: "revertSettings"
+                    visible: page.client.settingsProblem.includes("saferupdate.conf")
+                    text: KI18n.i18nc("@action:button", "Revert to Defaults")
+                    icon.name: "edit-undo"
+                    enabled: !page.client.pending
+                    onTriggered: page.client.revertSettings()
+                },
+                Kirigami.Action {
+                    objectName: "closeProblem"
+                    text: KI18n.i18nc("@action:button", "Cancel")
+                    icon.name: "dialog-cancel"
+                    onTriggered: page.closedProblem = page.client.settingsProblem
+                }
+            ]
         }
         Kirigami.InlineMessage {
             objectName: "callError"
@@ -118,34 +147,43 @@ Kirigami.ScrollablePage {
             Layout.fillWidth: true
             type: Kirigami.MessageType.Warning
             visible: page.idle && page.plan.news.length > 0
-            text: KI18n.i18nc("@info %1 is a list of links to news items",
-                              "The news asks for manual steps with this update, and every update waits until it is acknowledged. Read it and do what it says first: %1",
+            text: KI18n.i18nc("@info %1 is who published the news, such as Arch Linux, %2 a list of links to news items",
+                              "%1 news specifies manual steps with this update. This can be very important, and it is not something we can automate. Please read the news and do what is necessary. When this is handled and you want to proceed with regular updates, click 'Proceed with Updates'.<br/>%2",
+                              [...new Set(page.plan.news.map(item => page.publisher(item.link)))].join(", "),
                               page.plan.news.map(item => page.isWeb(item.link) ? "<a href=\"%1\">%2</a>".arg(page.escaped(item.link)).arg(page.escaped(item.title))
-                                                                              : page.escaped(item.title)).join(", "))
+                                                                              : page.escaped(item.title)).join("<br/>"))
             onLinkActivated: link => {
                 if (page.isWeb(link)) {
                     Qt.openUrlExternally(link);
                 }
             }
-            actions: Kirigami.Action {
-                objectName: "acknowledgeNews"
-                text: KI18n.i18nc("@action:button", "Acknowledge")
-                icon.name: "dialog-ok"
-                enabled: !page.client.pending
-                onTriggered: page.client.acknowledgeNews(page.plan.news.map(item => item.id))
-            }
+            actions: [
+                Kirigami.Action {
+                    objectName: "openNews"
+                    text: KI18n.i18nc("@action:button", "Open News in Browser")
+                    icon.name: "internet-web-browser"
+                    onTriggered: page.plan.news.filter(item => page.isWeb(item.link)).forEach(item => Qt.openUrlExternally(item.link))
+                },
+                Kirigami.Action {
+                    objectName: "acknowledgeNews"
+                    text: KI18n.i18nc("@action:button", "Proceed with Updates")
+                    icon.name: "dialog-ok"
+                    enabled: !page.client.pending
+                    onTriggered: page.client.acknowledgeNews(page.plan.news.map(item => item.id))
+                }
+            ]
         }
         Kirigami.InlineMessage {
             objectName: "setAside"
             Layout.fillWidth: true
             type: Kirigami.MessageType.Information
             visible: page.idle && page.setAside.length > 0 && page.setAsideShown !== page.putOff
-            text: KI18n.i18ncp("@info %2 is a list of packages, one a line, each with why it waits and for how long",
-                               "1 update waits for your approval:<br/>%2",
-                               "%1 updates wait for your approval:<br/>%2",
+            text: KI18n.i18ncp("@info %2 is a list of packages, one a line, each with why it waits",
+                               "1 AUR update is on hold. It will install automatically once validated, or you can install it now.<br/>%2",
+                               "%1 AUR updates are on hold. They will install automatically once validated, or you can install them now.<br/>%2",
                                page.setAside.length,
                                page.setAside.map(held => KI18n.i18nc("@item a package and why it waits", "• %1 — %2",
-                                                                     page.escaped(held.name), page.escaped(held.why))).join("<br/>"))
+                                                                     page.escaped(held.name), held.why)).join("<br/>"))
             actions: [
                 Kirigami.Action {
                     objectName: "installSetAside"
@@ -161,6 +199,34 @@ Kirigami.ScrollablePage {
                     onTriggered: page.putOff = page.setAsideShown
                 }
             ]
+        }
+        Repeater {
+            objectName: "removalOffers"
+            model: page.idle ? page.inTheWay.filter(held => !page.skipped.includes(held.shown)) : []
+
+            delegate: Kirigami.InlineMessage {
+                id: removal
+
+                required property var modelData
+
+                Layout.fillWidth: true
+                type: Kirigami.MessageType.Warning
+                visible: true
+                text: KI18n.i18nc("@item a package and why it waits", "%1 — %2", page.escaped(modelData.name), modelData.why)
+                actions: [
+                    Kirigami.Action {
+                        text: KI18n.i18nc("@action:button", "Remove It and Install")
+                        icon.name: "dialog-ok"
+                        enabled: !page.client.pending && page.client.settingsProblem === ""
+                        onTriggered: page.client.installSetAside(removal.modelData.shown)
+                    },
+                    Kirigami.Action {
+                        text: KI18n.i18nc("@action:button", "Keep It and Skip")
+                        icon.name: "dialog-cancel"
+                        onTriggered: page.skipped = [...page.skipped, removal.modelData.shown]
+                    }
+                ]
+            }
         }
         CountdownSection {
             objectName: "countdown"

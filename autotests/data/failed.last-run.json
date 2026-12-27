@@ -24,7 +24,7 @@
   "archived": [],
   "held": [],
   "errors": [
-    "mesa could not be installed: /usr/lib/libgallium-26.0.2.so exists in the filesystem, owned by mesa-git"
+    "mesa could not be updated because it conflicts with mesa-git, which is also installed. Remove the one you don't want, then update again."
   ],
   "restart": false
 }

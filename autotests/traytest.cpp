@@ -246,7 +246,7 @@ private Q_SLOTS:
         QTRY_COMPARE(m_notifications->shown.size(), 1);
         const Shown shown = m_notifications->shown.first();
         QCOMPARE(shown.summary, u"Update Failed"_s);
-        QVERIFY(shown.body.contains(u"mesa could not be installed"_s));
+        QVERIFY(shown.body.contains(u"mesa could not be updated"_s));
         QVERIFY(shown.actions.contains(u"default"_s));
     }
 

@@ -72,6 +72,14 @@ TestCase {
         return false;
     }
 
+    function versions(packages) {
+        const found = [];
+        for (let row = 0; row < packages.count; ++row) {
+            found.push(packages.data(packages.index(row, 0), PackageList.VersionRole));
+        }
+        return found;
+    }
+
     function details(packages) {
         const found = [];
         for (let row = 0; row < packages.count; ++row) {
@@ -129,7 +137,9 @@ TestCase {
         compare(backend.plan.liftedBySkip, 7, "all but the reported kernel");
         verify(item("delayedRows").visible);
         verify(item("reportedRows").visible);
-        verify(item("heldSentence").text.indexOf("13 updates") >= 0, item("heldSentence").text);
+        compare(backend.plan.dependentCount, 5);
+        compare(item("heldSentence").text, "<a href=\"held\">5 additional updates</a> are held as dependent on components under safety validation hold. "
+                + "<a href=\"held\">5 updates</a> are held for other reasons.");
 
         const reasons = details(backend.plan.held);
         compare(reasons.length, 13);
@@ -138,17 +148,20 @@ TestCase {
             verify(reason !== "", "every package says why it waits");
             verify(!kinds.some(kind => reason.indexOf(kind) >= 0), "a reason shows a kind's raw name: " + reason);
         }
-        verify(details(backend.plan.delayed).some(reason => reason.startsWith("Starts the computer. Waits until")));
-        verify(details(backend.plan.reported)[0].indexOf("#1199") >= 0);
-        verify(details(backend.plan.delayed).some(reason => reason.startsWith("Begins the new 6.13 series")));
-        verify(reasons.some(reason => reason.endsWith("sudo chwd -i nvidia-dkms-580xx")));
-        verify(reasons.some(reason => reason.startsWith("The account saferupdate-build, which builds packages from the AUR, is missing.")));
-        verify(reasons.indexOf("Its maintainer in the AUR changed from original to newcomer; " + helperLeft() + ".") >= 0, reasons);
-        verify(reasons.indexOf("New to this computer, needed by example-tool; installs by itself at the next update.") >= 0, reasons);
-        compare(details(backend.plan.foreign), ["", "Built again for the new icu."]);
+        verify(details(backend.plan.delayed).some(reason => reason.startsWith("The core OS. Held for safety validation until ")));
+        compare(details(backend.plan.reported), ["The core OS. Skipped due to reports of system-breaking failure, issues "
+                + "<a href=\"https://github.com/CachyOS/linux-cachyos/issues/1199\">#1199</a> and "
+                + "<a href=\"https://github.com/CachyOS/linux-cachyos/issues/1203\">#1203</a>."]);
+        verify(details(backend.plan.delayed).some(reason => reason.startsWith("A significant update that impacts many programs. Held for safety validation until ")));
+        verify(reasons.some(reason => reason === "Blocked because this driver no longer supports your graphics card, which needs the nvidia-dkms-580xx driver instead."));
+        verify(reasons.some(reason => reason.startsWith("SaferUpdate cannot proceed due to one or more missing components.")));
+        verify(reasons.some(reason => reason.startsWith(helperWaits)), reasons);
+        verify(reasons.indexOf("A dependency of example-tool. To be installed automatically with the next update.") >= 0, reasons);
+        compare(details(backend.plan.foreign), ["", ""]);
+        verify(versions(backend.plan.foreign).some(version => version.endsWith(" (rebuilt)")), "a rebuild says why its version stays");
         compare(backend.plan.gateiron.count, 1);
         verify(item("gateironRows").visible);
-        verify(reasons.indexOf("Its release from GateIron is not signed.") >= 0);
+        verify(reasons.some(reason => reason.startsWith("Blocked because we could not verify the publisher.")));
 
         item("heldSentence").linkActivated("held");
         const dialog = item("listDialog");
@@ -164,28 +177,23 @@ TestCase {
         const news = item("news");
         verify(news.visible);
         verify(news.text.indexOf(">Example 2.0 requires manual intervention</a>") >= 0, news.text);
-        verify(details(backend.plan.held).every(reason => reason.indexOf("“Example 2.0 requires manual intervention”") >= 0));
+        verify(details(backend.plan.held).every(reason => reason.indexOf(">Example 2.0 requires manual intervention</a>") >= 0));
+        verify(news.text.startsWith("Arch Linux news specifies manual steps with this update."), news.text);
         verify(!item("updateButton").visible, "nothing installs until it is acknowledged");
         item("acknowledgeNews").trigger();
         tryCompare(mock, "calls", ["AcknowledgeNews(https://archlinux.org/news/example-20-requires-manual-intervention/, local-odd)", "Check"]);
         tryCompare(news, "visible", false);
     }
 
-    // How long example-helper waits still, in the fixtures: it may install
-    // from 2027-01-08 09:30 UTC.
-    function helperLeft() {
-        const days = Math.floor((1799400600 - Math.floor(Date.now() / 1000) + 86399) / 86400);
-        return days > 1 ? "installs by itself in " + days + " days"
-                        : days === 1 ? "installs by itself in 1 day" : "installs by itself at the next update";
-    }
+    readonly property string helperWaits: "Its maintainer has changed, which is a recurring malware risk factor. "
 
     function test_setAsideSaysHowLongAndInstallsNow() {
         waitForPlan("held.plan.json");
         const message = item("setAside");
         verify(message.visible);
-        compare(message.text, "2 updates wait for your approval:<br/>"
-                + "• example-helper — Its maintainer in the AUR changed from original to newcomer; " + helperLeft() + "<br/>"
-                + "• example-codec — New to this computer, needed by example-tool; installs by itself at the next update");
+        verify(message.text.startsWith("2 AUR updates are on hold. They will install automatically once validated, or you can install them now.<br/>"
+                + "• example-helper — " + helperWaits), message.text);
+        verify(message.text.endsWith("<br/>• example-codec — A dependency of example-tool. To be installed automatically with the next update."), message.text);
         item("installSetAside").trigger();
         tryCompare(mock, "calls", ["InstallSetAside(example-helper 1.1-1, example-codec 0.3-1)"]);
     }
@@ -194,11 +202,18 @@ TestCase {
         waitForPlan("removals.plan.json");
         verify(item("removalRows").visible);
         compare(details(backend.plan.removals),
-                ["No package needs it, and geocode-glib conflicts with it.",
-                 "No package needs it, it is no longer offered anywhere, and it needs libx264.so=148-64, which the update replaces."]);
-        compare(item("setAside").text, "1 update waits for your approval:<br/>"
-                + "• example-player — Installing it removes example-codec (installed for itself), which no other package needs");
-        item("installSetAside").trigger();
+                ["Unused and incompatible with software to be installed.", "Unused and incompatible with software to be installed."]);
+        verify(!item("setAside").visible, "it does not install by itself");
+        const offers = item("removalOffers");
+        const offer = offers.itemAt(0);
+        compare(offer.text, "example-player — Requires removal of example-codec, which appears to have nothing depending on it. But we cannot confirm it is unused.");
+        offer.actions[1].trigger();
+        tryCompare(offers, "count", 0);
+        backend.plan.changed();
+        compare(offers.count, 0, "kept, until what it offers changes");
+        window.pageStack.currentItem.skipped = [];
+        tryCompare(offers, "count", 1);
+        offers.itemAt(0).actions[0].trigger();
         tryCompare(mock, "calls", ["InstallSetAside(example-player 2.0-1)"]);
     }
 
@@ -206,7 +221,7 @@ TestCase {
         waitForLastRun("removals.last-run.json");
         const sentence = item("lastRunSentence");
         verify(sentence.text.indexOf("Removed <a href=\"removals\">1 package</a> that was in the way.") >= 0, sentence.text);
-        compare(details(backend.lastRun.removals), ["No package needs it, and geocode-glib conflicts with it."]);
+        compare(details(backend.lastRun.removals), ["Unused and incompatible with software to be installed."]);
         sentence.linkActivated("removals");
         const dialog = item("listDialog");
         tryCompare(dialog, "opened", true);
@@ -220,7 +235,7 @@ TestCase {
         mock.refuseNext("org.freedesktop.DBus.Error.AccessDenied");
         item("installSetAside").trigger();
         tryCompare(item("callError"), "visible", true);
-        verify(item("callError").text.startsWith("Not allowed"), item("callError").text);
+        verify(item("callError").text.startsWith("This needs an administrator's password."), item("callError").text);
         verify(item("setAside").visible);
 
         mock.refuseNext("com.gateiron.SaferUpdate1.Error.Cancelled");
@@ -234,7 +249,7 @@ TestCase {
         compare(backend.plan.valid, false);
         const message = item("setAside");
         verify(message.visible);
-        verify(message.text.indexOf("• example-codec — New to this computer, needed by example-viewer; installs by itself at the next update") >= 0, message.text);
+        verify(message.text.indexOf("• example-codec — A dependency of example-viewer. To be installed automatically with the next update.") >= 0, message.text);
     }
 
     function test_notNowPutsOffOnlyWhatWasShown() {
@@ -364,7 +379,7 @@ TestCase {
         tryCompare(item("installs"), "text", "2 of 5: linux-cachyos");
         verify(!cancel.enabled, "once packages install, the update finishes");
         verify(item("leaveOn").visible);
-        compare(backend.status.summary, "Installing. Leave the computer on until this finishes.");
+        compare(backend.status.summary, "Installing. Do not shut down your computer.");
 
         mock.setLastRun("installed.last-run.json");
         mock.finish();
@@ -430,13 +445,13 @@ TestCase {
         verify(item("lastRunHeading").text.endsWith("Update Failed"));
         const errors = item("runErrors");
         verify(errors.visible);
-        verify(errors.text.indexOf("mesa could not be installed") >= 0, errors.text);
+        verify(errors.text.indexOf("mesa could not be updated") >= 0, errors.text);
     }
 
     function test_problemClearsOnceALaterCheckPlans() {
         waitForLastRun("failed.last-run.json");
         waitForPlan("ready.plan.json");
-        compare(backend.status.kind, Status.Problem, "the plan is older than the failure");
+        compare(backend.status.kind, Status.Problem, "the check that follows the failed update does not clear it");
         mock.setPlan("after-failure.plan.json");
         tryCompare(backend.status, "kind", Status.UpdatesReady);
         verify(item("runErrors").visible, "the window still shows what failed");
@@ -468,13 +483,13 @@ TestCase {
 
     function test_settingsProblem() {
         waitForPlan("ready.plan.json");
-        const problem = "The settings in /etc/saferupdate.conf aren't valid: [boot] wait_dayz: unknown field `wait_dayz`. Updates are paused until it is fixed.";
+        const problem = "Invalid settings prevented our updates. The config is at /etc/saferupdate.conf if you intended manual edits. (line 3: expected `=`)";
         verify(!item("settingsProblem").visible);
         mock.setSettingsProblem(problem);
         tryCompare(item("settingsProblem"), "visible", true);
         compare(item("settingsProblem").text, problem);
         compare(backend.status.kind, Status.Problem);
-        compare(backend.status.summary, "Updates are paused: the settings aren't valid");
+        compare(backend.status.summary, "Updates are paused: invalid settings");
         verify(!item("updateButton").enabled);
         verify(item("checkAction").enabled);
         item("checkAction").trigger();
@@ -490,12 +505,26 @@ TestCase {
         verify(item("updateButton").enabled);
     }
 
+    function test_settingsRevertedOrLeft() {
+        waitForPlan("ready.plan.json");
+        mock.setSettingsProblem("Invalid settings prevented our updates. The config is at /etc/saferupdate.conf if you intended manual edits. (line 3)");
+        const message = item("settingsProblem");
+        tryCompare(message, "visible", true);
+        item("closeProblem").trigger();
+        tryCompare(message, "visible", false);
+        verify(!item("updateButton").enabled, "closing the message puts nothing right");
+        mock.setSettingsProblem("Invalid settings prevented our updates. The config is at /etc/saferupdate.conf if you intended manual edits. (line 4)");
+        tryCompare(message, "visible", true);
+        item("revertSettings").trigger();
+        tryCompare(mock, "calls", ["RevertSettings", "Check"]);
+    }
+
     function test_serviceWarnings() {
         const warnings = item("serviceWarnings");
         verify(!warnings.visible);
-        mock.emitWarning("cannot remove the old plan: permission denied");
+        mock.emitWarning("This list may be out of date. Click Check Now to refresh it.");
         tryCompare(warnings, "visible", true);
-        compare(warnings.text, "cannot remove the old plan: permission denied");
+        compare(warnings.text, "This list may be out of date. Click Check Now to refresh it.");
         item("checkAction").trigger();
         tryCompare(warnings, "visible", false);
     }
@@ -513,7 +542,7 @@ TestCase {
         item("checkAction").trigger();
         tryCompare(mock, "calls", ["Check"]);
         tryCompare(item("callError"), "visible", true);
-        compare(backend.client.error, "Not allowed: this needs an administrator's password.");
+        compare(backend.client.error, "This needs an administrator's password. You can try again. If you don't have one, ask someone who manages this computer to enter theirs.");
     }
 
     function test_failedUpdateIsTheRecordsToTell() {

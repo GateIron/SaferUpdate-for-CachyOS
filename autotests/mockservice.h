@@ -85,6 +85,7 @@ public Q_SLOTS:
     void InstallSetAside(const QString &shown);
     QString Finish();
     bool Discard();
+    void RevertSettings();
 
 Q_SIGNALS:
     void callsChanged();

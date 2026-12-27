@@ -251,7 +251,9 @@ impl fmt::Display for Refusal {
             ),
             Self::LowBattery { charge, minimum } => write!(
                 f,
-                "the battery is at {charge}%: plug the machine in, or charge it to {minimum}%"
+                "Updates on low battery paused to prevent power loss mid-update. Charge above \
+                 {minimum}% to update on battery if you must. But it is always safer to plug in \
+                 for updates. (It is at {charge}%.)"
             ),
             Self::NoRoom { path, needed, free } => write!(
                 f,
@@ -1428,7 +1430,9 @@ impl<'u> Run<'u> {
         }
         installing.keep(&path)?;
         let begun = lock(&self.shared).begun;
-        let committed = transaction.commit().map_err(Error::Install);
+        let committed = transaction
+            .commit()
+            .map_err(|error| transaction.failed(error));
         // libalpm syncs nothing it writes: forgotten before this, a cut
         // could still lose files it had finished, with nothing to say so.
         rustix::fs::sync();

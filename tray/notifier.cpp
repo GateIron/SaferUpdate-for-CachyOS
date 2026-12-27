@@ -164,6 +164,9 @@ void Notifier::onFailed(ServiceClient::Operation operation, const QString &messa
     case ServiceClient::Operation::InstallSetAside:
         title = i18nc("@title notification", "The Updates Set Aside Were Not Installed");
         break;
+    case ServiceClient::Operation::RevertSettings:
+        title = i18nc("@title notification", "The Settings Were Not Reverted");
+        break;
     }
     KNotification *notification = notify(u"problem"_s, title, message, u"update-high"_s);
     offerOpen(notification);

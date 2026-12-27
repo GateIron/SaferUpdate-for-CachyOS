@@ -42,9 +42,12 @@ package=$(ls "$work"/saferupdate-[0-9]*.pkg.tar.zst)
 # A Rust program names the dynamic loader among its libraries, and namcap
 # counts the loader as a library it does not use. The service asks polkit
 # over D-Bus, and the window takes the desktop's style by name at run
-# time, and runs gpgv by its path, none of which namcap can see.
+# time, and runs gpgv by its path, and git and base-devel to build updates
+# from the AUR, none of which namcap can see.
 findings=$(namcap "$work/PKGBUILD" "$package" |
     grep -vF -e "Unused shared library '/usr/lib64/ld-linux-x86-64.so.2'" \
+        -e "Dependency included, but may not be needed ('base-devel')" \
+        -e "Dependency included, but may not be needed ('git')" \
         -e "Dependency included, but may not be needed ('gnupg')" \
         -e "Dependency included, but may not be needed ('polkit')" \
         -e "Dependency included, but may not be needed ('qqc2-desktop-style')" || true)

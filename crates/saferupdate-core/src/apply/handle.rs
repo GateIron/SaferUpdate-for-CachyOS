@@ -648,6 +648,48 @@ impl Transaction<'_> {
         self.trans_commit().map_err(|error| error.error())
     }
 
+    /// Why its commit failed with `error`, naming the packages when files
+    /// are in the way. Found again here: alpm 5.0.2 gives the files libalpm
+    /// found as conflicts between packages, which they are not.
+    pub(super) fn failed(&self, error: alpm::Error) -> Error {
+        if error != alpm::Error::FileConflicts {
+            return Error::Install(error);
+        }
+        let root = Path::new(self.root());
+        let said: Vec<String> = self
+            .trans_add()
+            .iter()
+            .filter_map(|package| {
+                let files = package.files();
+                let own = self.localdb().pkg(package.name()).ok();
+                files
+                    .files()
+                    .iter()
+                    .filter_map(|file| std::str::from_utf8(file.name()).ok())
+                    .find(|name| {
+                        !name.ends_with('/')
+                            && root.join(name).symlink_metadata().is_ok()
+                            && own.is_none_or(|own| own.files().contains(*name).is_none())
+                    })
+                    .map(|name| in_the_way(package.name(), name, self.owner(name)))
+            })
+            .collect();
+        if said.is_empty() {
+            Error::Install(error)
+        } else {
+            Error::FileConflict(said.join(" "))
+        }
+    }
+
+    /// The installed package that has the file called `name`.
+    fn owner(&self, name: &str) -> Option<&str> {
+        self.localdb()
+            .pkgs()
+            .iter()
+            .find(|package| package.files().contains(name).is_some())
+            .map(|package| package.name())
+    }
+
     /// Marks packages installed as dependencies, as libalpm marks those it
     /// pulls in itself: naming a package makes it explicit.
     pub(super) fn mark_dependencies(&self, names: &[String]) -> Result<(), alpm::Error> {
@@ -657,6 +699,21 @@ impl Transaction<'_> {
                 .set_reason(PackageReason::Depend)?;
         }
         Ok(())
+    }
+}
+
+/// Why `package` could not install over `file`, which `owner` has when an
+/// installed package does, and what a person can do.
+fn in_the_way(package: &str, file: &str, owner: Option<&str>) -> String {
+    match owner {
+        Some(owner) => format!(
+            "{package} could not be updated because it conflicts with {owner}, which is also \
+             installed. Remove the one you don't want, then update again."
+        ),
+        None => format!(
+            "{package} could not be updated because /{file} already exists, and no package put it \
+             there. Move it somewhere else, then update again."
+        ),
     }
 }
 

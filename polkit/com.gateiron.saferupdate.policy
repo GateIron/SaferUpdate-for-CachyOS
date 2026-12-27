@@ -99,6 +99,16 @@ SPDX-License-Identifier: GPL-3.0-or-later
     </defaults>
   </action>
 
+  <action id="com.gateiron.saferupdate.revert-settings">
+    <description>Revert SaferUpdate's settings to its defaults</description>
+    <message>Authentication is required to revert SaferUpdate's settings to its defaults.</message>
+    <defaults>
+      <allow_any>auth_admin_keep</allow_any>
+      <allow_inactive>auth_admin_keep</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+  </action>
+
   <action id="com.gateiron.saferupdate.rank-mirrors">
     <description>Rank the mirrors</description>
     <message>Authentication is required to rank the mirrors.</message>

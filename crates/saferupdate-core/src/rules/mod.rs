@@ -61,6 +61,10 @@ pub struct Rules {
     checks: Checks,
     install: Install,
     schedule: Schedule,
+    /// The settings in the overrides that the rules do not know, as a
+    /// person finds each in the file.
+    #[serde(skip)]
+    unrecognized: Vec<String>,
 }
 
 /// How packages from the AUR update.
@@ -191,7 +195,9 @@ impl Rules {
     /// # Errors
     ///
     /// When either file cannot be read, or does not describe the rules: for
-    /// one, a key the rules do not have, or a value of the wrong kind.
+    /// one, a value of the wrong kind. A key in `overrides` that the rules
+    /// do not have is left out, as pacman and systemd leave one out, and
+    /// each plan warns of it.
     pub fn from_files(defaults: &Path, overrides: &Path) -> Result<Self, Error> {
         let text = read(defaults)?.unwrap_or_else(|| BUILT_IN.to_owned());
         let defaults_table = parse(defaults, &text)?;
@@ -203,14 +209,36 @@ impl Rules {
         let Some(text) = read(overrides)? else {
             return Ok(rules);
         };
-        let overriding = parse(overrides, &text)?;
-        let mut table = defaults_table.clone();
-        merge(&mut table, overriding.clone());
-        Self::deserialize(table).map_err(|error| Error::RulesInvalid {
-            path: overrides.to_owned(),
-            why: wrong_key(&defaults_table, &overriding)
-                .unwrap_or_else(|| error.message().to_owned()),
-        })
+        let mut overriding = parse(overrides, &text)?;
+        let mut unrecognized = Vec::new();
+        loop {
+            let mut table = defaults_table.clone();
+            merge(&mut table, overriding.clone());
+            let error = match Self::deserialize(table) {
+                Ok(rules) => {
+                    return Ok(Self {
+                        unrecognized,
+                        ..rules
+                    });
+                }
+                Err(error) => error,
+            };
+            let why = match wrong_key(&defaults_table, &overriding) {
+                Some(wrong) if wrong.unknown => {
+                    remove(&mut overriding, &wrong.path);
+                    if !unrecognized.contains(&wrong.place) {
+                        unrecognized.push(wrong.place);
+                    }
+                    continue;
+                }
+                Some(wrong) => format!("{}: {}", wrong.place, wrong.why),
+                None => error.message().to_owned(),
+            };
+            return Err(Error::RulesInvalid {
+                path: overrides.to_owned(),
+                why,
+            });
+        }
     }
 
     /// These rules with every wait for time lifted, as a person may choose:
@@ -410,7 +438,16 @@ impl Rules {
         news: &[NewsItem],
     ) -> Decisions {
         let mut holds = held.clone();
-        let mut warnings = Vec::new();
+        let mut warnings: Vec<String> = self
+            .unrecognized
+            .iter()
+            .map(|place| {
+                format!(
+                    "An unrecognized setting in {} is ignored: {place}",
+                    Self::OVERRIDES
+                )
+            })
+            .collect();
         if let Some(item) = news.first() {
             graph.hold_all(&mut holds, |_| HoldReason::UnreadNews {
                 title: item.title.clone(),
@@ -498,27 +535,59 @@ fn parse(path: &Path, text: &str) -> Result<toml::Table, Error> {
     })
 }
 
+/// A key of the overrides that the rules refuse.
+struct WrongKey {
+    path: Vec<String>,
+    /// Where a person finds it in the file: `[boot] wait_days`, or the
+    /// section alone when the rules have no such section.
+    place: String,
+    why: String,
+    /// Whether the rules have no such key, rather than a value they refuse.
+    unknown: bool,
+}
+
 /// The first key of `overrides` that the rules refuse on its own over
-/// `defaults`, and why, as a person finds it in the file: a whole table
-/// deserialized at once tells what is wrong but not where.
-fn wrong_key(defaults: &toml::Table, overrides: &toml::Table) -> Option<String> {
+/// `defaults`: a whole table deserialized at once tells what is wrong but
+/// not where.
+fn wrong_key(defaults: &toml::Table, overrides: &toml::Table) -> Option<WrongKey> {
     let mut keys = Vec::new();
     leaves(overrides, &mut Vec::new(), &mut keys);
     keys.into_iter().find_map(|(path, value)| {
         let mut table = defaults.clone();
         merge(&mut table, single(&path, value));
         let error = Rules::deserialize(table).err()?;
-        if let Some(section) = unknown_section(defaults, &path) {
-            return Some(format!("unknown section [{section}]"));
-        }
+        let why = error.message().to_owned();
+        let section = unknown_section(defaults, &path);
+        let unknown = section.is_some() || why.starts_with("unknown field");
         let (key, sections) = path.split_last()?;
-        let place = if sections.is_empty() {
-            (*key).to_owned()
-        } else {
-            format!("[{}] {key}", sections.join("."))
+        let place = match section {
+            Some(section) => format!("[{section}]"),
+            None if value.is_table() => format!("[{}]", path.join(".")),
+            None if sections.is_empty() => (*key).to_owned(),
+            None => format!("[{}] {key}", sections.join(".")),
         };
-        Some(format!("{place}: {}", error.message()))
+        Some(WrongKey {
+            path: path.iter().map(ToString::to_string).collect(),
+            place,
+            why,
+            unknown,
+        })
     })
+}
+
+/// Takes the key at `path` out of `table`.
+fn remove(table: &mut toml::Table, path: &[String]) {
+    match path {
+        [] => {}
+        [key] => {
+            table.remove(key);
+        }
+        [section, rest @ ..] => {
+            if let Some(toml::Value::Table(inner)) = table.get_mut(section) {
+                remove(inner, rest);
+            }
+        }
+    }
 }
 
 /// The first table on the way to the key at `path` that `defaults` lacks,
@@ -535,7 +604,7 @@ fn unknown_section(defaults: &toml::Table, path: &[&str]) -> Option<String> {
     None
 }
 
-/// Each key of `table` that holds a value rather than a table, by its path.
+/// Each key of `table` that holds a value, or an empty table, by its path.
 fn leaves<'t>(
     table: &'t toml::Table,
     path: &mut Vec<&'t str>,
@@ -544,7 +613,7 @@ fn leaves<'t>(
     for (key, value) in table {
         path.push(key);
         match value {
-            toml::Value::Table(inner) => leaves(inner, path, found),
+            toml::Value::Table(inner) if !inner.is_empty() => leaves(inner, path, found),
             value => found.push((path.clone(), value)),
         }
         path.pop();
@@ -675,52 +744,44 @@ mod tests {
         assert!(!rules.releases.is_release_group("kf6"));
     }
 
+    /// As pacman and systemd do: a setting from another version, or a typo,
+    /// must not stop updates, but is told.
     #[test]
-    fn an_unknown_key_in_the_overrides_is_rejected_there() {
-        let result = rules_from(None, Some("[boot]\nwait_dayz = 21\n"));
+    fn a_setting_the_rules_do_not_know_is_ignored_and_named() {
+        let rules = rules_from(
+            None,
+            Some(
+                "[boot]\nwait_dayz = 21\nwait_days = 30\n[boot.tracker]\n\
+                 clearing_phrases = [\"works\"]\n[kernels]\nwait = 1\nnever = 2\n[empty]\n",
+            ),
+        )
+        .unwrap();
 
-        assert_eq!(rejected_path(result), "saferupdate.conf");
+        assert_eq!(
+            rules.unrecognized,
+            [
+                "[boot.tracker] clearing_phrases",
+                "[boot] wait_dayz",
+                "[empty]",
+                "[kernels]",
+            ]
+        );
+        let known = rules_from(None, Some("[boot]\nwait_days = 30\n")).unwrap();
+        assert_eq!(rules.boot, known.boot, "the settings beside it still count");
     }
 
     #[test]
     fn what_is_rejected_names_the_key_or_the_line() {
-        let unknown = rules_from(
-            None,
-            Some("[schedule]\ncountdown_seconds = 30\n[boot]\nwait_dayz = 21\n"),
-        );
-        let wrong = rules_from(None, Some("[boot]\nwait_days = -1\n"));
+        let wrong = rules_from(None, Some("[boot]\nwait_dayz = 21\nwait_days = -1\n"));
         let broken = rules_from(None, Some("[boot]\nwait_days 21\n"));
-        let section = rules_from(None, Some("[bootx]\nwait_days = 21\n"));
+        let twice = rules_from(None, Some("[boot]\nwait_days = 21\nwait_days = 30\n"));
 
-        let unknown = rejected_why(unknown);
-        assert!(
-            unknown.starts_with("[boot] wait_dayz: unknown field `wait_dayz`"),
-            "{unknown}"
-        );
         let wrong = rejected_why(wrong);
         assert!(wrong.starts_with("[boot] wait_days: "), "{wrong}");
         let broken = rejected_why(broken);
         assert!(broken.starts_with("line 2: "), "{broken}");
-        assert_eq!(rejected_why(section), "unknown section [bootx]");
-    }
-
-    /// Titles no longer clear a build, so a setting naming what would is
-    /// refused, rather than taken as working while it does nothing.
-    #[test]
-    fn clearing_phrases_are_rejected() {
-        let result = rules_from(
-            None,
-            Some("[boot.tracker]\nclearing_phrases = [\"works\"]\n"),
-        );
-
-        assert_eq!(rejected_path(result), "saferupdate.conf");
-    }
-
-    #[test]
-    fn an_unknown_section_in_the_overrides_is_rejected() {
-        let result = rules_from(None, Some("[kernels]\nwait_days = 21\n"));
-
-        assert_eq!(rejected_path(result), "saferupdate.conf");
+        let twice = rejected_why(twice);
+        assert!(twice.starts_with("line 3: "), "{twice}");
     }
 
     #[test]

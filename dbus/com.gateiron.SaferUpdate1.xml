@@ -114,6 +114,10 @@ Cancel. Both changes come with PropertiesChanged.
       <arg name="discarded" type="b" direction="out"/>
     </method>
 
+    <!-- Sets /etc/saferupdate.conf aside, as saferupdate.conf.old beside it,
+         so that the settings SaferUpdate ships apply. -->
+    <method name="RevertSettings"/>
+
     <!-- What runs: "idle", "checking", "countdown", "updating",
          "ranking_mirrors" or "testing_mirrors". -->
     <property name="State" type="s" access="read"/>

@@ -83,7 +83,13 @@ QString describe(ServiceClient::Operation operation, const QDBusError &error)
         return {};
     }
     if (error.type() == QDBusError::AccessDenied || name == u"org.freedesktop.DBus.Error.InteractiveAuthorizationRequired") {
-        return i18nc("@info", "Not allowed: this needs an administrator's password.");
+        return operation == ServiceClient::Operation::Update
+            ? i18nc("@info",
+                    "Updates need an administrator's password. Click Update to try again. If you don't have one, ask someone who manages this computer to "
+                    "enter theirs.")
+            : i18nc("@info",
+                    "This needs an administrator's password. You can try again. If you don't have one, ask someone who manages this computer to enter "
+                    "theirs.");
     }
     if (error.type() == QDBusError::InvalidArgs) {
         return i18nc("@info %1 is why, as the service says it", "Not done: %1.", error.message());
@@ -224,6 +230,13 @@ void ServiceClient::setSchedule(bool enabled, int time)
 void ServiceClient::acknowledgeNews(const QStringList &ids)
 {
     call(Operation::AcknowledgeNews, m_service->AcknowledgeNews(ids), [this] {
+        check();
+    });
+}
+
+void ServiceClient::revertSettings()
+{
+    call(Operation::RevertSettings, m_service->RevertSettings(), [this] {
         check();
     });
 }

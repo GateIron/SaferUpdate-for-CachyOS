@@ -27,6 +27,7 @@ pub enum Action {
     InstallSetAside,
     Finish,
     Discard,
+    RevertSettings,
 }
 
 impl Action {
@@ -44,6 +45,7 @@ impl Action {
             Self::InstallSetAside => "com.gateiron.saferupdate.install-set-aside",
             Self::Finish => "com.gateiron.saferupdate.finish",
             Self::Discard => "com.gateiron.saferupdate.discard",
+            Self::RevertSettings => "com.gateiron.saferupdate.revert-settings",
         }
     }
 }
@@ -176,6 +178,7 @@ mod tests {
             Action::InstallSetAside,
             Action::Finish,
             Action::Discard,
+            Action::RevertSettings,
         ]
         .into_iter()
         .map(Action::id)

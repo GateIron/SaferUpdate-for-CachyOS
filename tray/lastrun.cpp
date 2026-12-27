@@ -122,6 +122,11 @@ QString LastRun::setAsideShown() const
     return m_setAsideShown;
 }
 
+QVariantList LastRun::inTheWay() const
+{
+    return m_inTheWay;
+}
+
 void LastRun::load(const QString &json)
 {
     const QJsonObject record = QJsonDocument::fromJson(json.toUtf8()).object();
@@ -146,7 +151,7 @@ void LastRun::load(const QString &json)
             const QJsonObject package = value.toObject();
             // One that another replaces has no reason of its own.
             if (const QJsonObject because = package.value(u"because").toObject(); !because.isEmpty()) {
-                removals << PackageList::Package{package.value(u"name").toString(), package.value(u"version").toString(), Holds::describeRemoval(because)};
+                removals << PackageList::Package{package.value(u"name").toString(), package.value(u"version").toString(), Holds::describeRemoval()};
             }
         }
         for (const QJsonValue &value : record.value(u"held").toArray()) {
@@ -155,7 +160,9 @@ void LastRun::load(const QString &json)
         }
         for (const QJsonValue &value : record.value(u"reviews").toArray()) {
             const QJsonObject review = value.toObject();
-            reviews << PackageList::Package{review.value(u"name").toString(), review.value(u"version").toString(), review.value(u"changes").toString()};
+            reviews << PackageList::Package{review.value(u"name").toString(),
+                                            review.value(u"version").toString(),
+                                            review.value(u"changes").toString().toHtmlEscaped()};
         }
     }
     const Holds::Breakdown holds = Holds::breakDown(held);
@@ -167,6 +174,7 @@ void LastRun::load(const QString &json)
     m_errors = m_valid ? record.value(u"errors").toVariant().toStringList() : QStringList();
     m_setAside = holds.setAside;
     m_setAsideShown = holds.setAsideShown;
+    m_inTheWay = holds.inTheWay;
     m_installed->setPackages(installed);
     m_held->setPackages(holds.all);
     m_delayed->setPackages(holds.delayed);

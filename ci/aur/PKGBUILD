@@ -4,13 +4,15 @@
 # Maintainer: GateIron <https://github.com/GateIron>
 
 pkgname=saferupdate
-pkgver=0.8.3
+pkgver=0.8.4
 pkgrel=1
 pkgdesc='Installs the updates CachyOS offers, holding back those known or likely to stop it starting'
 arch=(x86_64)
 url='https://github.com/GateIron/SaferUpdate-for-CachyOS'
 license=(GPL-3.0-or-later)
-depends=(curl
+depends=(base-devel
+         curl
+         git
          glibc
          gnupg
          kcoreaddons
@@ -28,8 +30,6 @@ depends=(curl
          qt6-base
          qt6-declarative
          zstd)
-optdepends=('base-devel: to update packages from the AUR'
-            'git: to update packages from the AUR')
 makedepends=(cargo cmake extra-cmake-modules)
 # The service's tests run it on a bus of their own.
 checkdepends=(dbus)

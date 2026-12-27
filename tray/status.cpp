@@ -10,6 +10,12 @@
 
 #include <KLocalizedString>
 
+namespace
+{
+// Within how many seconds of an update the service's check after it plans.
+constexpr int followUpCheck = 30 * 60;
+}
+
 Status::Status(ServiceClient *client, Plan *plan, LastRun *lastRun, RunProgress *progress, QObject *parent)
     : QObject(parent)
     , m_client(client)
@@ -43,9 +49,11 @@ Status::Kind Status::kind() const
         return Kind::Problem;
     }
     // A failure stands until a later check, which plans afresh, shows
-    // where things are now; the window keeps the failed run's record.
+    // where things are now; the window keeps the failed run's record. The
+    // service's own check, right after each update, is not that: the failure
+    // of a night would be gone by morning.
     const bool failed = m_lastRun->valid() && (m_lastRun->outcome() == LastRun::Outcome::Failed || m_lastRun->outcome() == LastRun::Outcome::Refused);
-    if (failed && !(m_plan->valid() && m_plan->created() > m_lastRun->finished())) {
+    if (failed && !(m_plan->valid() && m_plan->created() > m_lastRun->finished().addSecs(followUpCheck))) {
         return Kind::Problem;
     }
     if (restartNeeded()) {
@@ -81,7 +89,7 @@ QString Status::summary() const
         return i18nc("@info:status", "The scheduled update starts soon");
     case Kind::Updating:
         if (!m_progress->cancellable()) {
-            return i18nc("@info:status", "Installing. Leave the computer on until this finishes.");
+            return i18nc("@info:status", "Installing. Do not shut down your computer.");
         }
         return m_progress->step().isEmpty() ? i18nc("@info:status", "Updating")
                                             : i18nc("@info:status %1 is a step, such as Downloading", "Updating: %1", m_progress->step());
@@ -89,7 +97,7 @@ QString Status::summary() const
         return i18nc("@info:status", "Restart to finish the update");
     case Kind::Problem:
         if (!m_client->settingsProblem().isEmpty()) {
-            return i18nc("@info:status", "Updates are paused: the settings aren't valid");
+            return i18nc("@info:status", "Updates are paused: invalid settings");
         }
         return m_lastRun->outcome() == LastRun::Outcome::Refused ? i18nc("@info:status", "The last update was refused")
                                                                  : i18nc("@info:status", "The last update failed");

@@ -102,11 +102,30 @@ fn serve(args: Args) -> Result<()> {
         .name(bus::NAME)?
         .build()
         .context("cannot serve on the system bus")?;
+    stop_when_cut_off(connection.inner().clone(), lifetime.clone())
+        .context("cannot watch the connection to the bus")?;
     notify::ready();
     lifetime.wait_idle(Duration::from_secs(args.idle_seconds));
     notify::stopping();
+    if connection.inner().is_closed() {
+        anyhow::bail!("the connection to the system bus was lost");
+    }
     connection.release_name(bus::NAME)?;
     lifetime.drain(Duration::from_secs(1));
+    Ok(())
+}
+
+/// Ends the service once its connection to the bus is lost, as soon as what
+/// runs has ended, so that the next call starts it afresh. Until zbus 6, any
+/// program on the bus can cut it off with one message (RUSTSEC-2026-0724),
+/// and it would keep its name and answer no more.
+fn stop_when_cut_off(connection: zbus::Connection, lifetime: Lifetime) -> std::io::Result<()> {
+    thread::Builder::new()
+        .name("connection".to_owned())
+        .spawn(move || {
+            async_io::block_on(connection.closed());
+            lifetime.stop();
+        })?;
     Ok(())
 }
 

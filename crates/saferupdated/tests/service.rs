@@ -285,6 +285,25 @@ fn a_boot_package_installed_since_boot_needs_a_restart() {
     assert!(running.service().restart_needed().unwrap());
 }
 
+/// Cut off, it could answer no call: it ends well before it would for
+/// being idle, for the next call to start it afresh.
+#[test]
+fn the_service_ends_when_cut_off_the_bus() {
+    let mut running = Running::idle(Policy::Allow);
+    assert_eq!(running.service().state().unwrap(), "idle");
+    let pid = running.bus.service_pid().unwrap();
+
+    running.bus.cut_off();
+
+    let process = PathBuf::from(format!("/proc/{pid}"));
+    let ended = (0..100).any(|_| {
+        thread::sleep(Duration::from_millis(100));
+        !process.exists()
+            || fs::read_to_string(process.join("stat")).is_ok_and(|stat| stat.contains(") Z "))
+    });
+    assert!(ended, "the service runs on, cut off");
+}
+
 #[test]
 fn the_service_exits_once_idle() {
     let dir = tempfile::tempdir().unwrap();

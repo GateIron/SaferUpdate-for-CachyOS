@@ -175,6 +175,12 @@ impl PrivateBus {
         dbus.get_connection_unix_process_id(name).ok()
     }
 
+    /// Ends the bus, which cuts every connection to it off.
+    pub fn cut_off(&mut self) {
+        self.daemon.kill().unwrap();
+        self.daemon.wait().unwrap();
+    }
+
     /// Waits until no process serves the service, for up to `limit`.
     pub fn wait_for_exit(&self, limit: Duration) -> bool {
         let started = Instant::now();
@@ -190,6 +196,10 @@ impl PrivateBus {
 
 impl Drop for PrivateBus {
     fn drop(&mut self) {
+        // Cut off, the service ended with the bus.
+        if !matches!(self.daemon.try_wait(), Ok(None)) {
+            return;
+        }
         if let Some(pid) = self
             .service_pid()
             .and_then(|pid| Pid::from_raw(i32::try_from(pid).ok()?))

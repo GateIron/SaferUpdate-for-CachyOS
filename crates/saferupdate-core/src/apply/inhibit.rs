@@ -63,7 +63,7 @@ mod tests {
         let (sender, asked) = mpsc::channel();
         let guid = zbus::Guid::generate();
         let server = std::thread::spawn(move || {
-            Builder::unix_stream(theirs)
+            Builder::async_io_unix_stream(theirs)
                 .server(guid)
                 .unwrap()
                 .p2p()
@@ -72,7 +72,7 @@ mod tests {
                 .build()
                 .unwrap()
         });
-        let client = Builder::unix_stream(ours).p2p().build().unwrap();
+        let client = Builder::async_io_unix_stream(ours).p2p().build().unwrap();
         let _server = server.join().unwrap();
 
         let inhibitor = Inhibitor::take_from(&client, "Installing updates");

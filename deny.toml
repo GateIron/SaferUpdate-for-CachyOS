@@ -5,6 +5,15 @@
 targets = ["x86_64-unknown-linux-gnu"]
 all-features = true
 
+[advisories]
+ignore = [
+    # The service ends when zbus loses the bus, which is what the advisory
+    # asks of a program not yet on zbus 6, and starts again at the next
+    # call. The command line, cut off, only fails that once; the window uses
+    # Qt's own D-Bus. Goes with the move to zbus 6.
+    { id = "RUSTSEC-2026-0724", reason = "the service ends when it is cut off, and starts again when called" },
+]
+
 [licenses]
 # Only licences the FSF lists as compatible with GPLv3, so that every
 # dependency can be distributed in a GPL-3.0-or-later program. The list is

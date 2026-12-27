@@ -73,7 +73,7 @@ impl SpeedHistory {
         let mut sorted = self.best.clone();
         sorted.sort_unstable();
         let middle = sorted.len() / 2;
-        let median = if sorted.len() % 2 == 0 {
+        let median = if sorted.len().is_multiple_of(2) {
             u64::midpoint(sorted[middle - 1], sorted[middle])
         } else {
             sorted[middle]

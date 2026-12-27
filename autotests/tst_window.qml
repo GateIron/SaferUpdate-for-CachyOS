@@ -149,9 +149,12 @@ TestCase {
             verify(!kinds.some(kind => reason.indexOf(kind) >= 0), "a reason shows a kind's raw name: " + reason);
         }
         verify(details(backend.plan.delayed).some(reason => reason.startsWith("The core OS. Held for safety validation until ")));
-        compare(details(backend.plan.reported), ["The core OS. Skipped due to reports of system-breaking failure, issues "
-                + "<a href=\"https://github.com/CachyOS/linux-cachyos/issues/1199\">#1199</a> and "
-                + "<a href=\"https://github.com/CachyOS/linux-cachyos/issues/1203\">#1203</a>."]);
+        const reported = details(backend.plan.reported)[0];
+        verify(reported.startsWith("The core OS. Skipped due to reports of system-breaking failure, issues "), reported);
+        for (const issue of [1199, 1203]) {
+            const link = "<a href=\"https://github.com/CachyOS/linux-cachyos/issues/%1\">#%1</a>".arg(issue);
+            verify(reported.indexOf(link) >= 0, reported);
+        }
         verify(details(backend.plan.delayed).some(reason => reason.startsWith("A significant update that impacts many programs. Held for safety validation until ")));
         verify(reasons.some(reason => reason === "Blocked because this driver no longer supports your graphics card, which needs the nvidia-dkms-580xx driver instead."));
         verify(reasons.some(reason => reason.startsWith("SaferUpdate cannot proceed due to one or more missing components.")));

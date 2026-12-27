@@ -826,13 +826,11 @@ mod tests {
     }
 
     #[test]
-    fn gateiron_s_list_ships_with_logout_screen_plus_and_its_release_key() {
+    fn gateiron_s_list_ships_with_its_packages_and_its_release_key() {
         let rules = Rules::default();
 
         let listed: Vec<&str> = rules.gateiron_packages().map(|(name, _)| name).collect();
-        assert_eq!(listed, ["logout-screen-plus"]);
-        // Its repository is private until it is published.
-        assert!(!rules.is_gateiron("saferupdate"));
+        assert_eq!(listed, ["saferupdate", "logout-screen-plus"]);
         // GateIron Releases, as gpg shows it.
         assert_eq!(
             fingerprint(rules.gateiron_keys()),

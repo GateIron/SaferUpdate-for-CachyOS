@@ -244,8 +244,7 @@ probation_days = 90
 # is added here: nothing else tells gpgv it was revoked. When pacman's
 # LocalFileSigLevel accepts only packages signed by a key in its own
 # keyring, the packages wait too. One listed here never updates from the
-# AUR, whatever has its name there. saferupdate is listed once its
-# repository is public: a private one's releases need signing in.
+# AUR, whatever has its name there.
 #
 # GateIron Releases, A4AF 4B18 3171 151D CACE CD64 ABAD 5DE9 E09E 9D42,
 # expires on 2029-12-25; from then, releases it signed wait as unsigned. To
@@ -264,6 +263,7 @@ H4+I0K7hDYiInWauP7xRErLeuWrmOKGXVR7vsNF/KAQ=
 -----END PGP PUBLIC KEY BLOCK-----
 """
 packages = [
+    { name = "saferupdate", url = "https://github.com/GateIron/SaferUpdate-for-CachyOS/releases/latest/download/saferupdate.pkg.tar.zst" },
     { name = "logout-screen-plus", url = "https://github.com/GateIron/Logout-Screen-Plus/releases/latest/download/logout-screen-plus.pkg.tar.zst" },
 ]
 

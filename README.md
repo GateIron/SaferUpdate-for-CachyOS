@@ -15,7 +15,20 @@ too.
 
 An independent project, not made or endorsed by the CachyOS team.
 
-Not yet released.
+## Installing
+
+SaferUpdate is new and still in testing. Until it is in the AUR, this line
+downloads the newest
+[release](https://github.com/GateIron/SaferUpdate-for-CachyOS/releases) and
+installs it:
+
+```sh
+cd "$(mktemp -d)" && curl -fLO https://github.com/GateIron/SaferUpdate-for-CachyOS/releases/latest/download/saferupdate.pkg.tar.zst && sudo pacman -U saferupdate.pkg.tar.zst
+```
+
+Its icon is in the system tray from the next sign-in. Updates install when
+you ask, or every night once you turn that on in its window, and each brings
+SaferUpdate up to date too. To uninstall it: `sudo pacman -Rns saferupdate`.
 
 ## Use
 
@@ -155,7 +168,7 @@ was pushed longer ago than the wait. Should the record not be read, every
 package waits afresh, with a warning, rather than none.
 
 Until they are on the AUR, GateIron's own packages (`[gateiron]` in the
-rules; Logout Screen Plus for now) update from their newest release on
+rules; SaferUpdate and Logout Screen Plus) update from their newest release on
 GitHub, found by where `releases/latest/download/` redirects rather than
 through GitHub's API. A release installs only when it is newer, holds the
 package it names, and has a detached signature (`<file>.sig` beside it) by
@@ -190,23 +203,16 @@ into the program apply.
 
 The version is `version` in `Cargo.toml`, 0.x until 1.0.
 
-1. Set the version, commit, and once CI is green, tag that commit
-   `v<version>` and push the tag. The Release workflow fails unless the tag
-   names the version, builds and checks the package in a clean Arch
-   container, and drafts a release with it as `saferupdate.pkg.tar.zst`.
-2. Sign the package with GateIron's release key, add the signature to the
-   draft, and publish it:
-
-   ```
-   gh release download v<version> -p saferupdate.pkg.tar.zst
-   gpg --local-user <key> --detach-sign saferupdate.pkg.tar.zst
-   gh release upload v<version> saferupdate.pkg.tar.zst.sig
-   gh release edit v<version> --draft=false
-   ```
-
-3. For the AUR, in `ci/aur/`: set `pkgver`, with `pkgrel=1`, then run
-   `updpkgsums` (pacman-contrib) and `makepkg --printsrcinfo > .SRCINFO`,
-   and commit. Copy `PKGBUILD`, `.SRCINFO` and `LICENSE` from there into a
+1. Set the version there and in `ci/aur/` (`pkgver` in `PKGBUILD`, and
+   `.SRCINFO`), commit, and once CI is green, tag that commit `v<version>`
+   and push the tag. The Release workflow fails unless the tag names the
+   version, builds and checks the package in a clean Arch container, signs
+   it with GateIron's release key, and drafts a release with it as
+   `saferupdate.pkg.tar.zst`.
+2. Read the draft over and publish it:
+   `gh release edit v<version> --draft=false`.
+3. For the AUR, in `ci/aur/`: run `updpkgsums` (pacman-contrib) and
+   `makepkg --printsrcinfo > .SRCINFO`, and commit. Copy `PKGBUILD`, `.SRCINFO` and `LICENSE` from there into a
    clone of `ssh://aur@aur.archlinux.org/saferupdate.git`, commit, and push
    to master; the first push makes the package. CI builds that PKGBUILD
    from every commit, so it is checked before it is published.

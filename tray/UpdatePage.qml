@@ -50,6 +50,29 @@ Kirigami.ScrollablePage {
         return link.startsWith("https://");
     }
 
+    // What item shows, from the top down, as plain text. Its controls are
+    // left out.
+    function textsIn(item: Item): list<string> {
+        if (!item.visible || item instanceof QQC2.AbstractButton) {
+            return [];
+        }
+        if (item instanceof PackageRows) {
+            const rows = item as PackageRows;
+            return [rows.packages.text(rows.title)];
+        }
+        if (item instanceof Kirigami.InlineMessage) {
+            return [Clipboard.plain((item as Kirigami.InlineMessage).text)];
+        }
+        if (item instanceof Text) {
+            return [Clipboard.plain((item as Text).text)];
+        }
+        const texts = [];
+        for (const child of item.children) {
+            texts.push(...textsIn(child));
+        }
+        return texts;
+    }
+
     title: KI18n.i18nc("@title", "Updates")
 
     actions: [
@@ -59,6 +82,13 @@ Kirigami.ScrollablePage {
             icon.name: "view-refresh"
             enabled: page.idle && !page.client.pending
             onTriggered: page.client.check()
+        },
+        Kirigami.Action {
+            objectName: "copyAction"
+            text: KI18n.i18nc("@action:button", "Copy All")
+            icon.name: "edit-copy"
+            displayHint: Kirigami.DisplayHint.AlwaysHide
+            onTriggered: Clipboard.copy([...page.textsIn(page.header), ...page.textsIn(content)])
         },
         Kirigami.Action {
             objectName: "aboutAction"
@@ -132,6 +162,8 @@ Kirigami.ScrollablePage {
     }
 
     ColumnLayout {
+        id: content
+
         spacing: Kirigami.Units.gridUnit
 
         Kirigami.InlineMessage {

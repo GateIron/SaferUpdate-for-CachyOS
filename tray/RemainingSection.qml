@@ -14,19 +14,33 @@ ColumnLayout {
     id: section
 
     required property Plan plan
-    readonly property int heldCount: plan.held.count
-    readonly property int coreCount: plan.delayed.count + plan.reported.count
+    readonly property int dependentCount: plan.dependent.count
+    readonly property int otherCount: plan.other.count
 
     // Asks for the list behind a number: a title and PackageListDialog's sections.
     signal listRequested(string title, list<var> sections)
 
     function headline(): string {
         const ready = plan.readyCount;
-        if (ready > 0) {
-            const readyText = KI18n.i18ncp("@title", "%1 Update Ready", "%1 Updates Ready", ready);
-            return heldCount > 0 ? KI18n.i18ncp("@title %2 says how many updates are ready", "%2, %1 Waiting", "%2, %1 Waiting", heldCount, readyText) : readyText;
+        if (ready === 0 && plan.held.count === 0) {
+            return KI18n.i18nc("@title", "Up to Date");
         }
-        return heldCount > 0 ? KI18n.i18ncp("@title", "No Updates Ready, %1 Waiting", "No Updates Ready, %1 Waiting", heldCount) : KI18n.i18nc("@title", "Up to Date");
+        const counts = [ready > 0 ? KI18n.i18ncp("@title", "%1 Update Ready", "%1 Updates Ready", ready) : KI18n.i18nc("@title", "No Updates Ready")];
+        if (plan.pendingCount > 0) {
+            counts.push(KI18n.i18ncp("@title a number of updates", "%1 Pending Validation", "%1 Pending Validation", plan.pendingCount));
+        }
+        if (plan.blockedCount > 0) {
+            counts.push(KI18n.i18ncp("@title a number of updates", "%1 Blocked", "%1 Blocked", plan.blockedCount));
+        }
+        return counts.join(", ");
+    }
+
+    function showList(link: string) {
+        if (link === "dependent") {
+            listRequested(KI18n.i18nc("@title:window", "Held as Dependent"), [{ title: "", packages: plan.dependent }]);
+        } else {
+            listRequested(KI18n.i18nc("@title:window", "Held for Other Reasons"), [{ title: "", packages: plan.other }]);
+        }
     }
 
     spacing: Kirigami.Units.largeSpacing
@@ -51,31 +65,27 @@ ColumnLayout {
         packages: section.plan.reported
     }
     QQC2.Label {
-        // Those that wait for some other reason, which the sentence before
-        // does not count.
-        readonly property int others: section.heldCount - section.coreCount - section.plan.dependentCount
-
         objectName: "heldSentence"
         Layout.fillWidth: true
         visible: text !== ""
         text: {
             const sentences = [];
-            if (section.plan.dependentCount > 0) {
-                sentences.push(KI18n.i18ncp("@info", "<a href=\"held\">%1 additional update</a> is held as dependent on components under safety validation hold.",
-                                            "<a href=\"held\">%1 additional updates</a> are held as dependent on components under safety validation hold.",
-                                            section.plan.dependentCount));
+            if (section.dependentCount > 0) {
+                sentences.push(KI18n.i18ncp("@info", "<a href=\"dependent\">%1 additional update</a> is held as dependent on components under safety validation hold.",
+                                            "<a href=\"dependent\">%1 additional updates</a> are held as dependent on components under safety validation hold.",
+                                            section.dependentCount));
             }
-            if (others > 0 && others === section.heldCount) {
-                sentences.push(KI18n.i18ncp("@info", "<a href=\"held\">%1 update</a> is held.", "<a href=\"held\">%1 updates</a> are held.", others));
-            } else if (others > 0) {
-                sentences.push(KI18n.i18ncp("@info", "<a href=\"held\">%1 update</a> is held for other reasons.",
-                                            "<a href=\"held\">%1 updates</a> are held for other reasons.", others));
+            if (section.otherCount > 0 && section.otherCount === section.plan.held.count) {
+                sentences.push(KI18n.i18ncp("@info", "<a href=\"other\">%1 update</a> is held.", "<a href=\"other\">%1 updates</a> are held.", section.otherCount));
+            } else if (section.otherCount > 0) {
+                sentences.push(KI18n.i18ncp("@info", "<a href=\"other\">%1 update</a> is held for other reasons.",
+                                            "<a href=\"other\">%1 updates</a> are held for other reasons.", section.otherCount));
             }
             return sentences.join(" ");
         }
         textFormat: Text.StyledText
         wrapMode: Text.Wrap
-        onLinkActivated: section.listRequested(KI18n.i18nc("@title:window", "Waiting"), [{ title: "", packages: section.plan.held }])
+        onLinkActivated: link => section.showList(link)
 
         HoverHandler {
             cursorShape: parent.hoveredLink !== "" ? Qt.PointingHandCursor : Qt.ArrowCursor

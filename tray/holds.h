@@ -25,8 +25,12 @@ struct Breakdown {
     QList<PackageList::Package> delayed;
     // Those reported not to start the computer.
     QList<PackageList::Package> reported;
-    // How many wait only for one of those.
-    int dependent = 0;
+    // Those that wait only for one of those.
+    QList<PackageList::Package> dependent;
+    // Those that wait for any other reason.
+    QList<PackageList::Package> other;
+    // How many a person's own pacman settings block, among the others.
+    int blocked = 0;
     // How many would install with the waiting period skipped.
     int liftedBySkip = 0;
     // What comes from the AUR and waits until it can be trusted, and a

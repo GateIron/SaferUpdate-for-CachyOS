@@ -137,6 +137,14 @@ const QList<State> states{
      [](QQuickWindow *window) {
          invoke(window, "lastRunSentence", "linkActivated", Q_ARG(QString, u"held"_s));
      }},
+    {"long-list",
+     [](MockService &mock) {
+         mock.setPlan(u"many-held.plan.json"_s);
+         mock.setLastRun(u"installed.last-run.json"_s);
+     },
+     [](QQuickWindow *window) {
+         invoke(window, "heldSentence", "linkActivated", Q_ARG(QString, u"dependent"_s));
+     }},
     {"more-info",
      [](MockService &mock) {
          mock.setPlan(u"waiting.plan.json"_s);

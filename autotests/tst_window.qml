@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import QtQuick
+import QtQuick.Controls as QQC2
 import QtTest
 import org.kde.kirigami as Kirigami
 import com.gateiron.saferupdate
@@ -15,6 +16,10 @@ TestCase {
 
     name: "Window"
     when: windowShown
+
+    TextEdit {
+        id: clipboard
+    }
 
     function init() {
         // This project's QML and strings; Kirigami's own pages warn of
@@ -70,6 +75,14 @@ TestCase {
             }
         }
         return false;
+    }
+
+    function names(packages) {
+        const names = [];
+        for (let row = 0; row < packages.count; ++row) {
+            names.push(packages.data(packages.index(row, 0), PackageList.NameRole));
+        }
+        return names;
     }
 
     function versions(packages) {
@@ -137,9 +150,10 @@ TestCase {
         compare(backend.plan.liftedBySkip, 7, "all but the reported kernel");
         verify(item("delayedRows").visible);
         verify(item("reportedRows").visible);
-        compare(backend.plan.dependentCount, 5);
-        compare(item("heldSentence").text, "<a href=\"held\">5 additional updates</a> are held as dependent on components under safety validation hold. "
-                + "<a href=\"held\">5 updates</a> are held for other reasons.");
+        compare(backend.plan.dependent.count, 5);
+        compare(backend.plan.other.count, 5);
+        compare(item("heldSentence").text, "<a href=\"dependent\">5 additional updates</a> are held as dependent on components under safety validation hold. "
+                + "<a href=\"other\">5 updates</a> are held for other reasons.");
 
         const reasons = details(backend.plan.held);
         compare(reasons.length, 13);
@@ -166,13 +180,99 @@ TestCase {
         verify(item("gateironRows").visible);
         verify(reasons.some(reason => reason.startsWith("Blocked because we could not verify the publisher.")));
 
-        item("heldSentence").linkActivated("held");
+        const dialog = item("listDialog");
+        for (const [link, title, packages] of [["dependent", "Held as Dependent", backend.plan.dependent],
+                                               ["other", "Held for Other Reasons", backend.plan.other]]) {
+            item("heldSentence").linkActivated(link);
+            tryCompare(dialog, "opened", true);
+            compare(dialog.title, title);
+            compare(dialog.sections.length, 1);
+            compare(dialog.sections[0].packages, packages);
+            dialog.close();
+            tryCompare(dialog, "visible", false);
+        }
+    }
+
+    function test_theHeadingTellsWhatIsBlockedFromWhatIsPending() {
+        waitForPlan("many-held.plan.json");
+        compare(backend.plan.held.count, 135);
+        verify(item("remainingHeading").text.endsWith("No Updates Ready, 124 Pending Validation, 11 Blocked"), item("remainingHeading").text);
+        compare(backend.status.summary, "No updates ready, 124 pending validation, 11 blocked");
+        // One of them needs a library that only a waiting package has.
+        compare(backend.plan.dependent.count, 122);
+        verify(names(backend.plan.dependent).includes("blas"));
+        compare(backend.plan.other.count, 12);
+        compare(backend.plan.liftedBySkip, 123);
+    }
+
+    function test_aLongListScrollsToItsEnd() {
+        waitForPlan("many-held.plan.json");
+        item("heldSentence").linkActivated("dependent");
         const dialog = item("listDialog");
         tryCompare(dialog, "opened", true);
-        compare(dialog.sections.length, 1);
-        compare(dialog.sections[0].packages, backend.plan.held);
+        verify(dialog.height <= window.height, "it fits in the window");
+        const view = dialog.contentItem;
+        const list = dialog.dialogChildren[0];
+        tryVerify(() => list.implicitHeight > 122 * 20);
+        tryCompare(view, "contentHeight", list.implicitHeight);
+        tryCompare(view.QQC2.ScrollBar.vertical, "visible", true);
+        view.QQC2.ScrollBar.vertical.position = 1 - view.QQC2.ScrollBar.vertical.size;
+        const last = Array.from(list.children[0].children).find(row => row.name === names(backend.plan.dependent)[121]);
+        const bottom = last.mapToItem(view, 0, last.height).y;
+        verify(bottom <= view.height && bottom > view.height / 2, "the last package is in sight at " + bottom);
         dialog.close();
         tryCompare(dialog, "visible", false);
+    }
+
+    // What is on the clipboard, by pasting it.
+    function pasted(): string {
+        clipboard.clear();
+        clipboard.paste();
+        return clipboard.text;
+    }
+
+    function test_copyAllTakesTheWholeList() {
+        waitForPlan("held.plan.json");
+        item("heldSentence").linkActivated("other");
+        const dialog = item("listDialog");
+        tryCompare(dialog, "opened", true);
+        dialog.customFooterActions[0].trigger();
+        const lines = pasted().split("\n");
+        verify(/^SaferUpdate \d+\.\d+\.\d+$/.test(lines[0]), lines[0]);
+        compare(lines[2], "Held for Other Reasons");
+        for (const name of names(backend.plan.other)) {
+            verify(lines.some(line => line.startsWith("  " + name + "  ")), name);
+        }
+        dialog.close();
+        tryCompare(dialog, "visible", false);
+    }
+
+    function test_copyAllTakesWhatTheWindowShows() {
+        waitForPlan("held.plan.json");
+        waitForLastRun("installed.last-run.json");
+        item("copyAction").trigger();
+        const text = pasted();
+        verify(/^SaferUpdate \d+\.\d+\.\d+\n/.test(text), text);
+        const inOrder = ["2 AUR updates are on hold.", "Update Installed", "Installed 27 updates.", "6 Updates Ready, 13 Pending Validation",
+            "Delayed for safety validation:\n  linux-cachyos  7.3.9-1\n      The core OS. Held for safety validation until ",
+            "reports of system-breaking failure, issues #1199", "5 additional updates are held as dependent on components", "From CachyOS and Arch:\n  firefox  146.0-1 → 146.0.1-1",
+            "An unrecognized setting in /etc/saferupdate.conf is ignored"];
+        let at = 0;
+        for (const part of inOrder) {
+            const found = text.indexOf(part, at);
+            verify(found >= 0, part + " comes next in: " + text);
+            at = found;
+        }
+        verify(text.indexOf("<") < 0, "plain text: " + text);
+        verify(text.indexOf("Install Now") < 0, "no buttons: " + text);
+    }
+
+    // A setting's problem is in the page's header.
+    function test_copyAllTakesAnError() {
+        mock.setSettingsProblem("Invalid settings prevented our updates. (line 3: expected `=`)");
+        tryCompare(item("settingsProblem"), "visible", true);
+        item("copyAction").trigger();
+        verify(pasted().includes("Invalid settings prevented our updates. (line 3: expected `=`)"), clipboard.text);
     }
 
     function test_newsHoldsUntilAcknowledged() {
@@ -280,7 +380,7 @@ TestCase {
     function test_skipGatesUpdate() {
         waitForPlan("waiting.plan.json");
         compare(backend.status.kind, Status.Waiting);
-        verify(item("remainingHeading").text.endsWith("No Updates Ready, 3 Waiting"), item("remainingHeading").text);
+        verify(item("remainingHeading").text.endsWith("No Updates Ready, 3 Pending Validation"), item("remainingHeading").text);
         const skip = item("skipWait");
         const box = item("skipBox");
         const update = item("updateButton");

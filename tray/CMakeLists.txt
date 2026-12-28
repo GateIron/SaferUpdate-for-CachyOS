@@ -31,6 +31,7 @@ qt_add_dbus_interface(interface_sources ${SAFERUPDATE_INTERFACE} saferupdateinte
 target_sources(SaferUpdateTray PRIVATE
     about.cpp
     backend.cpp
+    clipboard.cpp
     holds.cpp
     lastrun.cpp
     packagelist.cpp

@@ -6,6 +6,7 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls as QQC2
 import QtQuick.Layouts
+import org.kde.ki18n
 import org.kde.kirigami as Kirigami
 
 // The packages behind a number in the window's sentences: one list, or a
@@ -29,7 +30,21 @@ Kirigami.Dialog {
     // in after it opens, so its height is the list's.
     preferredHeight: list.implicitHeight + (header?.height ?? 0) + (footer?.height ?? 0) + topPadding + bottomPadding
     standardButtons: QQC2.Dialog.Close
+    customFooterActions: Kirigami.Action {
+        objectName: "copyList"
+        text: KI18n.i18nc("@action:button", "Copy All")
+        icon.name: "edit-copy"
+        onTriggered: Clipboard.copy([dialog.title, ...dialog.sections.filter(section => section.packages.count > 0)
+            .map(section => section.packages.text(section.title))])
+    }
 
+    // Nor does what it scrolls over, without which a list longer than the
+    // window stops at its first rows, with no bar to say there are more.
+    Binding {
+        target: dialog.contentItem
+        property: "contentHeight"
+        value: list.implicitHeight
+    }
     ColumnLayout {
         id: list
 

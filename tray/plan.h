@@ -31,8 +31,14 @@ class Plan : public QObject
     Q_PROPERTY(PackageList *delayed READ delayed CONSTANT)
     Q_PROPERTY(PackageList *reported READ reported CONSTANT)
     Q_PROPERTY(int readyCount READ readyCount NOTIFY changed)
-    // How many wait only for a core component being validated.
-    Q_PROPERTY(int dependentCount READ dependentCount NOTIFY changed)
+    // What waits only for a core component being validated.
+    Q_PROPERTY(PackageList *dependent READ dependent CONSTANT)
+    // What waits for any other reason.
+    Q_PROPERTY(PackageList *other READ other CONSTANT)
+    // How many wait to be validated, and how many the person's own pacman
+    // settings block: between them, all that are held.
+    Q_PROPERTY(int pendingCount READ pendingCount NOTIFY changed)
+    Q_PROPERTY(int blockedCount READ blockedCount NOTIFY changed)
     Q_PROPERTY(int liftedBySkip READ liftedBySkip NOTIFY changed)
     Q_PROPERTY(QStringList warnings READ warnings NOTIFY changed)
     // The news that asks for manual steps and holds everything until it is
@@ -59,9 +65,12 @@ public:
     PackageList *held() const;
     PackageList *delayed() const;
     PackageList *reported() const;
+    PackageList *dependent() const;
+    PackageList *other() const;
     int readyCount() const;
     int liftedBySkip() const;
-    int dependentCount() const;
+    int pendingCount() const;
+    int blockedCount() const;
     QStringList warnings() const;
     QVariantList news() const;
     QVariantList setAside() const;
@@ -84,8 +93,10 @@ private:
     PackageList *m_held;
     PackageList *m_delayed;
     PackageList *m_reported;
+    PackageList *m_dependent;
+    PackageList *m_other;
     int m_liftedBySkip = 0;
-    int m_dependentCount = 0;
+    int m_blockedCount = 0;
     QStringList m_warnings;
     QVariantList m_news;
     QVariantList m_setAside;

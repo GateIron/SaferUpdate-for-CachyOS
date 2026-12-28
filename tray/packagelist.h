@@ -38,6 +38,10 @@ public:
 
     void setPackages(QList<Package> packages);
 
+    // Every package as plain text, its line about it under it, and all of
+    // them under a title if there is one.
+    Q_INVOKABLE QString text(const QString &title) const;
+
 Q_SIGNALS:
     void countChanged();
 

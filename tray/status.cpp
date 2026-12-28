@@ -10,6 +10,8 @@
 
 #include <KLocalizedString>
 
+using namespace Qt::StringLiterals;
+
 namespace
 {
 // Within how many seconds of an update the service's check after it plans.
@@ -71,17 +73,21 @@ Status::Kind Status::kind() const
 QString Status::summary() const
 {
     const int ready = m_plan->readyCount();
-    const int held = m_plan->held()->rowCount();
     switch (kind()) {
     case Kind::NotChecked:
         return i18nc("@info:status", "Not checked for updates yet");
     case Kind::UpToDate:
         return i18nc("@info:status", "Up to date");
     case Kind::Waiting:
-        return i18ncp("@info:status", "%1 update waits for safety validation", "%1 updates wait for safety validation", held);
     case Kind::UpdatesReady: {
-        const QString readyText = i18ncp("@info:status", "%1 update ready", "%1 updates ready", ready);
-        return held == 0 ? readyText : i18ncp("@info:status %2 says how many updates are ready", "%2, %1 waiting", "%2, %1 waiting", held, readyText);
+        QStringList counts{ready > 0 ? i18ncp("@info:status", "%1 update ready", "%1 updates ready", ready) : i18nc("@info:status", "No updates ready")};
+        if (const int pending = m_plan->pendingCount(); pending > 0) {
+            counts << i18ncp("@info:status a number of updates", "%1 pending validation", "%1 pending validation", pending);
+        }
+        if (const int blocked = m_plan->blockedCount(); blocked > 0) {
+            counts << i18ncp("@info:status a number of updates", "%1 blocked", "%1 blocked", blocked);
+        }
+        return counts.join(u", "_s);
     }
     case Kind::Checking:
         return i18nc("@info:status", "Checking for updates");

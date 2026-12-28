@@ -62,6 +62,8 @@ Plan::Plan(QObject *parent)
     , m_held(new PackageList(this))
     , m_delayed(new PackageList(this))
     , m_reported(new PackageList(this))
+    , m_dependent(new PackageList(this))
+    , m_other(new PackageList(this))
 {
 }
 
@@ -110,6 +112,16 @@ PackageList *Plan::reported() const
     return m_reported;
 }
 
+PackageList *Plan::dependent() const
+{
+    return m_dependent;
+}
+
+PackageList *Plan::other() const
+{
+    return m_other;
+}
+
 int Plan::readyCount() const
 {
     return m_ready->rowCount() + m_foreign->rowCount() + m_gateiron->rowCount();
@@ -120,9 +132,14 @@ int Plan::liftedBySkip() const
     return m_liftedBySkip;
 }
 
-int Plan::dependentCount() const
+int Plan::pendingCount() const
 {
-    return m_dependentCount;
+    return m_held->rowCount() - m_blockedCount;
+}
+
+int Plan::blockedCount() const
+{
+    return m_blockedCount;
 }
 
 QStringList Plan::warnings() const
@@ -207,7 +224,7 @@ void Plan::load(const QString &json)
     m_setAsideShown = holds.setAsideShown;
     m_inTheWay = holds.inTheWay;
     m_liftedBySkip = holds.liftedBySkip;
-    m_dependentCount = holds.dependent;
+    m_blockedCount = holds.blocked;
     m_ready->setPackages(ready);
     m_foreign->setPackages(foreign);
     m_gateiron->setPackages(gateiron);
@@ -215,6 +232,8 @@ void Plan::load(const QString &json)
     m_held->setPackages(holds.all);
     m_delayed->setPackages(holds.delayed);
     m_reported->setPackages(holds.reported);
+    m_dependent->setPackages(holds.dependent);
+    m_other->setPackages(holds.other);
     Q_EMIT changed();
 }
 

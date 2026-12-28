@@ -182,20 +182,32 @@ QString json(const QJsonArray &entries)
     return QString::fromUtf8(QJsonDocument(entries).toJson(QJsonDocument::Compact));
 }
 
-// The package that, followed through what each waits for, holds this one:
-// itself when it waits for a reason of its own.
-const Holds::Held &root(const Holds::Held &held, const QHash<QString, const Holds::Held *> &byName)
+// The packages a package waits for: any of several it could use, or one.
+QStringList waitsFor(const QJsonObject &reason)
 {
-    const Holds::Held *current = &held;
-    // As many steps as there are packages, should the record ever hold a loop.
-    for (qsizetype steps = byName.size(); steps > 0; --steps) {
-        const auto next = byName.constFind(text(current->reason, u"waits_for"));
-        if (next == byName.cend() || *next == current) {
-            break;
-        }
-        current = *next;
+    if (kind(reason) == u"held_dependency") {
+        return reason.value(u"held").toVariant().toStringList();
     }
-    return *current;
+    return {reason.value(u"waits_for").toString()};
+}
+
+// Whether the package waits for a reason that is one of kinds, its own or
+// that of a package it waits for, however many are between.
+bool waitsOn(const Holds::Held &held, bool (*kinds)(const QString &), const QHash<QString, const Holds::Held *> &byName)
+{
+    QList<const Holds::Held *> found{&held};
+    for (qsizetype next = 0; next < found.size(); ++next) {
+        if (kinds(kind(found.at(next)->reason))) {
+            return true;
+        }
+        for (const QString &name : waitsFor(found.at(next)->reason)) {
+            const Holds::Held *other = byName.value(name);
+            if (other && !found.contains(other)) {
+                found << other;
+            }
+        }
+    }
+    return false;
 }
 }
 
@@ -212,13 +224,15 @@ Holds::Breakdown Holds::breakDown(const QList<Held> &held)
         const PackageList::Package row{package.name, package.version, describe(package.name, package.reason)};
         breakdown.all << row;
         const QString own = kind(package.reason);
-        const QString cause = kind(root(package, byName).reason);
         if (isCore(own)) {
             (own == u"reported_boot_build" ? breakdown.reported : breakdown.delayed) << row;
-        } else if (isCore(cause)) {
-            ++breakdown.dependent;
+        } else {
+            (waitsOn(package, isCore, byName) ? breakdown.dependent : breakdown.other) << row;
         }
-        if (isTimeWait(cause)) {
+        if (own == u"ignored") {
+            ++breakdown.blocked;
+        }
+        if (waitsOn(package, isTimeWait, byName)) {
             ++breakdown.liftedBySkip;
         }
         const QJsonObject entry{{u"name"_s, package.name}, {u"version"_s, package.version}, {u"reason"_s, package.reason}};

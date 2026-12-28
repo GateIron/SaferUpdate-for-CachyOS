@@ -3,6 +3,10 @@
 
 #include "packagelist.h"
 
+#include <QTextDocumentFragment>
+
+using namespace Qt::StringLiterals;
+
 int PackageList::rowCount(const QModelIndex &parent) const
 {
     return parent.isValid() ? 0 : int(m_packages.size());
@@ -45,6 +49,21 @@ void PackageList::setPackages(QList<Package> packages)
     if (countChanges) {
         Q_EMIT countChanged();
     }
+}
+
+QString PackageList::text(const QString &title) const
+{
+    QStringList lines;
+    if (!title.isEmpty()) {
+        lines << title;
+    }
+    for (const Package &package : m_packages) {
+        lines << u"  %1  %2"_s.arg(package.name, package.version);
+        if (!package.detail.isEmpty()) {
+            lines << u"      "_s + QTextDocumentFragment::fromHtml(package.detail).toPlainText();
+        }
+    }
+    return lines.join(u'\n');
 }
 
 #include "moc_packagelist.cpp"

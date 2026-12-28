@@ -193,18 +193,16 @@ which is the day the window shows.
 
 ## Configuration
 
-The shipped rules are in `/usr/share/doc/saferupdate/rules.toml`, which says
-what each one waits for and why. To change one, set only that key in
+The shipped rules are built into the program;
+`/usr/share/doc/saferupdate/rules.toml` is a copy to read, which says what
+each one waits for and why. To change one, set only that key in
 `/etc/saferupdate.conf`, under the same table; a list given there replaces
 the shipped one whole. A key the rules do not know is ignored, with a
 warning in each plan. While the file holds a value the rules refuse, or a key
 twice, updates and checks are paused, and the window, the tray, the command and
 the last run say which and why; the window offers to revert to the shipped
 settings, which keeps the file as `saferupdate.conf.old`. The file is read again
-at each call, so the next check after it is put right runs. Should the
-shipped file itself be broken, reinstalling saferupdate puts it right.
-Without the shipped file, as when run from the source tree, the rules built
-into the program apply.
+at each call, so the next check after it is put right runs.
 
 ## Releasing
 

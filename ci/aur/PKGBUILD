@@ -4,7 +4,7 @@
 # Maintainer: GateIron <https://github.com/GateIron>
 
 pkgname=saferupdate
-pkgver=0.8.6
+pkgver=0.8.7
 pkgrel=1
 pkgdesc='Installs the updates CachyOS offers, holding back those known or likely to stop it starting'
 arch=(x86_64)

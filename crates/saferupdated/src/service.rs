@@ -13,6 +13,7 @@ use crate::polkit::{Action, authorize};
 use crate::schedule::Timer;
 use futures_lite::future;
 use jiff::ZonedDateTime;
+use jiff::tz::TimeZone;
 use saferupdate_core::apply::{Progress, Step, Target, Update};
 use saferupdate_core::plan::Plan;
 use saferupdate_core::record::{Held, LastRun, Outcome};
@@ -42,6 +43,7 @@ impl Settings {
     /// The rules as the files give them now.
     fn rules(&self) -> Result<Rules, saferupdate_core::Error> {
         Rules::from_files(Path::new(Rules::DEFAULTS), &self.config)
+            .map(|rules| rules.counting_days_in(TimeZone::system()))
     }
 }
 

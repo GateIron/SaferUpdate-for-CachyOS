@@ -142,6 +142,26 @@ fn release_rules() -> Rules {
     rules_with("[releases.packages]\nsystemd = { series = 1, holds = \"release\" }\n")
 }
 
+/// Not at the hour it was published, and no day sooner.
+#[test]
+fn a_wait_counted_in_days_ends_as_its_last_day_begins() {
+    let machine = desktop(&EVERYTHING);
+    let by_the_hour = release_rules();
+    let by_the_day = release_rules().counting_days_in(jiff::tz::TimeZone::UTC);
+    let ends = days_ago(3) + 7 * DAY;
+    let day = ends - ends % DAY;
+    let held = |rules: &Rules, moment: i64| {
+        let mut local = machine.offered_since(rules, days_ago(365));
+        let plan = machine.plan_at(rules, &mut frameworks_three_days_old(), &mut local, moment);
+        held_names(&plan).contains(&"kcoreaddons")
+    };
+
+    assert!(day < ends, "it was not published at midnight");
+    assert!(held(&by_the_hour, day));
+    assert!(!held(&by_the_day, day));
+    assert!(held(&by_the_day, day - 1));
+}
+
 #[test]
 fn a_frameworks_release_holds_its_release_and_what_is_built_on_it() {
     let plan = desktop(&EVERYTHING).plan_with(&release_rules(), &mut frameworks_three_days_old());

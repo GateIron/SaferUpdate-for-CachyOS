@@ -186,6 +186,9 @@ key (fingerprint `A4AF 4B18 3171 151D CACE CD64 ABAD 5DE9 E09E 9D42`,
 until 2029-12-25); should a configuration give none, these packages
 wait, and nothing is downloaded.
 
+A wait ends as the day it ends on begins, local time, which is the day the
+window shows.
+
 ## Configuration
 
 The rules ship in `/usr/share/saferupdate/rules.toml`, which says what each

@@ -47,7 +47,7 @@ struct Trust {
 impl Trust {
     fn new(rules: &Rules, now: i64) -> Self {
         Self {
-            now,
+            now: rules.counted_to(now),
             wait: i64::from(rules.aur_wait_days()) * 86_400,
             probation: i64::from(rules.aur_probation_days()) * 86_400,
         }

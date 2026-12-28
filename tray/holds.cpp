@@ -21,13 +21,16 @@ QString kind(const QJsonObject &reason)
     return reason.value(u"kind").toString();
 }
 
-// The day a wait has ended: the first midnight after it does, so that the
-// day shown needs no hour.
-QString day(const QJsonValue &seconds)
+// The day a wait ends on, and as which begins it is over, whatever the
+// hour: the service counts the same (Rules::counting_days_in).
+QDate endDay(const QJsonObject &reason)
 {
-    const QDateTime ends = QDateTime::fromSecsSinceEpoch(seconds.toInteger());
-    const QDate day = ends.time() == QTime(0, 0) ? ends.date() : ends.date().addDays(1);
-    return QLocale().toString(day, QLocale::ShortFormat);
+    return QDateTime::fromSecsSinceEpoch(reason.value(u"qualifies").toInteger()).date();
+}
+
+QString day(const QJsonObject &reason)
+{
+    return QLocale().toString(endDay(reason), QLocale::ShortFormat);
 }
 
 // Text from elsewhere, for a sentence shown as rich text.
@@ -93,7 +96,7 @@ QString dependentOn(const QString &packages)
 // Whether the wait that ends at the reason's "qualifies" is over.
 bool waited(const QJsonObject &reason)
 {
-    return reason.value(u"qualifies").toInteger() <= QDateTime::currentSecsSinceEpoch();
+    return endDay(reason) <= QDate::currentDate();
 }
 
 // Why a package from the AUR waits until it can be trusted, or nothing when
@@ -116,7 +119,7 @@ QString untrusted(const QJsonObject &reason)
                                                             list(alternatives));
         return note(what,
                     waited(reason) ? i18nc("@info", "To be installed automatically with the next update.")
-                                   : i18nc("@info %1 is a date", "Holding it until %1 to validate it.", day(reason.value(u"qualifies"))));
+                                   : i18nc("@info %1 is a date", "Holding it until %1 to validate it.", day(reason)));
     }
     QString what;
     if (kind == u"maintainer_changed") {
@@ -134,7 +137,7 @@ QString untrusted(const QJsonObject &reason)
     }
     return note(what,
                 waited(reason) ? i18nc("@info", "It has been validated, and installs automatically with the next update.")
-                               : i18nc("@info %1 is a date", "Holding update until %1 to validate it.", day(reason.value(u"qualifies"))));
+                               : i18nc("@info %1 is a date", "Holding update until %1 to validate it.", day(reason)));
 }
 
 // What an update would remove, and why that needs a person, or nothing
@@ -256,7 +259,7 @@ QString Holds::describe(const QString &name, const QJsonObject &reason)
                      text(reason, u"with"));
     }
     if (kind == u"new_boot_build") {
-        return note(bootPart(name), i18nc("@info %1 is a date", "Held for safety validation until %1.", day(reason.value(u"qualifies"))));
+        return note(bootPart(name), i18nc("@info %1 is a date", "Held for safety validation until %1.", day(reason)));
     }
     if (kind == u"reported_boot_build") {
         return note(bootPart(name),
@@ -276,10 +279,10 @@ QString Holds::describe(const QString &name, const QJsonObject &reason)
         const QString what = name == u"grub" || name == u"limine" || name == u"refind"
             ? bootPart(name)
             : i18nc("@info what a package is", "A significant update that impacts many programs.");
-        return note(what, i18nc("@info %1 is a date", "Held for safety validation until %1.", day(reason.value(u"qualifies"))));
+        return note(what, i18nc("@info %1 is a date", "Held for safety validation until %1.", day(reason)));
     }
     if (kind == u"new_build") {
-        return i18nc("@info %1 is a date", "Held for safety validation until %1.", day(reason.value(u"qualifies")));
+        return i18nc("@info %1 is a date", "Held for safety validation until %1.", day(reason));
     }
     if (kind == u"same_source" || kind == u"same_group" || kind == u"depends_on_held" || kind == u"everything_waits" || kind == u"build_needs_held") {
         return dependentOn(text(reason, u"waits_for"));

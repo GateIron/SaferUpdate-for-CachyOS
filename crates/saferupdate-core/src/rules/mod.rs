@@ -36,6 +36,8 @@ use crate::planner::Replacement;
 use crate::sources::{News, NewsItem, Sources};
 use boot::BootRules;
 use graph::Keeps;
+use jiff::Timestamp;
+use jiff::tz::TimeZone;
 use news::NewsRules;
 use nvidia::NvidiaRules;
 use release::ReleaseRules;
@@ -65,6 +67,10 @@ pub struct Rules {
     /// person finds each in the file.
     #[serde(skip)]
     unrecognized: Vec<String>,
+    /// Where the days begin that waits end with, or none to count to the
+    /// second.
+    #[serde(skip)]
+    zone: Option<TimeZone>,
 }
 
 /// How packages from the AUR update.
@@ -239,6 +245,27 @@ impl Rules {
                 why,
             });
         }
+    }
+
+    /// These rules with each wait ending as the day it ends on begins in
+    /// `zone`, so that a person can be told the day alone.
+    #[must_use]
+    pub fn counting_days_in(self, zone: TimeZone) -> Self {
+        Self {
+            zone: Some(zone),
+            ..self
+        }
+    }
+
+    /// The moment waits are counted to at `now`: the last of its day when
+    /// waits end with days, so that what ends later that day has ended.
+    pub(crate) fn counted_to(&self, now: i64) -> i64 {
+        let Some(zone) = &self.zone else {
+            return now;
+        };
+        Timestamp::from_second(now)
+            .and_then(|now| now.to_zoned_datetime(zone.clone()).end_of_day())
+            .map_or(now, |end| end.timestamp().as_second())
     }
 
     /// These rules with every wait for time lifted, as a person may choose:
@@ -437,6 +464,7 @@ impl Rules {
         held: &BTreeMap<String, HoldReason>,
         news: &[NewsItem],
     ) -> Decisions {
+        let now = self.counted_to(now);
         let mut holds = held.clone();
         let mut warnings: Vec<String> = self
             .unrecognized
@@ -768,6 +796,18 @@ mod tests {
         );
         let known = rules_from(None, Some("[boot]\nwait_days = 30\n")).unwrap();
         assert_eq!(rules.boot, known.boot, "the settings beside it still count");
+    }
+
+    #[test]
+    fn a_wait_ends_as_its_day_begins_where_the_machine_is() {
+        let west = jiff::tz::TimeZone::fixed(jiff::tz::offset(-8));
+        let days = Rules::default().counting_days_in(west);
+        let seconds = |moment: &str| moment.parse::<jiff::Timestamp>().unwrap().as_second();
+
+        let end = seconds("2027-01-04T07:59:59Z");
+        assert_eq!(days.counted_to(seconds("2027-01-03T08:00:00Z")), end);
+        assert_eq!(days.counted_to(seconds("2027-01-04T07:00:00Z")), end);
+        assert_eq!(Rules::default().counted_to(5), 5);
     }
 
     #[test]

@@ -2,8 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! What the rules learn beyond the package databases: CachyOS's kernel
-//! tracker, CachyOS's archive of older builds, Arch's archive of every
-//! release, the AUR, the news, the machine's hardware, and GateIron's
+//! tracker, CachyOS's archive of older builds, the AUR, the news, the machine's hardware, and GateIron's
 //! releases on GitHub. Each is a trait, so that planning runs the same on
 //! recorded answers as on live ones, which [`crate::web`] and
 //! [`crate::hardware`] read.
@@ -26,15 +25,6 @@ pub struct Issue {
     pub title: String,
     /// When it was opened, in seconds since the Unix epoch.
     pub opened: i64,
-}
-
-/// A version of a package as it was first published.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Published {
-    /// The version.
-    pub version: String,
-    /// When it was published, in seconds since the Unix epoch.
-    pub date: i64,
 }
 
 /// CachyOS's kernel tracker.
@@ -66,17 +56,6 @@ pub trait Archive {
     ///
     /// When the build cannot be read.
     fn relations(&mut self, build: &ArchivedBuild) -> Result<Relations, Unavailable>;
-}
-
-/// Arch's archive of every version it has published.
-pub trait History {
-    /// Every version of `package` Arch has published, each with when it
-    /// first was. None when Arch has never carried the package.
-    ///
-    /// # Errors
-    ///
-    /// When the archive cannot be read.
-    fn published(&mut self, package: &str) -> Result<Vec<Published>, Unavailable>;
 }
 
 /// A package in the AUR, as its RPC interface describes it.
@@ -467,8 +446,6 @@ pub struct Sources<'a> {
     pub tracker: &'a mut dyn Tracker,
     /// CachyOS's archive.
     pub archive: &'a mut dyn Archive,
-    /// Arch's archive.
-    pub history: &'a mut dyn History,
     /// The AUR.
     pub aur: &'a mut dyn Aur,
     /// The news feeds.
@@ -485,7 +462,6 @@ impl Sources<'_> {
         Sources {
             tracker: &mut *self.tracker,
             archive: &mut *self.archive,
-            history: &mut *self.history,
             aur: &mut *self.aur,
             news: &mut *self.news,
             hardware: &mut *self.hardware,

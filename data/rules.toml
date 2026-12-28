@@ -25,7 +25,7 @@
 # update can replace all of them. Each kernel installed is found from its
 # files; each waits on its own, with its headers and modules.
 [boot]
-# Days from a build's date before it may install. Of the reports that a
+# Days a build is out before it may install. Of the reports that a
 # build did not boot from Dec 2025 to Dec 2026, about 80% came within 14 days.
 wait_days = 14
 # Besides the kernels. Every NVIDIA module requires its exact driver version,
@@ -81,16 +81,12 @@ repositories = ["cachyos", "cachyos-v3", "cachyos-v4"]
 
 # Releases that are tested only as a whole, the bootloaders, and the
 # foundation everything is built on. A new series of one of these packages
-# waits series_wait_days from when the series first came out, as Arch's
-# archive dates it (CachyOS rebuilds Arch's packages), or, for a package Arch
-# does not carry, from the build's date; and from when this machine was first
-# offered the series, whichever is later, since Arch's archive counts days in
-# testing, which few run. Any new build waits build_wait_days from its build
-# date.
+# waits series_wait_days, and any new build build_wait_days, from when it
+# reached the repository it comes from, as that repository's database dates
+# it: days in a testing repository, which few run, do not count.
 [releases]
 series_wait_days = 7
 build_wait_days = 1
-history = "https://archive.archlinux.org/packages/"
 # Packages in one of these groups are released together. A trailing * matches
 # any ending of the name before it.
 groups = ["qt6", "kf6", "plasma", "kde-*"]

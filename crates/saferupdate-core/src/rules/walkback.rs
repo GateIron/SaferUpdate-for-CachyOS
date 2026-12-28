@@ -24,6 +24,7 @@
 use super::Decisions;
 use super::boot::BootRules;
 use super::graph::{Build, Graph, Keeps, Node};
+use crate::offered::FirstOffered;
 use crate::plan::{ArchivedBuild, HoldReason};
 use crate::planner::Replacement;
 use crate::sources::{Archive, Issue};
@@ -36,6 +37,15 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 struct Unit<'g> {
     members: Vec<&'g Node<'g>>,
     choices: Vec<Choice>,
+}
+
+/// What says whether a build has been out long enough, with no report.
+pub(super) struct Known<'k> {
+    /// The tracker's open issues.
+    pub(super) issues: &'k [Issue],
+    /// Since when each build offered here has been out.
+    pub(super) offered: &'k FirstOffered,
+    pub(super) now: i64,
 }
 
 /// An archived build to install in place of the one `node` offers.
@@ -68,9 +78,8 @@ impl BootRules {
         graph: &Graph<'_>,
         nominated: &BTreeMap<String, HoldReason>,
         expand: impl Fn(&mut BTreeMap<String, HoldReason>, &Keeps<'_>),
-        issues: &[Issue],
         archive: &mut dyn Archive,
-        now: i64,
+        known: &Known<'_>,
     ) -> Decisions {
         let mut decided = nominated.clone();
         expand(&mut decided, &Keeps::new());
@@ -78,7 +87,7 @@ impl BootRules {
             .units(graph, &decided)
             .into_iter()
             .map(|members| Unit {
-                choices: self.choices(&members, issues, archive, now),
+                choices: self.choices(&members, archive, known),
                 members,
             })
             .collect();
@@ -161,21 +170,27 @@ impl BootRules {
     fn choices(
         &self,
         members: &[&Node<'_>],
-        issues: &[Issue],
         archive: &mut dyn Archive,
-        now: i64,
+        known: &Known<'_>,
     ) -> Vec<Choice> {
         let offered = &members[0].offer().package;
+        let qualifies = |version: &str, listed: i64| {
+            let since = known
+                .offered
+                .since(&offered.name, version)
+                .unwrap_or(listed);
+            self.qualifies(version, since, known.issues, known.now)
+        };
         let mut choices = Vec::new();
-        if self.qualifies(&offered.version, offered.build_date, issues, now) {
+        if qualifies(&offered.version, known.now) {
             choices.push(Choice::Offered);
         }
-        // The archive's date stands for an archived build's release, in its
-        // wait and in which series reports were opened after it.
+        // The archive dates a build from its upload, which can be a day before
+        // it was out: that stands in only for a build never offered here.
         let qualifying = self
             .archived(members, archive)
             .into_iter()
-            .filter(|builds| self.qualifies(&builds[0].version, builds[0].published, issues, now));
+            .filter(|builds| qualifies(&builds[0].version, builds[0].published));
         choices.extend(qualifying.map(Choice::Archived));
         choices.push(Choice::Stay);
         choices

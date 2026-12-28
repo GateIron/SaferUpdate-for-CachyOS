@@ -1,10 +1,11 @@
 // SPDX-FileCopyrightText: 2026 GateIron, LLC
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! When this machine was first offered each new series it has yet to
-//! install, which no repository or archive says: Arch's archive dates a
-//! series from its first upload, which for many is to testing, where few
-//! run it.
+//! Since when each release that may have to wait has been out: a series of a
+//! package whose releases are watched, or a build of one that starts the
+//! machine. A repository's database dates only the build it has now, so a
+//! series keeps the date of its first build seen here through every later
+//! one, and a build keeps its own once it is only in the archive.
 
 use crate::atomic;
 use serde::{Deserialize, Serialize};
@@ -16,16 +17,33 @@ use std::path::Path;
 /// days a mirror may be behind.
 const GRACE: i64 = 3 * 86_400;
 
-/// When this machine was first offered each series of the packages whose
-/// releases are watched, kept between runs.
+/// How long a build keeps its date once another replaces it, in seconds:
+/// longer than the archive keeps most builds. One that comes back is the
+/// same build, where a series that does was withdrawn.
+const BUILD_KEPT: i64 = 60 * 86_400;
+
+/// A release offered now.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Release {
+    /// The package.
+    pub package: String,
+    /// The series, such as `6.33`, or a build by its full version, which
+    /// alone has a hyphen.
+    pub name: String,
+    /// When the build offered reached its repository, in seconds since the
+    /// Unix epoch, if the repository says.
+    pub published: Option<i64>,
+}
+
+/// Since when each release has been out, kept between runs.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct FirstOffered {
-    /// By package, then by series, such as `6.33`.
+    /// By package, then by the release's name.
     packages: BTreeMap<String, BTreeMap<String, Offered>>,
 }
 
-/// Since when a series has been offered, in seconds since the Unix epoch.
+/// Since when a release has been offered, in seconds since the Unix epoch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct Offered {
     since: i64,
@@ -36,8 +54,7 @@ struct Offered {
 
 impl FirstOffered {
     /// What is kept at `path`, or nothing, with why on standard error, when
-    /// it cannot be read. What is missing counts as first offered now, so a
-    /// record lost makes everything in it wait afresh, once.
+    /// it cannot be read. What is missing is dated from the build offered now.
     #[must_use]
     pub fn load(path: &Path) -> Self {
         let read = match std::fs::read(path) {
@@ -62,89 +79,161 @@ impl FirstOffered {
     }
 
     /// Brings the record up to `now`, in seconds since the Unix epoch, when
-    /// `offers` names each package offered, with its series. A series no
-    /// longer offered keeps its date for [`GRACE`], as a mirror that is
-    /// behind drops it for a day; one withdrawn for longer waits afresh when
-    /// it comes back. A date after now becomes now: a clock set wrong once
-    /// must not stretch a wait.
-    pub fn update(&mut self, offers: impl IntoIterator<Item = (String, String)>, now: i64) {
+    /// the repositories offer `releases`. Each keeps the earliest date known
+    /// for it; one whose repository gives no date counts from now, when it
+    /// is certainly out. A series no longer offered keeps its date for
+    /// [`GRACE`], as a mirror that is behind drops it for a day; one
+    /// withdrawn for longer is dated afresh when it comes back.
+    pub fn update(&mut self, releases: impl IntoIterator<Item = Release>, now: i64) {
         for offered in self.packages.values_mut().flat_map(BTreeMap::values_mut) {
-            offered.since = offered.since.min(now);
             offered.gone = Some(offered.gone.map_or(now, |gone| gone.min(now)));
         }
-        self.packages.retain(|_, series| {
-            series.retain(|_, offered| offered.gone.is_none_or(|gone| now - gone < GRACE));
-            !series.is_empty()
+        self.packages.retain(|_, releases| {
+            releases.retain(|name, offered| {
+                let kept = if name.contains('-') {
+                    BUILD_KEPT
+                } else {
+                    GRACE
+                };
+                offered.gone.is_none_or(|gone| now - gone < kept)
+            });
+            !releases.is_empty()
         });
-        for (package, series) in offers {
-            self.packages
-                .entry(package)
+        for release in releases {
+            let published = release.published.unwrap_or(now);
+            let offered = self
+                .packages
+                .entry(release.package)
                 .or_default()
-                .entry(series)
+                .entry(release.name)
                 .or_insert(Offered {
-                    since: now,
+                    since: published,
                     gone: None,
-                })
-                .gone = None;
+                });
+            offered.since = offered.since.min(published);
+            offered.gone = None;
         }
     }
 
-    /// Since when `package` has been offered in `series`, if it has.
+    /// Since when the release `name` of `package` has been out, if it was
+    /// offered here.
     #[must_use]
-    pub fn since(&self, package: &str, series: &str) -> Option<i64> {
-        let offered = self.packages.get(package)?.get(series)?;
+    pub fn since(&self, package: &str, name: &str) -> Option<i64> {
+        let offered = self.packages.get(package)?.get(name)?;
         Some(offered.since)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::FirstOffered;
+    use super::{FirstOffered, Release};
 
-    fn mesa(series: &str) -> (String, String) {
-        ("mesa".to_owned(), series.to_owned())
+    const DAY: i64 = 86_400;
+
+    fn mesa(name: &str, published: Option<i64>) -> Release {
+        Release {
+            package: "mesa".to_owned(),
+            name: name.to_owned(),
+            published: published.map(|day| day * DAY),
+        }
     }
 
-    /// Since which day Mesa's series 26.1 has been offered, after each of
-    /// `offers` in turn: a series, or none, and the day.
-    fn since(offers: &[(Option<&str>, i64)]) -> Option<i64> {
-        const DAY: i64 = 86_400;
+    /// Since which day the release `name` of Mesa has been out, after each
+    /// of `offers` in turn: a release, or none, the day its repository gives
+    /// for the build offered, and the day it was offered here.
+    fn since(name: &str, offers: &[(Option<&str>, Option<i64>, i64)]) -> Option<i64> {
         let mut record = FirstOffered::default();
-        for &(series, day) in offers {
-            record.update(series.map(mesa), day * DAY);
+        for &(offered, published, day) in offers {
+            record.update(offered.map(|name| mesa(name, published)), day * DAY);
         }
-        record.since("mesa", "26.1").map(|since| since / DAY)
+        record.since("mesa", name).map(|since| since / DAY)
+    }
+
+    /// Noticed on the 9th, and rebuilt on the 12th.
+    #[test]
+    fn a_series_counts_from_when_its_first_build_seen_was_published() {
+        let series = Some("26.1");
+
+        assert_eq!(
+            since("26.1", &[(series, Some(4), 9), (series, Some(12), 13)]),
+            Some(4)
+        );
     }
 
     #[test]
-    fn a_series_counts_from_when_it_was_first_offered() {
-        assert_eq!(since(&[(Some("26.1"), 1), (Some("26.1"), 50)]), Some(1));
-        assert_eq!(since(&[(Some("26.0"), 1), (Some("26.1"), 5)]), Some(5));
+    fn a_series_with_no_date_counts_from_when_it_was_noticed() {
+        let series = Some("26.1");
+
+        assert_eq!(
+            since("26.1", &[(series, None, 9), (series, None, 13)]),
+            Some(9)
+        );
+        // The date is found later, as when the database could be read again.
+        assert_eq!(
+            since("26.1", &[(series, None, 9), (series, Some(4), 13)]),
+            Some(4)
+        );
     }
 
     #[test]
     fn a_series_a_mirror_drops_for_a_day_keeps_its_date() {
-        assert_eq!(
-            since(&[(Some("26.1"), 1), (None, 2), (Some("26.1"), 3)]),
-            Some(1)
-        );
-        assert_eq!(
-            since(&[(Some("26.1"), 1), (Some("26.0"), 2), (Some("26.1"), 3)]),
-            Some(1)
-        );
+        for between in [None, Some("26.0")] {
+            assert_eq!(
+                since(
+                    "26.1",
+                    &[
+                        (Some("26.1"), Some(1), 1),
+                        (between, Some(1), 2),
+                        (Some("26.1"), Some(3), 3)
+                    ]
+                ),
+                Some(1)
+            );
+        }
     }
 
     #[test]
     fn a_series_withdrawn_for_longer_starts_afresh_when_it_comes_back() {
         assert_eq!(
-            since(&[(Some("26.1"), 1), (None, 2), (None, 3), (Some("26.1"), 5)]),
+            since(
+                "26.1",
+                &[
+                    (Some("26.1"), Some(1), 1),
+                    (None, None, 2),
+                    (None, None, 3),
+                    (Some("26.1"), Some(5), 5)
+                ]
+            ),
             Some(5)
         );
     }
 
     #[test]
-    fn a_date_after_now_becomes_now() {
-        assert_eq!(since(&[(Some("26.1"), 900), (Some("26.1"), 2)]), Some(2));
+    fn a_build_keeps_its_date_while_the_archive_has_it() {
+        let replaced = |day| {
+            since(
+                "7.4.0-5",
+                &[
+                    (Some("7.4.0-5"), Some(1), 1),
+                    (Some("7.4.0-6"), Some(2), 2),
+                    (Some("7.4.0-6"), Some(2), day),
+                ],
+            )
+        };
+
+        assert_eq!(replaced(40), Some(1));
+        assert_eq!(replaced(62), None);
+    }
+
+    #[test]
+    fn a_date_noticed_by_a_clock_running_ahead_is_put_right() {
+        assert_eq!(
+            since(
+                "26.1",
+                &[(Some("26.1"), None, 900), (Some("26.1"), None, 2)]
+            ),
+            Some(2)
+        );
     }
 
     #[test]
@@ -152,7 +241,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("first-offered.json");
         let mut record = FirstOffered::default();
-        record.update([mesa("26.1")], 1);
+        record.update([mesa("26.1", Some(1))], DAY);
 
         record.save(&path).unwrap();
         assert_eq!(FirstOffered::load(&path), record);

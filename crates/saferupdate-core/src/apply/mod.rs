@@ -146,7 +146,7 @@ impl Target {
         self.state_dir.join("aur-maintainers.json")
     }
 
-    /// Where when each new series was first offered is kept.
+    /// Where since when each release has been out is kept.
     #[must_use]
     pub fn first_offered(&self) -> PathBuf {
         self.state_dir.join("first-offered.json")
@@ -721,9 +721,8 @@ impl<'u> Run<'u> {
         }
         if let Err(error) = local.first_offered.save(&target.first_offered()) {
             plan.warn(format!(
-                "a new release of the desktop or the system's base waits from when it was first \
-                 offered, which cannot be kept in {} ({error}): until that is put right, it \
-                 waits for good",
+                "since when a new release has been out cannot be kept in {} ({error}): until \
+                 that is put right, each new build of it starts its wait again",
                 target.first_offered().display()
             ));
         }

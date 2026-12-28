@@ -9,8 +9,8 @@ use jiff::Timestamp;
 use saferupdate_core::plan::ArchivedBuild;
 use saferupdate_core::planner::Relations;
 use saferupdate_core::sources::{
-    Archive, Aur, AurPackage, Downloaded, Hardware, History, Issue, News, NewsItem, PciDevice,
-    Published, Release, Releases, Tracker, Unavailable,
+    Archive, Aur, AurPackage, Downloaded, Hardware, Issue, News, NewsItem, PciDevice, Release,
+    Releases, Tracker, Unavailable,
 };
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -37,7 +37,7 @@ pub fn relations(build: &Build) -> Relations {
     }
 }
 
-/// The tracker, CachyOS's archive and Arch's history as they were at `at`.
+/// The tracker and CachyOS's archive as they were at `at`.
 #[derive(Clone, Copy)]
 pub struct Recorded<'c> {
     pub corpus: &'c Corpus,
@@ -112,26 +112,9 @@ impl Archive for Recorded<'_> {
     }
 }
 
-impl History for Recorded<'_> {
-    fn published(&mut self, package: &str) -> Result<Vec<Published>, Unavailable> {
-        Ok(self
-            .corpus
-            .packages
-            .iter()
-            .filter(|candidate| candidate.name == package)
-            .flat_map(|candidate| &candidate.uploaded)
-            .filter(|uploaded| uploaded.at <= self.at)
-            .map(|uploaded| Published {
-                version: uploaded.version.clone(),
-                date: uploaded.at.as_second(),
-            })
-            .collect())
-    }
-}
-
 /// The sources the corpus does not cover: no package is foreign, no news
 /// asks for steps, and the machine has no NVIDIA card; and for the news
-/// replay, no report, archived build or upload either.
+/// replay, no report or archived build either.
 #[derive(Clone, Copy)]
 pub struct Nothing;
 
@@ -148,12 +131,6 @@ impl Archive for Nothing {
 
     fn relations(&mut self, archived: &ArchivedBuild) -> Result<Relations, Unavailable> {
         Err(Unavailable::new(&archived.url, "not replayed"))
-    }
-}
-
-impl History for Nothing {
-    fn published(&mut self, _: &str) -> Result<Vec<Published>, Unavailable> {
-        Ok(Vec::new())
     }
 }
 

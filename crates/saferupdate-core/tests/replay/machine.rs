@@ -36,9 +36,7 @@ use saferupdate_core::planner::{
     Replacement, Satisfiers, Standing,
 };
 use saferupdate_core::rules::Rules;
-use saferupdate_core::sources::{
-    Archive, History, Issue, News, Published, Sources, Tracker, Unavailable,
-};
+use saferupdate_core::sources::{Archive, Issue, News, Sources, Tracker, Unavailable};
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, SystemTime};
 
@@ -169,6 +167,7 @@ pub fn plan_with_news(
                     },
                     replaces: Vec::new(),
                 },
+                published: Some(at.as_second()),
                 relations: Relations {
                     base: name.clone(),
                     ..Relations::default()
@@ -183,7 +182,7 @@ pub fn plan_with_news(
 }
 
 /// The plan for `pending` at `at`, with `sources` answering for the
-/// tracker, the archive and the history, and `news` for the news, on a
+/// tracker and the archive, and `news` for the news, on a
 /// machine that has kept `local`.
 fn plan<S>(
     rules: &Rules,
@@ -194,15 +193,14 @@ fn plan<S>(
     at: Timestamp,
 ) -> Plan
 where
-    S: Tracker + Archive + History + Copy,
+    S: Tracker + Archive + Copy,
 {
     // Sources holds each source as its own `&mut`, so one Copy value is
-    // copied into three.
-    let (mut tracker, mut archive, mut history) = (sources, sources, sources);
+    // copied into both.
+    let (mut tracker, mut archive) = (sources, sources);
     let sources = Sources {
         tracker: &mut tracker,
         archive: &mut archive,
-        history: &mut history,
         aur: &mut Nothing,
         news,
         hardware: &mut Nothing,
@@ -325,6 +323,7 @@ fn offer(package: &Package, offered: &Build, current: &Build) -> Offer {
             },
             replaces: Vec::new(),
         },
+        published: Some(offered.offered.as_second()),
         relations: relations(offered),
         installed: Some(installed_build(current)),
         kernel: package.kernel,
@@ -424,11 +423,5 @@ impl Archive for EveryIssue<'_> {
 
     fn relations(&mut self, archived: &ArchivedBuild) -> Result<Relations, Unavailable> {
         Err(Unavailable::new(&archived.url, "not kept"))
-    }
-}
-
-impl History for EveryIssue<'_> {
-    fn published(&mut self, _: &str) -> Result<Vec<Published>, Unavailable> {
-        Ok(Vec::new())
     }
 }

@@ -75,7 +75,7 @@ package() {
   cd "$_src"
   install -Dm0755 -t "$pkgdir/usr/bin/" target/release/saferupdate
   install -Dm0755 -t "$pkgdir/usr/lib/saferupdate/" target/release/saferupdated
-  install -Dm0644 -t "$pkgdir/usr/share/saferupdate/" data/rules.toml
+  install -Dm0644 -t "$pkgdir/usr/share/doc/saferupdate/" data/rules.toml
   install -Dm0644 -t "$pkgdir/usr/lib/systemd/system/" systemd/*.service systemd/*.timer
   # The nightly check, the monthly mirror test and finishing an update cut
   # short ship on, as Arch's own packages ship a timer on: a link the

@@ -8,6 +8,8 @@
 
 use alpm::{Alpm, AlpmList, Dep, Pkg, SigLevel};
 use curl::easy::{Easy, List};
+use jiff::civil::DateTime;
+use jiff::tz::TimeZone;
 use saferupdate_core::planner::Relations;
 use saferupdate_core::web::{PkgInfo, PkgInfoReader};
 use std::error::Error;
@@ -17,6 +19,13 @@ use std::path::{Path, PathBuf};
 type Result<T, E = Box<dyn Error>> = std::result::Result<T, E>;
 
 pub const ARCH_ARCHIVE: &str = "https://archive.archlinux.org";
+
+/// A version in Arch's archive.
+pub struct Upload {
+    pub version: String,
+    /// When it was uploaded, in seconds since the Unix epoch.
+    pub date: i64,
+}
 
 /// Reads over HTTPS and keeps each answer in a directory, so that it is
 /// read only once.
@@ -52,6 +61,15 @@ impl Fetcher {
         let url = format!("{url}.xz");
         let package = self.get(&url)?.ok_or_else(|| format!("{url} is missing"))?;
         relations_of(&package)
+    }
+
+    /// Every version of `package` in Arch's archive, each with when it was
+    /// uploaded, in seconds since the Unix epoch.
+    pub fn uploads(&mut self, package: &str) -> Result<Vec<Upload>> {
+        let initial = package.chars().next().ok_or("a package with no name")?;
+        let url = format!("{ARCH_ARCHIVE}/packages/{initial}/{package}/");
+        let listing = self.get(&url)?.unwrap_or_default();
+        Ok(uploads_in(&String::from_utf8_lossy(&listing), package))
     }
 
     /// The files of a build of `package` that Arch's archive has.
@@ -219,6 +237,38 @@ impl Fetcher {
             .collect();
         Path::new(&self.cache).join(format!("{name}.{kind}"))
     }
+}
+
+/// The versions of `package` in its directory of Arch's archive, as nginx
+/// lists it: a line for each file, its date in UTC after the link as
+/// `13-Dec-2026 14:44`.
+fn uploads_in(listing: &str, package: &str) -> Vec<Upload> {
+    let upload = |line: &str| {
+        let (href, rest) = line.split_once('"')?;
+        let (name, compression) = href.split_once(".pkg.tar.")?;
+        let mut fields = name
+            .strip_prefix(package)?
+            .strip_prefix('-')?
+            .rsplitn(3, '-');
+        let (_architecture, pkgrel, pkgver) = (fields.next()?, fields.next()?, fields.next()?);
+        // A signature, or a longer name that starts with this one.
+        if compression.contains('.') || pkgver.contains('-') {
+            return None;
+        }
+        let (_, date) = rest.split_once("</a>")?;
+        let date = DateTime::strptime("%d-%b-%Y %H:%M", date.trim_start().get(..17)?).ok()?;
+        Some(Upload {
+            version: format!("{pkgver}-{pkgrel}")
+                .replace("%3A", ":")
+                .replace("%2B", "+"),
+            date: TimeZone::UTC.to_timestamp(date).ok()?.as_second(),
+        })
+    };
+    listing
+        .split("<a href=\"")
+        .skip(1)
+        .filter_map(upload)
+        .collect()
 }
 
 /// The next page's address in a `Link` header line.

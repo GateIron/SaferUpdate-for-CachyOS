@@ -22,7 +22,7 @@ use saferupdate_core::sources::Acknowledged;
 use saferupdate_core::web::Web;
 use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::time::{SystemTime, UNIX_EPOCH};
 use zbus::message::Header;
@@ -42,8 +42,7 @@ pub struct Settings {
 impl Settings {
     /// The rules as the files give them now.
     fn rules(&self) -> Result<Rules, saferupdate_core::Error> {
-        Rules::from_files(Path::new(Rules::DEFAULTS), &self.config)
-            .map(|rules| rules.counting_days_in(TimeZone::system()))
+        Rules::with_overrides(&self.config).map(|rules| rules.counting_days_in(TimeZone::system()))
     }
 }
 
@@ -722,26 +721,17 @@ impl Service {
 }
 
 /// Why updates are paused while the rules cannot be loaded, for `error`.
-/// The shipped rules are put right by reinstalling, not by editing them.
 fn paused(error: &saferupdate_core::Error) -> String {
     let (path, why) = match error {
         saferupdate_core::Error::RulesInvalid { path, why } => (path, why.clone()),
         saferupdate_core::Error::RulesUnreadable { path, source } => (path, source.to_string()),
         other => return format!("Invalid settings prevented our updates. ({})", chain(other)),
     };
-    if path == Path::new(Rules::DEFAULTS) {
-        format!(
-            "SaferUpdate cannot proceed due to one or more missing components. Reinstall \
-             SaferUpdate to resume. ({}: {why})",
-            path.display()
-        )
-    } else {
-        format!(
-            "Invalid settings prevented our updates. The config is at {} if you intended manual \
-             edits. ({why})",
-            path.display()
-        )
-    }
+    format!(
+        "Invalid settings prevented our updates. The config is at {} if you intended manual \
+         edits. ({why})",
+        path.display()
+    )
 }
 
 /// When the last update on `target` ended well, in seconds since the Unix
@@ -855,30 +845,4 @@ fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |since| since.as_secs())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::paused;
-    use saferupdate_core::Error;
-    use saferupdate_core::rules::Rules;
-
-    #[test]
-    fn broken_shipped_rules_are_put_right_by_reinstalling() {
-        let invalid = |path: &str| Error::RulesInvalid {
-            path: path.into(),
-            why: "line 3: expected `=`".to_owned(),
-        };
-
-        assert_eq!(
-            paused(&invalid(Rules::DEFAULTS)),
-            "SaferUpdate cannot proceed due to one or more missing components. Reinstall \
-             SaferUpdate to resume. (/usr/share/saferupdate/rules.toml: line 3: expected `=`)"
-        );
-        assert_eq!(
-            paused(&invalid("/etc/saferupdate.conf")),
-            "Invalid settings prevented our updates. The config is at /etc/saferupdate.conf if \
-             you intended manual edits. (line 3: expected `=`)"
-        );
-    }
 }

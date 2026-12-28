@@ -80,8 +80,7 @@ Kirigami.ScrollablePage {
             visible: page.client.settingsProblem !== "" && page.client.settingsProblem !== page.closedProblem
             text: page.client.settingsProblem
             actions: [
-                // Only the person's own file can be set aside: a broken
-                // shipped one takes a reinstall.
+                // Only a problem in the person's own file can be set aside.
                 Kirigami.Action {
                     objectName: "revertSettings"
                     visible: page.client.settingsProblem.includes("saferupdate.conf")

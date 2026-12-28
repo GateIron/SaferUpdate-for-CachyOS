@@ -3,6 +3,7 @@
 
 //! pacman's databases, read through libalpm.
 
+use crate::entries::Entries;
 use crate::passive::is_passive;
 use crate::plan::{Change, KeptFor, Need, PendingUpgrade};
 use crate::planner::{
@@ -207,13 +208,21 @@ impl PackageManager for Pacman {
         transaction.sysupgrade()?;
         let no_additions = BTreeMap::new();
         let localdb = transaction.localdb();
+        let sync = Path::new(transaction.dbpath()).join("sync");
+        let mut entries = Entries::new(sync, transaction.dbext());
         let offers = transaction
             .trans_add()
             .iter()
             .map(|package| {
                 let installed = localdb.pkg(package.name()).ok();
+                let described = describe(&transaction, package, &no_additions)?;
+                let published = entries
+                    .date(&described.repository, &described.name, &described.version)
+                    // Nothing is out before it is built.
+                    .map(|date| date.max(described.build_date));
                 Ok(Offer {
-                    package: describe(&transaction, package, &no_additions)?,
+                    package: described,
+                    published,
                     relations: relations(package),
                     installed: installed.map(installed_build),
                     kernel: installed.is_some_and(installs_kernel),

@@ -131,11 +131,6 @@ const EVERYTHING: [&str; 14] = [
     "systemd-libs",
 ];
 
-/// kcoreaddons 6.33 came out three days ago.
-fn frameworks_three_days_old() -> Recorded {
-    Recorded::new().published("kcoreaddons", "6.33.0-1", days_ago(3))
-}
-
 /// The rules as shipped, with systemd holding only its own release, so that
 /// the desktop's other releases can be told apart.
 fn release_rules() -> Rules {
@@ -145,14 +140,13 @@ fn release_rules() -> Rules {
 /// Not at the hour it was published, and no day sooner.
 #[test]
 fn a_wait_counted_in_days_ends_as_its_last_day_begins() {
-    let machine = desktop(&EVERYTHING);
+    let machine = desktop(&EVERYTHING).published("kcoreaddons", days_ago(3));
     let by_the_hour = release_rules();
     let by_the_day = release_rules().counting_days_in(jiff::tz::TimeZone::UTC);
     let ends = days_ago(3) + 7 * DAY;
     let day = ends - ends % DAY;
     let held = |rules: &Rules, moment: i64| {
-        let mut local = machine.offered_since(rules, days_ago(365));
-        let plan = machine.plan_at(rules, &mut frameworks_three_days_old(), &mut local, moment);
+        let plan = machine.plan_at(rules, &mut Recorded::new(), &mut Local::default(), moment);
         held_names(&plan).contains(&"kcoreaddons")
     };
 
@@ -164,7 +158,9 @@ fn a_wait_counted_in_days_ends_as_its_last_day_begins() {
 
 #[test]
 fn a_frameworks_release_holds_its_release_and_what_is_built_on_it() {
-    let plan = desktop(&EVERYTHING).plan_with(&release_rules(), &mut frameworks_three_days_old());
+    let plan = desktop(&EVERYTHING)
+        .published("kcoreaddons", days_ago(3))
+        .plan_with(&release_rules(), &mut Recorded::new());
 
     assert_eq!(
         held_names(&plan),
@@ -175,9 +171,7 @@ fn a_frameworks_release_holds_its_release_and_what_is_built_on_it() {
             "ki18n",
             "kio",
             "krita",
-            "okular",
-            "systemd",
-            "systemd-libs"
+            "okular"
         ]
     );
     assert_eq!(
@@ -219,7 +213,7 @@ fn a_frameworks_release_holds_its_release_and_what_is_built_on_it() {
         }
     );
     assert_eq!(waits_for(&plan, "kate"), "okular");
-    for name in ["firefox", "gtk3", "ffmpeg", "libgcc", "libstdc++"] {
+    for name in ["firefox", "gtk3", "ffmpeg", "libgcc", "systemd"] {
         installs(&plan, name);
     }
 }
@@ -227,7 +221,8 @@ fn a_frameworks_release_holds_its_release_and_what_is_built_on_it() {
 #[test]
 fn an_app_that_reaches_it_only_through_a_package_not_upgraded_goes_ahead() {
     let plan = desktop(&["kcoreaddons", "kate", "firefox"])
-        .plan_with(&release_rules(), &mut frameworks_three_days_old());
+        .published("kcoreaddons", days_ago(3))
+        .plan_with(&release_rules(), &mut Recorded::new());
 
     assert_eq!(held_names(&plan), ["kcoreaddons"]);
     installs(&plan, "kate");
@@ -236,10 +231,9 @@ fn an_app_that_reaches_it_only_through_a_package_not_upgraded_goes_ahead() {
 
 #[test]
 fn what_is_built_from_the_same_source_waits_with_it() {
-    let plan = desktop(&["systemd", "systemd-libs", "firefox"]).plan_with(
-        &release_rules(),
-        &mut Recorded::new().published("systemd", "263-1", days_ago(2)),
-    );
+    let plan = desktop(&["systemd", "systemd-libs", "firefox"])
+        .published("systemd", days_ago(2))
+        .plan_with(&release_rules(), &mut Recorded::new());
 
     assert!(matches!(
         holds(&plan, "systemd"),
@@ -258,10 +252,9 @@ fn what_is_built_from_the_same_source_waits_with_it() {
 fn a_library_that_waits_holds_what_depends_on_it_not_what_it_depends_on() {
     let rules = rules_with("[releases.packages]\nlibgcc = { series = 2 }\n");
 
-    let plan = desktop(&["libgcc", "libstdc++", "gtk3"]).plan_with(
-        &rules,
-        &mut Recorded::new().published("libgcc", "16.1-1", days_ago(1)),
-    );
+    let plan = desktop(&["libgcc", "libstdc++", "gtk3"])
+        .published("libgcc", days_ago(1))
+        .plan_with(&rules, &mut Recorded::new());
 
     assert_eq!(held_names(&plan), ["libgcc", "libstdc++"]);
     installs(&plan, "gtk3");
@@ -292,7 +285,8 @@ fn frameworks_and_browser(kcoreaddons: Pkg) -> Machine {
 #[test]
 fn a_new_series_three_days_old_holds_its_set_and_the_rest_goes_ahead() {
     let plan = frameworks_and_browser(pkg("kcoreaddons", "6.33.0-1"))
-        .plan_with(&Rules::default(), &mut frameworks_three_days_old());
+        .published("kcoreaddons", days_ago(3))
+        .plan_with(&Rules::default(), &mut Recorded::new());
 
     assert_eq!(held_names(&plan), ["kcoreaddons", "kio"]);
     installs(&plan, "firefox");
@@ -301,35 +295,97 @@ fn a_new_series_three_days_old_holds_its_set_and_the_rest_goes_ahead() {
 
 #[test]
 fn a_series_nine_days_old_waits_no_more() {
-    let plan = frameworks_and_browser(pkg("kcoreaddons", "6.33.0-1")).plan_with(
-        &Rules::default(),
-        &mut Recorded::new().published("kcoreaddons", "6.33.0-1", days_ago(9)),
-    );
+    let plan = frameworks_and_browser(pkg("kcoreaddons", "6.33.0-1"))
+        .published("kcoreaddons", days_ago(9))
+        .plan_with(&Rules::default(), &mut Recorded::new());
 
     assert_eq!(held_names(&plan), Vec::<&str>::new());
 }
 
-/// A machine that upgrades Mesa's build `installed` to `offered`, built
-/// `built` days ago, by a plan made each of `plans` days ago in turn, with
-/// the record kept between them: the last plan. Arch's archive has the build
-/// offered from the day it was built.
-fn mesa_offered(installed: &str, offered: &str, built: i64, plans: &[i64]) -> Plan {
-    let machine = Machine::new()
-        .installed([pkg("mesa", installed)])
-        .repo("extra", [pkg("mesa", offered).built(days_ago(built))]);
-    let mut recorded = Recorded::new().published("mesa", offered, days_ago(built));
+/// The plan made today for a machine with Mesa's build `installed`, whose
+/// repository got each of `offered` some days ago and offered it from then
+/// until the next. The machine made a plan each of `plans` days ago, with
+/// the record kept between them, and makes one today.
+fn mesa_offered(installed: &str, offered: &[(&str, i64)], plans: &[i64]) -> Plan {
     let mut local = Local::default();
     plans
         .iter()
-        .map(|&day| machine.plan_at(&Rules::default(), &mut recorded, &mut local, days_ago(day)))
+        .chain(&[0])
+        .map(|&day| {
+            let (version, published) = offered
+                .iter()
+                .rfind(|(_, published)| *published >= day)
+                .expect("a build offered that day");
+            Machine::new()
+                .installed([pkg("mesa", installed)])
+                .repo("extra", [pkg("mesa", version)])
+                .published("mesa", days_ago(*published))
+                .plan_at(
+                    &Rules::default(),
+                    &mut Recorded::new(),
+                    &mut local,
+                    days_ago(day),
+                )
+        })
         .last()
         .expect("a plan")
 }
 
-/// Arch's archive has it from the day it went to testing.
+/// Built weeks before, while it was in Arch's testing repositories.
 #[test]
-fn a_series_waits_from_when_the_machine_was_first_offered_it() {
-    let after = |days| mesa_offered("1:26.0.6-1", "1:26.1.0-1", 20, &[days, 0]);
+fn a_series_waits_from_when_it_reached_its_repository() {
+    let out_for = |days| mesa_offered("1:26.0.6-1", &[("1:26.1.0-1", days)], &[]);
+
+    assert_eq!(
+        holds(&out_for(6), "mesa"),
+        &HoldReason::NewSeries {
+            series: "26.1".to_owned(),
+            qualifies: days_ago(6) + 7 * DAY,
+        }
+    );
+    installs(&out_for(7), "mesa");
+}
+
+#[test]
+fn a_series_noticed_late_has_been_out_as_long_as_for_anyone() {
+    let plan = mesa_offered("1:26.0.6-1", &[("1:26.1.0-1", 30)], &[]);
+
+    installs(&plan, "mesa");
+}
+
+#[test]
+fn a_series_keeps_its_date_through_a_later_build_of_it() {
+    let builds = [("1:26.1.0-1", 5), ("1:26.1.1-1", 2)];
+
+    assert_eq!(
+        holds(&mesa_offered("1:26.0.6-1", &builds, &[4]), "mesa"),
+        &HoldReason::NewSeries {
+            series: "26.1".to_owned(),
+            qualifies: days_ago(5) + 7 * DAY,
+        }
+    );
+}
+
+/// The database entry's date is left out.
+#[test]
+fn a_series_its_repository_does_not_date_waits_from_when_it_was_noticed() {
+    let machine = Machine::new()
+        .installed([pkg("mesa", "1:26.0.6-1")])
+        .repo("extra", [pkg("mesa", "1:26.1.0-1")])
+        .published("mesa", 0);
+    let after = |days| {
+        let mut local = Local::default();
+        let mut plan = |day| {
+            machine.plan_at(
+                &Rules::default(),
+                &mut Recorded::new(),
+                &mut local,
+                days_ago(day),
+            )
+        };
+        plan(days);
+        plan(0)
+    };
 
     assert_eq!(
         holds(&after(6), "mesa"),
@@ -343,41 +399,19 @@ fn a_series_waits_from_when_the_machine_was_first_offered_it() {
 
 /// A machine that is on once a week would otherwise wait afresh for each.
 #[test]
-fn a_build_counts_from_its_own_date_though_first_offered_now() {
-    let plan = mesa_offered("1:26.1.0-1", "1:26.1.1-1", 2, &[0]);
+fn a_build_counts_from_when_it_was_out_though_first_noticed_now() {
+    let plan = mesa_offered("1:26.1.0-1", &[("1:26.1.1-1", 2)], &[]);
 
     installs(&plan, "mesa");
 }
 
-/// The series is dated from its first build in Arch's archive, not from the
-/// build offered, and not from a release candidate.
 #[test]
 fn skipping_the_waits_as_chosen_nothing_waits() {
-    let plan = frameworks_and_browser(pkg("kcoreaddons", "6.33.0-1")).plan_with(
-        &Rules::default().without_time_waits(),
-        &mut frameworks_three_days_old(),
-    );
+    let plan = frameworks_and_browser(pkg("kcoreaddons", "6.33.0-1"))
+        .published("kcoreaddons", days_ago(3))
+        .plan_with(&Rules::default().without_time_waits(), &mut Recorded::new());
 
     assert_eq!(held_names(&plan), Vec::<&str>::new());
-}
-
-#[test]
-fn a_series_is_dated_from_its_first_release() {
-    let recorded = Recorded::new()
-        .published("kcoreaddons", "6.33.0rc1-1", days_ago(30))
-        .published("kcoreaddons", "6.33.0-2", days_ago(2))
-        .published("kcoreaddons", "6.33.0-1", days_ago(5));
-
-    let plan = frameworks_and_browser(pkg("kcoreaddons", "6.33.0-2.1"))
-        .plan_with(&Rules::default(), &mut { recorded });
-
-    assert_eq!(
-        holds(&plan, "kcoreaddons"),
-        &HoldReason::NewSeries {
-            series: "6.33".to_owned(),
-            qualifies: days_ago(5) + 7 * DAY,
-        }
-    );
 }
 
 /// A snapshot of GRUB can write configuration files that the GRUB already in
@@ -388,14 +422,9 @@ fn a_new_snapshot_of_grub_is_a_series_of_its_own() {
         .installed([pkg("grub", "2:2.06.r297.g0c6c1aff2-1")])
         .repo(
             "core",
-            [pkg("grub", "2:2.06.r322.gd9b4638c5-2").built(days_ago(2))],
+            [pkg("grub", "2:2.06.r322.gd9b4638c5-1").built(days_ago(4))],
         )
-        .plan_with(
-            &Rules::default(),
-            &mut Recorded::new()
-                .published("grub", "2:2.06.r297.g0c6c1aff2-1", days_ago(11))
-                .published("grub", "2:2.06.r322.gd9b4638c5-1", days_ago(4)),
-        );
+        .plan();
 
     assert_eq!(
         holds(&plan, "grub"),
@@ -407,38 +436,18 @@ fn a_new_snapshot_of_grub_is_a_series_of_its_own() {
 }
 
 /// Raising the epoch is how Arch goes back to an earlier series. The one it
-/// withdrew counts from when it is published again. CachyOS's builds have an
-/// epoch of their own.
+/// withdrew counts from when it is published again.
 #[test]
 fn a_series_arch_withdrew_is_dated_from_its_return() {
-    let recorded = Recorded::new()
-        .published("mesa", "23.2.0-1", days_ago(62))
-        .published("mesa", "1:23.1.8-1", days_ago(9))
-        .published("mesa", "1:23.2.1-1", days_ago(2));
+    let builds = [("1:23.2.0-1", 62), ("2:23.1.8-1", 60), ("2:23.2.1-1", 2)];
 
-    let plan = Machine::new()
-        .installed([pkg("mesa", "3:23.1.8-1")])
-        .repo("cachyos", [pkg("mesa", "3:23.2.1-1").built(days_ago(2))])
-        .plan_with(&Rules::default(), &mut { recorded });
+    let plan = mesa_offered("1:23.1.7-1", &builds, &[61, 59, 40]);
 
     assert_eq!(
         holds(&plan, "mesa"),
         &HoldReason::NewSeries {
             series: "23.2".to_owned(),
             qualifies: days_ago(2) + 7 * DAY,
-        }
-    );
-}
-
-#[test]
-fn a_series_arch_never_carried_is_dated_from_its_build() {
-    let plan = frameworks_and_browser(pkg("kcoreaddons", "6.33.0-1").built(days_ago(3))).plan();
-
-    assert_eq!(
-        holds(&plan, "kcoreaddons"),
-        &HoldReason::NewSeries {
-            series: "6.33".to_owned(),
-            qualifies: days_ago(3) + 7 * DAY,
         }
     );
 }
@@ -489,10 +498,8 @@ fn glibc_waiting_holds_the_whole_update() {
                 pkg("gtk3", "1-2"),
             ],
         )
-        .plan_with(
-            &Rules::default(),
-            &mut Recorded::new().published("glibc", "2.45-1", days_ago(2)),
-        );
+        .published("glibc", days_ago(2))
+        .plan_with(&Rules::default(), &mut Recorded::new());
 
     assert!(matches!(
         holds(&plan, "glibc"),
@@ -961,6 +968,52 @@ fn a_kernel_that_waits_gives_way_to_the_newest_archived_build_that_qualifies() {
     );
 }
 
+/// Built on a Tuesday, tested, and released on the Friday.
+#[test]
+fn a_boot_build_waits_from_when_it_was_released_not_built() {
+    let driver = |released| {
+        Machine::new()
+            .installed([pkg("nvidia-utils", "620.70.06-1")])
+            .repo(
+                KERNEL_REPO,
+                [pkg("nvidia-utils", "620.85.02-1").built(days_ago(released + 3))],
+            )
+            .published("nvidia-utils", days_ago(released))
+            .plan()
+    };
+
+    assert_eq!(
+        holds(&driver(12), "nvidia-utils"),
+        &HoldReason::NewBootBuild {
+            qualifies: days_ago(12) + 14 * DAY,
+        }
+    );
+    installs(&driver(14), "nvidia-utils");
+}
+
+/// The archive lists 7.4.0-1 from its upload 16 days ago, and it was offered
+/// here from 13 days ago.
+#[test]
+fn an_archived_build_offered_here_before_counts_from_its_release() {
+    let mut local = Local::default();
+    let rules = Rules::default();
+    Machine::new()
+        .installed(kernel("linux-a", "7.3.8-1", None))
+        .repo(
+            KERNEL_REPO,
+            offered(kernel("linux-a", "7.4.0-1", None), days_ago(16)),
+        )
+        .published("linux-a", days_ago(13))
+        .plan_at(&rules, &mut Recorded::new(), &mut local, days_ago(12));
+
+    let plan = new_kernel().plan_settled(&rules, &mut three_archived(Recorded::new()), &mut local);
+
+    assert_eq!(
+        archived_versions(&plan),
+        [("linux-a", "7.3.9-1"), ("linux-a-headers", "7.3.9-1")]
+    );
+}
+
 #[test]
 fn a_reported_archived_build_is_passed_over() {
     let recorded = three_archived(Recorded::new().issue(1258, "7.4.0-1: black screen at boot"));
@@ -1247,10 +1300,8 @@ fn a_rebuilt_bootloader_waits_only_as_a_build() {
             "core",
             [pkg("grub", "2:2.06.r322.gd9b4638c5-4").built(days_ago(0))],
         )
-        .plan_with(
-            &Rules::default(),
-            &mut Recorded::new().published("grub", "2:2.06.r322.gd9b4638c5-1", days_ago(2)),
-        );
+        .published("grub", days_ago(2))
+        .plan_with(&Rules::default(), &mut Recorded::new());
 
     assert_eq!(
         holds(&plan, "grub"),
@@ -1454,7 +1505,7 @@ fn a_driver_another_rule_holds_stays_and_the_kernel_fits_the_installed_one() {
         pkg("nvidia-utils", "625.10.02-1").depends(soname),
         pkg("opencl-nvidia", "625.10.02-1").base("nvidia-utils"),
     ];
-    let (machine, recorded) = driver_that_qualifies(new_driver);
+    let (machine, mut recorded) = driver_that_qualifies(new_driver);
     let machine = machine
         .installed([pkg("egl-wayland", "1.1.20-1").provides(soname)])
         .repo(
@@ -1465,9 +1516,9 @@ fn a_driver_another_rule_holds_stays_and_the_kernel_fits_the_installed_one() {
             ),
         );
 
-    let plan = machine.plan_with(
+    let plan = machine.published("egl-wayland", days_ago(3)).plan_with(
         &rules_with("[releases.packages]\negl-wayland = { series = 2 }\n"),
-        &mut recorded.published("egl-wayland", "1.2.0-1", days_ago(3)),
+        &mut recorded,
     );
 
     assert_eq!(

@@ -182,27 +182,26 @@ fn blocking_the_whole_update_on_every_release_gives_160_updates() {
 }
 
 /// The same eight packages, each holding the whole update, run through the
-/// planner: 162 installs, 2.25 days apart on average (362 over 161) and 24
-/// at most. A machine holds a release only once it is offered it, where the
-/// count blocked from each upload to Arch's archive, testing included; but a
-/// machine dates a new series from then too.
+/// planner: 149 installs, 2.45 days apart on average (362 over 148) and 24
+/// at most. The count blocked from each upload to Arch's archive, testing
+/// included, where the planner counts from when each release was offered.
 #[test]
 fn the_same_packages_holding_everything_through_the_planner() {
-    let rules = Rules::from_files(
-        Path::new(&format!("{DIR}/whole-update-rules.toml")),
+    let rules = Rules::layered(
+        include_str!("whole-update-rules.toml"),
         Path::new("/dev/null"),
     )
     .expect("the rules read");
     let year = replay(&CORPUS, &rules, &nights(FIRST_NIGHT, LAST_NIGHT));
-    assert_eq!(install_nights(&year).len(), 162);
-    assert_eq!(gap_figures(&gaps(&year)), (161, 362, 24));
+    assert_eq!(install_nights(&year).len(), 149);
+    assert_eq!(gap_figures(&gaps(&year)), (148, 362, 24));
 }
 
 /// Under the rules as shipped, a release of the desktop holds back only
-/// itself and what depends on it, so something installs on 295 of the 366
-/// nights, 1.23 days apart on average (363 over 294). What still holds
+/// itself and what depends on it, so something installs on 286 of the 366
+/// nights, 1.27 days apart on average (363 over 285). What still holds
 /// everything is a new series of glibc, systemd or mkinitcpio: the
-/// whole update waits, kernels and all, on 70 nights, and at most 9 days
+/// whole update waits, kernels and all, on 79 nights, and at most 9 days
 /// pass between installs.
 #[test]
 fn only_the_base_of_the_system_holds_everything() {
@@ -219,9 +218,78 @@ fn only_the_base_of_the_system_holds_everything() {
             })
         })
         .count();
-    assert_eq!(install_nights(&YEAR).len(), 295);
-    assert_eq!(gap_figures(&gaps(&YEAR)), (294, 363, 9));
-    assert_eq!(everything_waits, 70);
+    assert_eq!(install_nights(&YEAR).len(), 286);
+    assert_eq!(gap_figures(&gaps(&YEAR)), (285, 363, 9));
+    assert_eq!(everything_waits, 79);
+}
+
+/// Packages the shipped rules watch, each with how many parts of its
+/// version make a series.
+const WATCHED: [(&str, usize); 10] = [
+    ("qt6-base", 2),
+    ("qt6-declarative", 2),
+    ("kcoreaddons", 2),
+    ("plasma-workspace", 2),
+    ("kwin", 2),
+    ("plasma-login-manager", 2),
+    ("mesa", 2),
+    ("glibc", 2),
+    ("systemd", 1),
+    ("mkinitcpio", 1),
+];
+
+/// On a machine that updates nightly, one that does once a week, and one
+/// left off for nine months.
+#[test]
+fn nothing_installs_before_it_has_been_out_its_wait() {
+    let series = |version: &str, parts: usize| {
+        let version = version.split_once(':').map_or(version, |(_, rest)| rest);
+        version
+            .split(['.', '-', '+'])
+            .take(parts)
+            .collect::<Vec<_>>()
+            .join(".")
+    };
+    let weekly = nights(FIRST_NIGHT, LAST_NIGHT).into_iter().step_by(7);
+    let mut left_off = nights(date(2026, 9, 9), LAST_NIGHT);
+    left_off.insert(0, YEAR[0].at);
+    let years = [
+        &*YEAR,
+        &replay(&CORPUS, &Rules::default(), &weekly.collect::<Vec<_>>()),
+        &replay(&CORPUS, &Rules::default(), &left_off),
+    ];
+
+    for year in years {
+        let (mut new_series, mut boot_builds) = (0, 0);
+        for pair in year.windows(2) {
+            let (before, night) = (&pair[0], &pair[1]);
+            for (name, version) in night.installs() {
+                let Some(package) = CORPUS.packages.iter().find(|package| package.name == name)
+                else {
+                    continue;
+                };
+                let out_for = |release: &dyn Fn(&str) -> bool| {
+                    let first = package.builds.iter().find(|build| release(&build.version));
+                    night.at.as_second() - first.expect("a build").offered.as_second()
+                };
+                if package.kernel || name == "nvidia-utils" {
+                    boot_builds += 1;
+                    let out = out_for(&|build| build == version);
+                    assert!(out >= 14 * DAY, "{name} {version} on {}", night.date());
+                }
+                let watched = WATCHED.iter().find(|(watched, _)| *watched == name);
+                if let Some(&(_, parts)) = watched {
+                    let new = series(version, parts);
+                    if new != series(&before.installed[name], parts) {
+                        new_series += 1;
+                        let out = out_for(&|build| series(build, parts) == new);
+                        assert!(out >= 7 * DAY, "{name} {version} on {}", night.date());
+                    }
+                }
+            }
+        }
+        assert!(new_series >= WATCHED.len() / 2 && boot_builds >= 3);
+    }
 }
 
 /// How long the machine went without a newer kernel it could have had: one

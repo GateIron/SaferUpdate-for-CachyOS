@@ -6,9 +6,8 @@
 //! `examples/replay-years.rs`. Each fact is read from where it is kept.
 //!
 //! - Arch's packages: each version and when it was uploaded, from Arch's
-//!   archive (`/packages/`), read as the release rule reads it. Each
-//!   build's date and relations, from its `.PKGINFO`, read as the walkback
-//!   reads an archived build's. When each build reached the stable
+//!   archive (`/packages/`). Each build's date and relations, from its
+//!   `.PKGINFO`, read as the walkback reads an archived build's. When each build reached the stable
 //!   repositories, from the archive's daily snapshots (`/repos/`): the
 //!   first day it was no longer in a testing, staging or unstable
 //!   repository. From May 2023 to May 2024 the snapshots lack the testing and
@@ -44,13 +43,10 @@ mod fetcher;
 
 use alpm::{Alpm, SigLevel, vercmp};
 use corpus::{Build, Corpus, Issue, Package, Tracker, Uploaded};
-use fetcher::{ARCH_ARCHIVE, Fetcher};
+use fetcher::{ARCH_ARCHIVE, Fetcher, Upload};
 use jiff::civil::{Date, Time, date};
 use jiff::tz::TimeZone;
 use jiff::{Timestamp, ToSpan};
-use saferupdate_core::rules::Rules;
-use saferupdate_core::sources::Published;
-use saferupdate_core::web::Web;
 use serde::{Deserialize, Serialize};
 use serde_json::ser::Formatter;
 use std::cmp::Ordering;
@@ -222,12 +218,10 @@ fn main() -> Result<()> {
 
     let mut packages = cachyos_packages(&mut fetcher, days)?;
     let unstable = Unstable::read(&mut fetcher, days)?;
-    let mut web = Web::new(&Rules::default());
     for &(name, repository, architecture) in ARCH_PACKAGES {
         eprintln!("{name}");
         packages.push(arch_package(
             &mut fetcher,
-            &mut web,
             &unstable,
             days,
             name,
@@ -259,18 +253,15 @@ fn main() -> Result<()> {
 /// reached the stable repositories by the last day.
 fn arch_package(
     fetcher: &mut Fetcher,
-    web: &mut Web,
     unstable: &Unstable,
     days: Days,
     name: &str,
     repository: &str,
     architecture: &str,
 ) -> Result<Package> {
-    let sources = web.sources();
     let end = days.end()?;
-    let mut uploads: Vec<Published> = sources
-        .history
-        .published(name)?
+    let mut uploads: Vec<Upload> = fetcher
+        .uploads(name)?
         .into_iter()
         .filter(|published| published.date < end)
         .collect();
@@ -391,8 +382,8 @@ impl Unstable {
         fetcher: &mut Fetcher,
         repository: &str,
         name: &str,
-        build: &Published,
-        uploads: &[Published],
+        build: &Upload,
+        uploads: &[Upload],
     ) -> Result<Option<i64>> {
         let snapshot = |day: Date| start_of(day) + SNAPSHOT_HOUR * 3600;
         let first = TimeZone::UTC

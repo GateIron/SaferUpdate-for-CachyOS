@@ -8,6 +8,7 @@
 use super::graph::{Graph, Node};
 use super::values::{DirectoryUrl, FreshMinutes, GitHubRepository, Phrase};
 use super::{days, pkgver};
+use crate::offered::{FirstOffered, Release};
 use crate::plan::HoldReason;
 use crate::sources::{Issue, Tracker, Unavailable};
 use serde::Deserialize;
@@ -19,7 +20,7 @@ pub(super) type TrackerAnswer = Result<Vec<Issue>, Unavailable>;
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct BootRules {
-    /// Days from a build's date before it may install.
+    /// Days a build is out before it may install.
     pub(super) wait_days: u32,
     /// What starts the machine besides the kernels.
     pub(super) packages: Vec<String>,
@@ -63,6 +64,18 @@ impl BootRules {
         self.packages.iter().any(|named| named == package)
     }
 
+    /// The builds `graph` offers of what starts the machine.
+    pub(super) fn offered(&self, graph: &Graph<'_>) -> impl Iterator<Item = Release> {
+        graph
+            .nodes()
+            .filter(|node| self.starts_machine(node))
+            .map(|node| Release {
+                package: node.name().to_owned(),
+                name: node.offer().package.version.clone(),
+                published: node.offer().published,
+            })
+    }
+
     /// Asks the tracker for its open issues, when a boot package is offered.
     pub(super) fn read_tracker(
         &self,
@@ -81,6 +94,7 @@ impl BootRules {
         &self,
         graph: &Graph<'_>,
         tracker: Option<&TrackerAnswer>,
+        offered: &FirstOffered,
         now: i64,
         holds: &mut BTreeMap<String, HoldReason>,
     ) {
@@ -89,12 +103,13 @@ impl BootRules {
         };
         for node in graph.nodes().filter(|node| self.starts_machine(node)) {
             let package = &node.offer().package;
-            let qualifies = package.build_date + days(self.wait_days);
+            let since = offered
+                .since(&package.name, &package.version)
+                .unwrap_or(now);
+            let qualifies = since + days(self.wait_days);
             let reason = match tracker {
                 Ok(issues) => {
-                    let reports =
-                        self.tracker
-                            .reports(issues, &package.version, package.build_date);
+                    let reports = self.tracker.reports(issues, &package.version, since);
                     if !reports.is_empty() {
                         HoldReason::ReportedBootBuild { reports }
                     } else if now < qualifies {
@@ -112,16 +127,17 @@ impl BootRules {
         }
     }
 
-    /// Whether a build dated `date` has been out long enough by `now`, with
-    /// no report.
-    pub(super) fn qualifies(&self, version: &str, date: i64, issues: &[Issue], now: i64) -> bool {
-        date + days(self.wait_days) <= now && self.tracker.reports(issues, version, date).is_empty()
+    /// Whether a build out since `since` has been out long enough by `now`,
+    /// with no report.
+    pub(super) fn qualifies(&self, version: &str, since: i64, issues: &[Issue], now: i64) -> bool {
+        since + days(self.wait_days) <= now
+            && self.tracker.reports(issues, version, since).is_empty()
     }
 }
 
 impl TrackerRules {
-    /// The numbers of the issues whose titles say that `version`, built at
-    /// `built`, does not boot. A title names a series only for the builds
+    /// The numbers of the issues whose titles say that `version`, out
+    /// since `since`, does not boot. A title names a series only for the builds
     /// out when the issue was opened: its reporter could not have seen a
     /// later one.
     ///
@@ -131,12 +147,12 @@ impl TrackerRules {
     /// works"), and a build cleared wrongly can stop a machine starting,
     /// where one held wrongly only waits until the report closes or a newer
     /// build qualifies.
-    pub(super) fn reports(&self, issues: &[Issue], version: &str, built: i64) -> Vec<u64> {
+    pub(super) fn reports(&self, issues: &[Issue], version: &str, since: i64) -> Vec<u64> {
         issues
             .iter()
             .filter(|issue| {
                 let title = issue.title.to_lowercase();
-                names_build(&title, version, built <= issue.opened) && self.says_no_boot(title)
+                names_build(&title, version, since <= issue.opened) && self.says_no_boot(title)
             })
             .map(|issue| issue.number)
             .collect()

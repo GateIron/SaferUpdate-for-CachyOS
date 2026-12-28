@@ -1271,7 +1271,7 @@ fn an_administrator_sets_how_long_a_change_waits() {
     let dir = tempfile::tempdir().unwrap();
     let overrides = dir.path().join("saferupdate.conf");
     std::fs::write(&overrides, "[aur]\nwait_days = 3\n").unwrap();
-    let rules = Rules::from_files(&dir.path().join("rules.toml"), &overrides).unwrap();
+    let rules = Rules::with_overrides(&overrides).unwrap();
 
     let plan = tool_machine().plan_settled(&rules, &mut tool_update(), &mut local);
 

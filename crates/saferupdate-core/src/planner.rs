@@ -107,6 +107,9 @@ pub struct Pending {
 pub struct Offer {
     /// What the plan shows of it.
     pub package: PendingUpgrade,
+    /// When its repository got this build, in seconds since the Unix epoch,
+    /// if the repository says.
+    pub published: Option<i64>,
     /// How its new build relates to other packages.
     pub relations: Relations,
     /// The build installed now, unless it is new to the machine.
@@ -243,8 +246,8 @@ pub struct Local {
     pub unbuildable: Option<HoldReason>,
     /// Who maintains each foreign package, which planning brings up to date.
     pub maintainers: Maintainers,
-    /// When this machine was first offered each series the release rule
-    /// watches, which planning brings up to date.
+    /// Since when each release that may have to wait has been out, which
+    /// planning brings up to date.
     pub first_offered: FirstOffered,
     /// What a person approved of what waited for that, as it was
     /// shown to them.
@@ -975,8 +978,8 @@ mod tests {
     use crate::plan::{ArchivedBuild, Change, Need, PendingUpgrade, Plan};
     use crate::rules::Rules;
     use crate::sources::{
-        Archive, Aur, AurPackage, Downloaded, Hardware, History, Issue, News, NewsItem, PciDevice,
-        Published, Release, Releases, Sources, Tracker, Unavailable,
+        Archive, Aur, AurPackage, Downloaded, Hardware, Issue, News, NewsItem, PciDevice, Release,
+        Releases, Sources, Tracker, Unavailable,
     };
     use std::collections::{BTreeMap, BTreeSet};
     use std::path::Path;
@@ -998,12 +1001,6 @@ mod tests {
 
         fn relations(&mut self, _: &ArchivedBuild) -> Result<super::Relations, Unavailable> {
             Ok(super::Relations::default())
-        }
-    }
-
-    impl History for Silent {
-        fn published(&mut self, _: &str) -> Result<Vec<Published>, Unavailable> {
-            Ok(Vec::new())
         }
     }
 
@@ -1051,7 +1048,6 @@ mod tests {
         let sources = Sources {
             tracker: &mut Silent,
             archive: &mut Silent,
-            history: &mut Silent,
             aur: &mut Silent,
             news: &mut Silent,
             hardware: &mut Silent,
@@ -1080,6 +1076,7 @@ mod tests {
         };
         Offer {
             package,
+            published: None,
             relations: super::Relations::default(),
             installed: None,
             kernel: false,

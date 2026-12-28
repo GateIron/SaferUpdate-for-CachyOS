@@ -186,13 +186,15 @@ key (fingerprint `A4AF 4B18 3171 151D CACE CD64 ABAD 5DE9 E09E 9D42`,
 until 2029-12-25); should a configuration give none, these packages
 wait, and nothing is downloaded.
 
-A wait ends as the day it ends on begins, local time, which is the day the
-window shows.
+A wait counts from when the update reached the repository it comes from, as
+that repository's database dates it, or, should it give no date, from when
+this machine first saw it. It ends as the day it ends on begins, local time,
+which is the day the window shows.
 
 ## Configuration
 
-The rules ship in `/usr/share/saferupdate/rules.toml`, which says what each
-one waits for and why. To change one, set only that key in
+The shipped rules are in `/usr/share/doc/saferupdate/rules.toml`, which says
+what each one waits for and why. To change one, set only that key in
 `/etc/saferupdate.conf`, under the same table; a list given there replaces
 the shipped one whole. A key the rules do not know is ignored, with a
 warning in each plan. While the file holds a value the rules refuse, or a key

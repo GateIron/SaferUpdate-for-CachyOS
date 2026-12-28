@@ -8,6 +8,7 @@ pub mod apply;
 pub mod atomic;
 pub mod bus;
 mod elf;
+mod entries;
 mod error;
 mod foreign;
 mod gateiron;

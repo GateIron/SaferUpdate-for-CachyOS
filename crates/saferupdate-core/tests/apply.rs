@@ -475,10 +475,7 @@ fn a_partial_upgrade_made_by_hand_keeps_waiting() {
     let local = sandbox.local_packages();
     let system_sync = sandbox.system_sync();
 
-    let record = run(
-        &sandbox,
-        &mut Recorded::new().published("glibc", "2.45-1", days_ago(0)),
-    );
+    let record = run(&sandbox, &mut Recorded::new());
 
     assert_eq!(record.outcome, Outcome::NothingToInstall, "{record:#?}");
     let held: Vec<(&str, &HoldReason)> = record
@@ -540,7 +537,6 @@ fn run_moved(sandbox: &Sandbox, offered: Vec<support::Pkg>) -> LastRun {
     let sources = Sources {
         tracker: &mut tracker,
         archive: &mut recorded.archive,
-        history: &mut recorded.history,
         aur: &mut recorded.aur,
         news: &mut recorded.news,
         hardware: &mut recorded.hardware,
@@ -1520,11 +1516,10 @@ fn news_acknowledged_holds_the_update_no_more() {
 /// Here because a directory is in the record's place.
 #[test]
 #[ignore = "installs packages: root in a throwaway container only"]
-fn a_wait_whose_start_cannot_be_kept_is_said_to_never_end() {
+fn a_wait_whose_start_cannot_be_kept_is_said_to_start_again() {
     let _serial = installing();
     let sandbox = editor_machine().sandbox(&[None], &[]);
     let record = sandbox.target.first_offered();
-    fs::remove_file(&record).unwrap();
     fs::create_dir(&record).unwrap();
 
     let plan = update(&sandbox, &Rules::default())
@@ -1534,7 +1529,7 @@ fn a_wait_whose_start_cannot_be_kept_is_said_to_never_end() {
     assert!(
         plan.warnings()
             .iter()
-            .any(|warning| warning.contains("it waits for good")),
+            .any(|warning| warning.contains("starts its wait again")),
         "{:?}",
         plan.warnings()
     );

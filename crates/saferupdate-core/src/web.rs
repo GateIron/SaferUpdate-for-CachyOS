@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The sources, read live over HTTPS: CachyOS's kernel tracker through
-//! GitHub's REST API, CachyOS's and Arch's archives through their directory
-//! listings, the AUR through its RPC interface, the news through its RSS
-//! feeds, and GateIron's releases through GitHub's redirects; and the
-//! machine's hardware. Each answer is read once a run. The tracker's pages
+//! GitHub's REST API, CachyOS's archive through its directory listings, the
+//! AUR through its RPC interface, the news through its RSS feeds, and
+//! GateIron's releases through GitHub's redirects; and the machine's
+//! hardware. Each answer is read once a run. The tracker's pages
 //! can be kept between runs, and are then used again while they are as
 //! fresh as the rules ask, and after that asked for again only if they
 //! changed.
@@ -15,8 +15,8 @@ use crate::plan::ArchivedBuild;
 use crate::planner::Relations;
 use crate::rules::Rules;
 use crate::sources::{
-    Archive, Aur, AurPackage, Downloaded, History, Issue, News, NewsItem, Published, Release,
-    Releases, Sources, Tracker, Unavailable,
+    Archive, Aur, AurPackage, Downloaded, Issue, News, NewsItem, Release, Releases, Sources,
+    Tracker, Unavailable,
 };
 use curl::easy::{Easy, List};
 use jiff::Timestamp;
@@ -80,7 +80,6 @@ const UNNAMED_LIMIT: i64 = 60;
 pub struct Web {
     tracker: GitHubTracker,
     archive: CachyArchive,
-    history: ArchHistory,
     aur: AurRpc,
     news: Feeds,
     hardware: Sysfs,
@@ -107,11 +106,6 @@ impl Web {
                 http: Http::default(),
                 listings: HashMap::new(),
                 relations: HashMap::new(),
-            },
-            history: ArchHistory {
-                url: rules.history_url().to_owned(),
-                http: Http::default(),
-                read: HashMap::new(),
             },
             aur: AurRpc {
                 url: rules.aur_rpc_url().to_owned(),
@@ -162,7 +156,6 @@ impl Web {
         Sources {
             tracker: &mut self.tracker,
             archive: &mut self.archive,
-            history: &mut self.history,
             aur: &mut self.aur,
             news: &mut self.news,
             hardware: &mut self.hardware,
@@ -176,14 +169,12 @@ impl Web {
         let tracker = self.tracker.read.iter();
         let listings = self.archive.listings.values();
         let relations = self.archive.relations.values();
-        let history = self.history.read.values();
         let news = self.news.read.values();
         let pages = self.news.texts.values();
         let mut failures: Vec<&Unavailable> = tracker
             .filter_map(|read| read.as_ref().err())
             .chain(listings.filter_map(|read| read.as_ref().err()))
             .chain(relations.filter_map(|read| read.as_ref().err()))
-            .chain(history.filter_map(|read| read.as_ref().err()))
             .chain(&self.aur.failed)
             .chain(news.filter_map(|read| read.as_ref().err()))
             .chain(pages.filter_map(|read| read.as_ref().err()))
@@ -419,33 +410,6 @@ impl Archive for CachyArchive {
                 http.pkginfo(&build.url)
                     .map(|pkginfo| pkginfo.relations)
                     .map_err(|failure| failure.at(&build.url))
-            })
-            .clone()
-    }
-}
-
-/// Arch's archive: a directory listing for each package.
-struct ArchHistory {
-    url: String,
-    http: Http,
-    read: HashMap<String, Result<Vec<Published>, Unavailable>>,
-}
-
-impl History for ArchHistory {
-    fn published(&mut self, package: &str) -> Result<Vec<Published>, Unavailable> {
-        let Some(initial) = package.chars().next() else {
-            return Ok(Vec::new());
-        };
-        let directory = format!("{}{initial}/{package}/", self.url);
-        let Self { http, read, .. } = self;
-        read.entry(package.to_owned())
-            .or_insert_with(|| match http.get(&directory, &[]) {
-                Ok(response) => Ok(published_in(
-                    &String::from_utf8_lossy(&response.body),
-                    package,
-                )),
-                Err(Failure::NotFound) => Ok(Vec::new()),
-                Err(failure) => Err(failure.at(&directory)),
             })
             .clone()
     }
@@ -853,11 +817,12 @@ struct Listed {
 }
 
 impl Listed {
-    /// A package file listed with a link and a date in UTC in `format`.
-    fn new(href: &str, date: &str, format: &str) -> Option<Self> {
+    /// A package file listed with a link and a date in UTC, as
+    /// `2026-Dec-16 14:18`.
+    fn new(href: &str, date: &str) -> Option<Self> {
         let file = percent_decode(href)?;
         uncompressed(&file)?;
-        let date = DateTime::strptime(format, date.trim()).ok()?;
+        let date = DateTime::strptime("%Y-%b-%d %H:%M", date.trim()).ok()?;
         Some(Self {
             href: href.to_owned(),
             file,
@@ -868,7 +833,7 @@ impl Listed {
 
 /// The package files in a listing by nginx's fancyindex module, which
 /// CachyOS's archive uses: a table row for each, its date in a cell of its
-/// own as `2026-Dec-16 14:18`.
+/// own.
 fn fancy_listing(html: &str) -> Vec<Listed> {
     html.split("<td colspan=\"2\" class=\"link\"><a href=\"")
         .skip(1)
@@ -876,42 +841,13 @@ fn fancy_listing(html: &str) -> Vec<Listed> {
             let (href, rest) = row.split_once('"')?;
             let (_, date) = rest.split_once("<td class=\"date\">")?;
             let (date, _) = date.split_once('<')?;
-            Listed::new(href, date, "%Y-%b-%d %H:%M")
-        })
-        .collect()
-}
-
-/// The package files in a listing by nginx's own autoindex, which Arch's
-/// archive uses: a line for each, its date after the link as
-/// `13-Dec-2026 14:44`.
-fn autoindex_listing(html: &str) -> Vec<Listed> {
-    html.split("<a href=\"")
-        .skip(1)
-        .filter_map(|line| {
-            let (href, rest) = line.split_once('"')?;
-            let (_, after) = rest.split_once("</a>")?;
-            Listed::new(href, after.trim_start().get(..17)?, "%d-%b-%Y %H:%M")
-        })
-        .collect()
-}
-
-/// The versions of `package` in its directory of Arch's archive.
-pub(crate) fn published_in(html: &str, package: &str) -> Vec<Published> {
-    autoindex_listing(html)
-        .into_iter()
-        .filter_map(|listed| {
-            Some(Published {
-                version: version_of(&listed.file, package)?,
-                date: listed.date,
-            })
+            Listed::new(href, date)
         })
         .collect()
 }
 
 /// A package file's name without `.pkg.tar.zst`, or none for any other file,
-/// a signature included. Avoid asking for zstd alone: were Arch to compress
-/// its packages another way, as it once did, a series would be dated from the
-/// build offered, and wait again with each new one.
+/// a signature included.
 fn uncompressed(file: &str) -> Option<&str> {
     let (name, compression) = file.split_once(".pkg.tar.")?;
     (compression != "sig" && !compression.contains('.')).then_some(name)
@@ -1487,9 +1423,8 @@ fn now() -> i64 {
 mod tests {
     use super::{
         Failure, Headers, Http, KeptPage, Listed, Page, Pages, PkgInfo, PkgInfoReader, Response,
-        autoindex_listing, fancy_listing, forget_other_releases, next_link, parse_aur_answer,
-        parse_issues, parse_rss, percent_decode, percent_encode, uncompressed, version_of,
-        without_tags,
+        fancy_listing, forget_other_releases, next_link, parse_aur_answer, parse_issues, parse_rss,
+        percent_decode, percent_encode, uncompressed, version_of, without_tags,
     };
     use crate::planner::Relations;
     use crate::sources::Issue;
@@ -1497,7 +1432,6 @@ mod tests {
     use std::time::Duration;
 
     const FANCY: &str = include_str!("../tests/fixtures/archive-cachyos-v3.html");
-    const AUTOINDEX: &str = include_str!("../tests/fixtures/archlinux-kcoreaddons.html");
     const ISSUES: &[u8] = include_bytes!("../tests/fixtures/linux-cachyos-issues.json");
     const AUR_INFO: &[u8] = include_bytes!("../tests/fixtures/aur-info.json");
     const ARCH_NEWS: &str = include_str!("../tests/fixtures/arch-news.xml");
@@ -1703,19 +1637,6 @@ mod tests {
                 .all(|listed| listed.file.ends_with(".pkg.tar.zst"))
         );
         assert_eq!(listed.len(), 9);
-    }
-
-    #[test]
-    fn arch_s_listing_gives_each_package_file_and_its_date() {
-        let listed = autoindex_listing(AUTOINDEX);
-
-        let versions: Vec<_> = listed
-            .iter()
-            .filter_map(|listed| version_of(&listed.file, "kcoreaddons"))
-            .collect();
-        assert_eq!(versions, ["6.32.0-1", "6.32.0-2", "6.33.0-1"]);
-        // 13-Dec-2026 14:44 UTC
-        assert_eq!(listed[2].date, 1_797_173_040);
     }
 
     #[test]

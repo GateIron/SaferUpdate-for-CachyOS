@@ -18,8 +18,8 @@ use saferupdate_core::plan::{
 use saferupdate_core::planner::{self, Local, Relations};
 use saferupdate_core::rules::Rules;
 use saferupdate_core::sources::{
-    Archive, Aur, AurPackage, Downloaded, Hardware, History, Issue, News, NewsItem, PciDevice,
-    Published, Release, Releases, Sources, Tracker, Unavailable,
+    Archive, Aur, AurPackage, Downloaded, Hardware, Issue, News, NewsItem, PciDevice, Release,
+    Releases, Sources, Tracker, Unavailable,
 };
 use signal_hook::consts::SIGINT;
 use signal_hook::iterator::Signals;
@@ -37,7 +37,7 @@ use std::thread;
 use std::time::{Duration, SystemTime};
 
 /// When every package here was built, unless it says otherwise.
-pub const BUILD_DATE: i64 = 1_766_000_000;
+pub const BUILD_DATE: i64 = CREATED - 365 * 86_400;
 
 /// What every package here takes to download.
 pub const DOWNLOAD_SIZE: u64 = 4096;
@@ -69,6 +69,8 @@ pub struct Pkg {
     groups: Vec<String>,
     base: Option<String>,
     build_date: i64,
+    /// When its repository got it, unless as it was built.
+    published: Option<i64>,
     install_date: Option<i64>,
     files: Vec<String>,
     contents: Vec<(String, Vec<u8>)>,
@@ -91,6 +93,7 @@ pub fn pkg(name: &str, version: &str) -> Pkg {
         groups: Vec::new(),
         base: None,
         build_date: BUILD_DATE,
+        published: None,
         install_date: None,
         files: Vec::new(),
         contents: Vec::new(),
@@ -158,6 +161,23 @@ impl Pkg {
     pub fn built(mut self, date: i64) -> Self {
         self.build_date = date;
         self
+    }
+
+    /// The same package, which its repository got at `date`.
+    pub fn published(mut self, date: i64) -> Self {
+        self.published = Some(date);
+        self
+    }
+
+    /// The header of its entry in its repository's database, whose text is
+    /// `desc`.
+    fn entry_header(&self, desc: &str) -> tar::Header {
+        let mut header = tar::Header::new_ustar();
+        header.set_size(desc.len() as u64);
+        header.set_mode(0o644);
+        header.set_mtime(self.published.unwrap_or(self.build_date).unsigned_abs());
+        header.set_cksum();
+        header
     }
 
     /// Installed at `date`, as the local database records it.
@@ -389,6 +409,16 @@ impl Machine {
         self
     }
 
+    /// The same machine, with the date its repositories got `package`.
+    pub fn published(mut self, package: &str, date: i64) -> Self {
+        for offered in self.repos.iter_mut().flat_map(|(_, packages)| packages) {
+            if offered.name == package {
+                offered.published = Some(date);
+            }
+        }
+        self
+    }
+
     /// What a repository's mirror offers now, which the machine's own sync
     /// database for it does not have yet.
     pub fn mirror(mut self, repo: &str, packages: impl IntoIterator<Item = Pkg>) -> Self {
@@ -429,22 +459,9 @@ impl Machine {
         self.plan_with(&Rules::default(), &mut Recorded::default())
     }
 
-    /// The plan for this machine by `rules`, reading `sources`, when what
-    /// it is offered it has been for a year.
+    /// The plan for this machine by `rules`, reading `sources`.
     pub fn plan_with(&self, rules: &Rules, sources: &mut Recorded) -> Plan {
-        let mut local = self.offered_since(rules, days_ago(365));
-        self.plan_settled(rules, sources, &mut local)
-    }
-
-    /// What this machine has kept when it was first offered everything at
-    /// `date`, in seconds since the Unix epoch.
-    pub fn offered_since(&self, rules: &Rules, date: i64) -> Local {
-        let mut local = Local::default();
-        self.plan_at(rules, &mut Recorded::new(), &mut local, date);
-        Local {
-            first_offered: local.first_offered,
-            ..Local::default()
-        }
+        self.plan_settled(rules, sources, &mut Local::default())
     }
 
     /// The plan for this machine by `rules`, reading `sources`, with what
@@ -698,7 +715,7 @@ impl Machine {
     /// databases written as pacman keeps them, and what its mirrors offer
     /// built as package files and served by `servers`, each a server with
     /// the speed it is held to, if any. `options` go in pacman.conf's
-    /// [options]. What it is offered it has been for long.
+    /// [options].
     pub fn sandbox(&self, servers: &[Option<u64>], options: &[&str]) -> Sandbox {
         let dir = tempfile::tempdir().expect("a temporary directory");
         // libalpm downloads as pacman's DownloadUser, which must reach the
@@ -752,15 +769,6 @@ impl Machine {
         }
         fs::write(path("pacman.conf"), conf).unwrap();
         let target = target_in(dir.path());
-        let mirrored = Self {
-            repos: self.mirrors.clone(),
-            ..self.clone()
-        };
-        mirrored
-            .offered_since(&Rules::default(), CREATED)
-            .first_offered
-            .save(&target.first_offered())
-            .unwrap();
         Sandbox {
             dir,
             target,
@@ -795,13 +803,9 @@ pub fn write_repo(dir: &Path, name: &str, packages: &[Pkg]) {
         let built = package.build();
         fs::write(dir.join(package.file_name()), &built).unwrap();
         let desc = package.desc_with(Some((built.len() as u64, package.installed_size())));
-        let mut header = tar::Header::new_ustar();
-        header.set_size(desc.len() as u64);
-        header.set_mode(0o644);
-        header.set_cksum();
         archive
             .append_data(
-                &mut header,
+                &mut package.entry_header(&desc),
                 format!("{}/desc", package.entry()),
                 desc.as_bytes(),
             )
@@ -909,13 +913,9 @@ fn write_sync_dbs(dir: &Path, repos: &[(String, Vec<Pkg>)]) {
         let mut archive = tar::Builder::new(file);
         for package in packages {
             let desc = package.desc(true);
-            let mut header = tar::Header::new_ustar();
-            header.set_size(desc.len() as u64);
-            header.set_mode(0o644);
-            header.set_cksum();
             archive
                 .append_data(
-                    &mut header,
+                    &mut package.entry_header(&desc),
                     format!("{}/desc", package.entry()),
                     desc.as_bytes(),
                 )
@@ -955,13 +955,12 @@ fn checked_plan(
 }
 
 /// What the sources answer in a test: the tracker's open issues, the
-/// archive's builds, Arch's releases, the AUR's packages, the news, the
+/// archive's builds, the AUR's packages, the news, the
 /// machine's hardware, and GateIron's releases.
 #[derive(Default)]
 pub struct Recorded {
     pub tracker: RecordedTracker,
     pub archive: RecordedArchive,
-    pub history: RecordedHistory,
     pub aur: RecordedAur,
     pub news: RecordedNews,
     pub hardware: RecordedHardware,
@@ -1046,11 +1045,6 @@ pub struct RecordedArchive {
     builds: Vec<(ArchivedBuild, Vec<String>)>,
 }
 
-#[derive(Default)]
-pub struct RecordedHistory {
-    published: BTreeMap<String, Vec<Published>>,
-}
-
 impl Recorded {
     pub fn new() -> Self {
         Self::default()
@@ -1112,7 +1106,6 @@ impl Recorded {
         Sources {
             tracker: &mut self.tracker,
             archive: &mut self.archive,
-            history: &mut self.history,
             aur: &mut self.aur,
             news: &mut self.news,
             hardware: &mut self.hardware,
@@ -1312,19 +1305,6 @@ impl Recorded {
         self.hardware
             .lists
             .insert(PathBuf::from(path), ids.iter().copied().collect());
-        self
-    }
-
-    /// A version Arch published at `date`.
-    pub fn published(mut self, package: &str, version: &str, date: i64) -> Self {
-        self.history
-            .published
-            .entry(package.to_owned())
-            .or_default()
-            .push(Published {
-                version: version.to_owned(),
-                date,
-            });
         self
     }
 }
@@ -1570,13 +1550,7 @@ pub fn rules_with(overrides: &str) -> Rules {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("saferupdate.conf");
     fs::write(&path, overrides).unwrap();
-    Rules::from_files(&dir.path().join("absent.toml"), &path).unwrap()
-}
-
-impl History for RecordedHistory {
-    fn published(&mut self, package: &str) -> Result<Vec<Published>, Unavailable> {
-        Ok(self.published.get(package).cloned().unwrap_or_default())
-    }
+    Rules::with_overrides(&path).unwrap()
 }
 
 fn assert_follows_schema(plan: &Plan) {

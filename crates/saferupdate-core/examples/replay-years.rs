@@ -34,9 +34,9 @@ use alpm::{Alpm, AlpmList, Dep, Package, PackageReason, SigLevel, TransFlag};
 use alpm_utils::depends::satisfies;
 use corpus::{Build, Corpus};
 use fetcher::{ARCH_ARCHIVE, Fetcher};
+use jiff::ToSpan;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
-use jiff::{Timestamp, ToSpan};
 use pacmanconf::{Config, Repository};
 use recorded::{Nothing, Recorded, newest};
 use saferupdate_core::pacman::Pacman;
@@ -45,8 +45,7 @@ use saferupdate_core::plan::{
 };
 use saferupdate_core::planner::{self, Local};
 use saferupdate_core::rules::Rules;
-use saferupdate_core::sources::{History, Published, Sources, Unavailable};
-use saferupdate_core::web::Web;
+use saferupdate_core::sources::Sources;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::error::Error;
 use std::fmt::Write as _;
@@ -147,7 +146,6 @@ fn main() -> Result<()> {
     let (first, last): (Date, Date) = (first.parse()?, last.parse()?);
     let days_between: i64 = days_between.parse()?;
     let rules = Rules::default();
-    let mut web = Web::new(&rules);
     let mut fetcher = Fetcher::new(cache.into());
     let mut desktop = Desktop::new()?;
     let mut findings = Findings::default();
@@ -175,13 +173,13 @@ fn main() -> Result<()> {
             findings.broken = desktop.broken()?;
         }
         findings.updates += 1;
-        let mut plan = desktop.plan(&rules, recorded, &mut web);
+        let mut plan = desktop.plan(&rules, recorded);
         // Whether a package may go unasked is read from its files, which the
         // databases leave out: they are listed once it is in the way.
         while let Ok(made) = &plan
             && desktop.list_files(&mut fetcher, made)?
         {
-            plan = desktop.plan(&rules, recorded, &mut web);
+            plan = desktop.plan(&rules, recorded);
         }
         match plan {
             Ok(plan) => {
@@ -307,22 +305,16 @@ impl Desktop {
             .try_for_each(|entry| self.write(entry, !targets.contains(&entry.name.as_str())))
     }
 
-    /// The plan for the update, with Arch's history as it stood then.
+    /// The plan for the update.
     fn plan(
         &mut self,
         rules: &Rules,
         recorded: Recorded<'_>,
-        web: &mut Web,
     ) -> Result<Plan, saferupdate_core::Error> {
         let (mut tracker, mut archive) = (recorded, recorded);
-        let mut history = HistoryUntil {
-            history: web.sources().history,
-            at: recorded.at,
-        };
         let sources = Sources {
             tracker: &mut tracker,
             archive: &mut archive,
-            history: &mut history,
             aur: &mut Nothing,
             news: &mut Nothing,
             hardware: &mut Nothing,
@@ -559,24 +551,11 @@ fn cachyos_database(recorded: Recorded<'_>) -> Result<Vec<u8>> {
         let mut header = tar::Header::new_gnu();
         header.set_size(entry.desc.len().try_into()?);
         header.set_mode(0o644);
+        header.set_mtime(build.offered.as_second().unsigned_abs());
         let path = format!("{}-{}/desc", entry.name, entry.version);
         database.append_data(&mut header, path, entry.desc.as_bytes())?;
     }
     Ok(database.into_inner()?)
-}
-
-/// Arch's history up to a moment.
-struct HistoryUntil<'h> {
-    history: &'h mut dyn History,
-    at: Timestamp,
-}
-
-impl History for HistoryUntil<'_> {
-    fn published(&mut self, package: &str) -> Result<Vec<Published>, Unavailable> {
-        let mut published = self.history.published(package)?;
-        published.retain(|published| published.date <= self.at.as_second());
-        Ok(published)
-    }
 }
 
 /// What went wrong, printed as it is found.

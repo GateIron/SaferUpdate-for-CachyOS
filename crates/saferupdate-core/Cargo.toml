@@ -16,6 +16,7 @@ alpm.workspace = true
 alpm-utils.workspace = true
 curl.workspace = true
 data-encoding.workspace = true
+flate2.workspace = true
 jiff = { workspace = true, features = ["serde"] }
 object.workspace = true
 pacmanconf.workspace = true

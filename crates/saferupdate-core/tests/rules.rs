@@ -418,7 +418,7 @@ fn a_date_from_before_the_build_is_not_believed() {
         holds(&plan, "mesa"),
         &HoldReason::NewSeries {
             series: "26.1".to_owned(),
-            qualifies: days_ago(3) + 7 * DAY,
+            qualifies: days_ago(0) + 7 * DAY,
         }
     );
 }

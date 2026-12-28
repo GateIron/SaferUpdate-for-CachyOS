@@ -219,7 +219,7 @@ impl PackageManager for Pacman {
                 let published = entries
                     .date(&described.repository, &described.name, &described.version)
                     // Nothing is out before it is built.
-                    .map(|date| date.max(described.build_date));
+                    .filter(|&date| date >= described.build_date);
                 Ok(Offer {
                     package: described,
                     published,

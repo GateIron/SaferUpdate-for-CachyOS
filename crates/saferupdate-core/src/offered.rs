@@ -22,6 +22,10 @@ const GRACE: i64 = 3 * 86_400;
 /// same build, where a series that does was withdrawn.
 const BUILD_KEPT: i64 = 60 * 86_400;
 
+/// How far ahead of the clock a date can be for the clock to be what is
+/// wrong, in seconds.
+const CLOCK_BEHIND: i64 = 30 * 86_400;
+
 /// A release offered now.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Release {
@@ -82,10 +86,11 @@ impl FirstOffered {
 
     /// Brings the record up to `now`, in seconds since the Unix epoch, when
     /// the repositories offer `releases`. Each keeps the earliest date known
-    /// for it; one whose repository gives no date, or one still to come,
-    /// counts from now, when it is certainly out. A series no longer offered
-    /// keeps its date for [`GRACE`], as a mirror that is behind drops it for
-    /// a day; one withdrawn for longer is dated afresh when it comes back.
+    /// for it; one whose repository gives no date, or one more than
+    /// [`CLOCK_BEHIND`] ahead, counts from now, when it is certainly out. A
+    /// series no longer offered keeps its date for [`GRACE`], as a mirror
+    /// that is behind drops it for a day; one withdrawn for longer is dated
+    /// afresh when it comes back.
     pub fn update(&mut self, releases: impl IntoIterator<Item = Release>, now: i64) {
         for offered in self.packages.values_mut().flat_map(BTreeMap::values_mut) {
             offered.gone = Some(offered.gone.map_or(now, |gone| gone.min(now)));
@@ -102,15 +107,17 @@ impl FirstOffered {
             !releases.is_empty()
         });
         for release in releases {
-            let published = release.published.filter(|&date| date <= now);
-            let since = published.unwrap_or(now);
+            let since = release
+                .published
+                .filter(|&date| date <= now.saturating_add(CLOCK_BEHIND))
+                .unwrap_or(now);
             let kept = self.packages.entry(release.package).or_default();
             if let Some(offered) = kept.get_mut(&release.name) {
                 offered.gone = None;
             }
-            // Before it was built, the clock is behind, as after a flat
-            // battery: a date from it would end the wait years early.
-            if since < release.built {
+            // The clock is behind, as after a flat battery: a date from it
+            // would end the wait early once it is put right.
+            if now < since || now < release.built {
                 continue;
             }
             let offered = kept
@@ -257,6 +264,9 @@ mod tests {
         let mut record = FirstOffered::default();
 
         record.update([built(None)], 3 * DAY);
+        assert_eq!(record.since("mesa", "26.1"), None);
+
+        record.update([built(Some(109))], 101 * DAY);
         assert_eq!(record.since("mesa", "26.1"), None);
 
         record.update([built(Some(102))], 110 * DAY);

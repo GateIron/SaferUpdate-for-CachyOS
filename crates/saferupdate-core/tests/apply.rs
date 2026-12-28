@@ -496,7 +496,7 @@ fn a_partial_upgrade_made_by_hand_keeps_waiting() {
     );
     let first_offered = FirstOffered::load(&sandbox.target.first_offered());
     assert!(
-        first_offered.since("glibc", "2.45").is_some(),
+        first_offered.since("glibc", "0:2.45").is_some(),
         "the wait is kept"
     );
     assert_eq!(sandbox.local_packages(), local);

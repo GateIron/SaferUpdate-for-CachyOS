@@ -66,7 +66,8 @@ test -f /usr/share/metainfo/com.gateiron.saferupdate-tray.metainfo.xml
 test -f /etc/xdg/autostart/com.gateiron.saferupdate-tray.desktop
 test -f /usr/share/knotifications6/saferupdate-tray.notifyrc
 test -f /usr/share/dbus-1/interfaces/com.gateiron.SaferUpdate1.xml
-test -f /usr/share/doc/saferupdate/rules.toml
+# Not on the disk: the container's pacman leaves documentation out.
+bsdtar -tf "$package" | grep -qx usr/share/doc/saferupdate/rules.toml
 # Up to 0.8.6 the service reads its rules here, and would read these, which it
 # does not understand, just after it installs this package.
 test ! -e /usr/share/saferupdate/rules.toml
@@ -86,7 +87,6 @@ pacman -R --noconfirm saferupdate
 test ! -e /usr/lib/saferupdate
 test ! -e /usr/bin/saferupdate-tray
 test ! -e /etc/xdg/autostart/com.gateiron.saferupdate-tray.desktop
-test ! -e /usr/share/doc/saferupdate
 test ! -e /usr/lib/systemd/system/saferupdated.service
 test ! -e /usr/lib/systemd/system/timers.target.wants/saferupdate-check.timer
 test ! -e /usr/lib/systemd/system/multi-user.target.wants/saferupdate-finish.service

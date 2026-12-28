@@ -5,6 +5,7 @@
 //! their relations read as libalpm reads them, and what waits with a
 //! package that waits.
 
+use crate::offered::Release;
 use crate::plan::HoldReason;
 use crate::planner::{InstalledBuild, Kept, Offer, Relations};
 use alpm::{Dep, DepModVer, Depend, Version};
@@ -337,6 +338,17 @@ impl<'a> Node<'a> {
     /// The source package it is built from.
     pub(super) fn base(&self) -> &'a str {
         &self.offer.relations.base
+    }
+
+    /// The build offered, as the record of releases takes it.
+    pub(super) fn release(&self) -> Release {
+        let package = &self.offer().package;
+        Release {
+            package: package.name.clone(),
+            name: package.version.clone(),
+            built: package.build_date,
+            published: self.offer().published,
+        }
     }
 
     /// The version installed now, unless the package is new to the machine.

@@ -222,6 +222,11 @@ TestCase {
         verify(bottom <= view.height && bottom > view.height / 2, "the last package is in sight at " + bottom);
         dialog.close();
         tryCompare(dialog, "visible", false);
+        item("heldSentence").linkActivated("dependent");
+        tryCompare(dialog, "opened", true);
+        compare(view.QQC2.ScrollBar.vertical.position, 0, "it opens at its start");
+        dialog.close();
+        tryCompare(dialog, "visible", false);
     }
 
     // What is on the clipboard, by pasting it.
@@ -264,7 +269,9 @@ TestCase {
             at = found;
         }
         verify(text.indexOf("<") < 0, "plain text: " + text);
-        verify(text.indexOf("Install Now") < 0, "no buttons: " + text);
+        for (const control of ["Install Now", "Skip the safety waiting period", "Update\n", "Update automatically"]) {
+            verify(text.indexOf(control) < 0, control + " is a control: " + text);
+        }
     }
 
     // A setting's problem is in the page's header.

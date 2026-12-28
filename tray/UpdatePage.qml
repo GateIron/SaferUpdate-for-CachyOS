@@ -6,6 +6,7 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls as QQC2
 import QtQuick.Layouts
+import QtQuick.Templates as T
 import org.kde.ki18n
 import org.kde.kirigami as Kirigami
 
@@ -53,7 +54,7 @@ Kirigami.ScrollablePage {
     // What item shows, from the top down, as plain text. Its controls are
     // left out.
     function textsIn(item: Item): list<string> {
-        if (!item.visible || item instanceof QQC2.AbstractButton) {
+        if (!item.visible || item instanceof T.AbstractButton) {
             return [];
         }
         if (item instanceof PackageRows) {

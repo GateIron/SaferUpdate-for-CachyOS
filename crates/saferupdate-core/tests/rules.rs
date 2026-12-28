@@ -7,6 +7,7 @@
 
 mod support;
 
+use saferupdate_core::offered::FirstOffered;
 use saferupdate_core::plan::{ArchivedBuild, HoldReason, Plan, Status};
 use saferupdate_core::planner::Local;
 use saferupdate_core::rules::Rules;
@@ -351,6 +352,99 @@ fn a_series_noticed_late_has_been_out_as_long_as_for_anyone() {
     let plan = mesa_offered("1:26.0.6-1", &[("1:26.1.0-1", 30)], &[]);
 
     installs(&plan, "mesa");
+}
+
+/// Its machine was off while the series was gone.
+#[test]
+fn a_series_that_comes_back_unseen_is_dated_from_its_return() {
+    let builds = [("1:26.1.0-1", 20), ("3:26.1.1-1", 2)];
+
+    assert_eq!(
+        holds(&mesa_offered("1:26.0.6-1", &builds, &[19]), "mesa"),
+        &HoldReason::NewSeries {
+            series: "26.1".to_owned(),
+            qualifies: days_ago(2) + 7 * DAY,
+        }
+    );
+}
+
+#[test]
+fn a_release_waits_its_own_days_after_its_candidate() {
+    let builds = [("1:26.1.0rc1-1", 30), ("1:26.1.0-1", 2)];
+
+    assert_eq!(
+        holds(&mesa_offered("1:26.0.6-1", &builds, &[29]), "mesa"),
+        &HoldReason::NewSeries {
+            series: "26.1".to_owned(),
+            qualifies: days_ago(2) + 7 * DAY,
+        }
+    );
+}
+
+/// 0.8.6 kept a candidate's date as its series'.
+#[test]
+fn a_date_the_old_record_has_for_a_series_is_not_taken() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("first-offered.json");
+    let old = format!(r#"{{"mesa":{{"26.1":{{"since":{}}}}}}}"#, days_ago(30));
+    std::fs::write(&path, old).unwrap();
+    let mut local = Local {
+        first_offered: FirstOffered::load(&path),
+        ..Local::default()
+    };
+    assert_eq!(
+        local.first_offered.since("mesa", "26.1"),
+        Some(days_ago(30))
+    );
+
+    let plan = Machine::new()
+        .installed([pkg("mesa", "1:26.0.6-1")])
+        .repo("extra", [pkg("mesa", "1:26.1.0-1").built(days_ago(2))])
+        .plan_settled(&Rules::default(), &mut Recorded::new(), &mut local);
+
+    assert!(matches!(holds(&plan, "mesa"), HoldReason::NewSeries { .. }));
+}
+
+/// As from a repository whose entries are all dated alike.
+#[test]
+fn a_date_from_before_the_build_is_not_believed() {
+    let plan = Machine::new()
+        .installed([pkg("mesa", "1:26.0.6-1")])
+        .repo("extra", [pkg("mesa", "1:26.1.0-1").built(days_ago(3))])
+        .published("mesa", 1)
+        .plan();
+
+    assert_eq!(
+        holds(&plan, "mesa"),
+        &HoldReason::NewSeries {
+            series: "26.1".to_owned(),
+            qualifies: days_ago(3) + 7 * DAY,
+        }
+    );
+}
+
+/// Every night, by a repository made afresh each time.
+#[test]
+fn a_build_dated_again_and_again_waits_once() {
+    let mut local = Local::default();
+    let mut plan = |day| {
+        Machine::new()
+            .installed([pkg("mesa", "1:26.1.0-1")])
+            .repo("extra", [pkg("mesa", "1:26.1.0-2")])
+            .published("mesa", days_ago(day))
+            .plan_at(
+                &Rules::default(),
+                &mut Recorded::new(),
+                &mut local,
+                days_ago(day),
+            )
+    };
+
+    assert!(matches!(
+        holds(&plan(3), "mesa"),
+        HoldReason::NewBuild { .. }
+    ));
+    installs(&plan(2), "mesa");
 }
 
 #[test]
@@ -989,6 +1083,29 @@ fn a_boot_build_waits_from_when_it_was_released_not_built() {
         }
     );
     installs(&driver(14), "nvidia-utils");
+}
+
+/// Its repository dated it again since, as when it moves between them.
+#[test]
+fn a_report_opened_before_the_repository_dated_the_build_still_counts() {
+    let mut recorded =
+        Recorded::new().issue_opened(1301, "7.4: black screen at boot", days_ago(20));
+
+    let plan = Machine::new()
+        .installed(kernel("linux-a", "7.3.8-1", None))
+        .repo(
+            KERNEL_REPO,
+            offered(kernel("linux-a", "7.4.0-1", None), days_ago(25)),
+        )
+        .published("linux-a", days_ago(15))
+        .plan_with(&Rules::default(), &mut recorded);
+
+    assert_eq!(
+        holds(&plan, "linux-a"),
+        &HoldReason::ReportedBootBuild {
+            reports: vec![1301]
+        }
+    );
 }
 
 /// The archive lists 7.4.0-1 from its upload 16 days ago, and it was offered

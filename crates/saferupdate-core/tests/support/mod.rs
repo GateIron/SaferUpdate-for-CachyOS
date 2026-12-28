@@ -1051,11 +1051,16 @@ impl Recorded {
     }
 
     /// An issue in the tracker, opened now.
-    pub fn issue(mut self, number: u64, title: &str) -> Self {
+    pub fn issue(self, number: u64, title: &str) -> Self {
+        self.issue_opened(number, title, days_ago(0))
+    }
+
+    /// An open issue in the tracker, opened at `opened`.
+    pub fn issue_opened(mut self, number: u64, title: &str, opened: i64) -> Self {
         self.tracker.issues.push(Issue {
             number,
             title: title.to_owned(),
-            opened: days_ago(0),
+            opened,
         });
         self
     }

@@ -20,6 +20,7 @@ Kirigami.Dialog {
     function show(title: string, sections: list<var>) {
         dialog.title = title;
         dialog.sections = sections;
+        (contentItem as QQC2.ScrollView).QQC2.ScrollBar.vertical.position = 0;
         open();
     }
 

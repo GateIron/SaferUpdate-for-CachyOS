@@ -62,16 +62,20 @@ impl ReleaseRules {
         self.groups.iter().any(|pattern| pattern.matches(group))
     }
 
-    /// The series `graph` offers of each watched package.
+    /// The series and the build `graph` offers of each watched package.
     pub(super) fn offered(&self, graph: &Graph<'_>) -> impl Iterator<Item = Release> {
-        graph.nodes().filter_map(|node| {
-            let watched = self.packages.get(node.name())?;
-            Some(Release {
-                package: node.name().to_owned(),
-                name: counted_as(&node.offer().package.version, watched.series.get()),
-                published: node.offer().published,
+        graph
+            .nodes()
+            .filter_map(|node| {
+                let watched = self.packages.get(node.name())?;
+                let build = node.release();
+                let series = Release {
+                    name: counted_as(&build.name, watched.series.get()),
+                    ..build.clone()
+                };
+                Some([series, build])
             })
-        })
+            .flatten()
     }
 
     /// Holds each watched package that begins a series, or is a build, that
@@ -93,20 +97,13 @@ impl ReleaseRules {
     fn hold(&self, node: &Node<'_>, first_offered: &FirstOffered, now: i64) -> Option<HoldReason> {
         let watched = self.packages.get(node.name())?;
         let installed = node.installed_version()?;
-        let offer = node.offer();
-        let version = &offer.package.version;
+        let version = &node.offer().package.version;
         let parts = watched.series.get();
-        // Avoid counting a build from when it was noticed when its repository
-        // gives no date: a machine that is on once a week could notice
-        // another each time and never install one.
-        let published = offer.published.unwrap_or(offer.package.build_date);
-        let build_qualifies = published + days(self.build_wait_days);
+        let since = |release: &str| first_offered.since(node.name(), release).unwrap_or(now);
+        let build_qualifies = since(version) + days(self.build_wait_days);
         let offered = series(version, parts);
         if offered != series(installed, parts) {
-            let since = first_offered
-                .since(node.name(), &counted_as(version, parts))
-                .unwrap_or(now);
-            let qualifies = since + days(self.series_wait_days);
+            let qualifies = since(&counted_as(version, parts)) + days(self.series_wait_days);
             if now < qualifies && qualifies >= build_qualifies {
                 return Some(HoldReason::NewSeries {
                     series: offered,
@@ -122,13 +119,16 @@ impl ReleaseRules {
 
 /// What a version's wait is recorded under: its series, or an alpha, beta
 /// or release candidate by itself, so that the release after it does not
-/// count from it.
+/// count from it; and its epoch, since raising that is how Arch withdraws a
+/// series, which counts afresh when it comes back.
 fn counted_as(version: &str, parts: usize) -> String {
-    if is_prerelease(version) {
+    let epoch = version.split_once(':').map_or("0", |(epoch, _)| epoch);
+    let release = if is_prerelease(version) {
         pkgver(version).0.to_owned()
     } else {
         series(version, parts)
-    }
+    };
+    format!("{epoch}:{release}")
 }
 
 /// The first `parts` parts of a version, its epoch and release left out
@@ -166,8 +166,8 @@ mod tests {
 
     #[test]
     fn a_release_does_not_count_from_its_candidate() {
-        assert_eq!(counted_as("6.34.0rc1-1", 2), "6.34.0rc1");
-        assert_eq!(counted_as("6.34.0-1", 2), "6.34");
+        assert_eq!(counted_as("6.34.0rc1-1", 2), "0:6.34.0rc1");
+        assert_eq!(counted_as("3:6.34.0-1", 2), "3:6.34");
     }
 
     #[test]

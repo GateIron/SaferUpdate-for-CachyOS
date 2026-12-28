@@ -69,11 +69,7 @@ impl BootRules {
         graph
             .nodes()
             .filter(|node| self.starts_machine(node))
-            .map(|node| Release {
-                package: node.name().to_owned(),
-                name: node.offer().package.version.clone(),
-                published: node.offer().published,
-            })
+            .map(Node::release)
     }
 
     /// Asks the tracker for its open issues, when a boot package is offered.
@@ -109,7 +105,9 @@ impl BootRules {
             let qualifies = since + days(self.wait_days);
             let reason = match tracker {
                 Ok(issues) => {
-                    let reports = self.tracker.reports(issues, &package.version, since);
+                    let reports =
+                        self.tracker
+                            .reports(issues, &package.version, package.build_date);
                     if !reports.is_empty() {
                         HoldReason::ReportedBootBuild { reports }
                     } else if now < qualifies {
@@ -127,19 +125,18 @@ impl BootRules {
         }
     }
 
-    /// Whether a build out since `since` has been out long enough by `now`,
-    /// with no report.
-    pub(super) fn qualifies(&self, version: &str, since: i64, issues: &[Issue], now: i64) -> bool {
+    /// Whether the wait of a build out since `since` is over by `now`.
+    pub(super) fn waited(&self, since: i64, now: i64) -> bool {
         since + days(self.wait_days) <= now
-            && self.tracker.reports(issues, version, since).is_empty()
     }
 }
 
 impl TrackerRules {
-    /// The numbers of the issues whose titles say that `version`, out
-    /// since `since`, does not boot. A title names a series only for the builds
-    /// out when the issue was opened: its reporter could not have seen a
-    /// later one.
+    /// The numbers of the issues whose titles say that `version`, built
+    /// at `built`, does not boot. A title names a series only for the builds
+    /// made when the issue was opened: its reporter could not have seen a
+    /// later one. Avoid asking which were out by then: a repository dates a
+    /// build again when it is moved, and a report would stop counting.
     ///
     /// A title that names the build reports it whatever else it says. Avoid
     /// reading "works" or "OK" beside a build as clearing it: no rule reads
@@ -147,12 +144,12 @@ impl TrackerRules {
     /// works"), and a build cleared wrongly can stop a machine starting,
     /// where one held wrongly only waits until the report closes or a newer
     /// build qualifies.
-    pub(super) fn reports(&self, issues: &[Issue], version: &str, since: i64) -> Vec<u64> {
+    pub(super) fn reports(&self, issues: &[Issue], version: &str, built: i64) -> Vec<u64> {
         issues
             .iter()
             .filter(|issue| {
                 let title = issue.title.to_lowercase();
-                names_build(&title, version, since <= issue.opened) && self.says_no_boot(title)
+                names_build(&title, version, built <= issue.opened) && self.says_no_boot(title)
             })
             .map(|issue| issue.number)
             .collect()

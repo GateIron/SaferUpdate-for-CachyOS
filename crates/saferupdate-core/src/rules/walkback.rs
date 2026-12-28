@@ -174,23 +174,27 @@ impl BootRules {
         known: &Known<'_>,
     ) -> Vec<Choice> {
         let offered = &members[0].offer().package;
-        let qualifies = |version: &str, listed: i64| {
-            let since = known
-                .offered
-                .since(&offered.name, version)
-                .unwrap_or(listed);
-            self.qualifies(version, since, known.issues, known.now)
-        };
-        let mut choices = Vec::new();
-        if qualifies(&offered.version, known.now) {
-            choices.push(Choice::Offered);
-        }
         // The archive dates a build from its upload, which can be a day before
         // it was out: that stands in only for a build never offered here.
+        let qualifies = |version: &str, dated: i64, or_since: i64| {
+            let since = known.offered.since(&offered.name, version);
+            self.waited(since.unwrap_or(or_since), known.now)
+                && self
+                    .tracker
+                    .reports(known.issues, version, dated)
+                    .is_empty()
+        };
+        let mut choices = Vec::new();
+        if qualifies(&offered.version, offered.build_date, known.now) {
+            choices.push(Choice::Offered);
+        }
         let qualifying = self
             .archived(members, archive)
             .into_iter()
-            .filter(|builds| qualifies(&builds[0].version, builds[0].published));
+            .filter(|builds| {
+                let listed = builds[0].published;
+                qualifies(&builds[0].version, listed, listed)
+            });
         choices.extend(qualifying.map(Choice::Archived));
         choices.push(Choice::Stay);
         choices

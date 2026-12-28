@@ -40,23 +40,11 @@ QString iconName(Status::Kind kind)
 }
 
 // Nothing to do keeps the icon among the tray's hidden ones.
+// Plasma hides an item that is passive, so none is: a person sees the icon
+// whatever its state, unless they hide it themselves.
 KStatusNotifierItem::ItemStatus itemStatus(Status::Kind kind)
 {
-    switch (kind) {
-    case Status::Kind::NotChecked:
-    case Status::Kind::UpToDate:
-    case Status::Kind::Waiting:
-        return KStatusNotifierItem::Passive;
-    case Status::Kind::Problem:
-        return KStatusNotifierItem::NeedsAttention;
-    case Status::Kind::UpdatesReady:
-    case Status::Kind::Checking:
-    case Status::Kind::CountingDown:
-    case Status::Kind::Updating:
-    case Status::Kind::RestartNeeded:
-        return KStatusNotifierItem::Active;
-    }
-    return KStatusNotifierItem::Active;
+    return kind == Status::Kind::Problem ? KStatusNotifierItem::NeedsAttention : KStatusNotifierItem::Active;
 }
 }
 

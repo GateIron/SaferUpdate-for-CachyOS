@@ -158,13 +158,12 @@ private Q_SLOTS:
         QTest::addColumn<int>("status");
         QTest::addColumn<QString>("summary");
 
-        const int passive = KStatusNotifierItem::Passive;
         const int active = KStatusNotifierItem::Active;
         const int attention = KStatusNotifierItem::NeedsAttention;
-        QTest::newRow("not checked") << u""_s << u""_s << false << u"idle"_s << u"update-none"_s << u""_s << passive << u"Not checked for updates yet"_s;
-        QTest::newRow("up to date") << u"up-to-date.plan.json"_s << u"nothing.last-run.json"_s << false << u"idle"_s << u"update-none"_s << u""_s << passive
+        QTest::newRow("not checked") << u""_s << u""_s << false << u"idle"_s << u"update-none"_s << u""_s << active << u"Not checked for updates yet"_s;
+        QTest::newRow("up to date") << u"up-to-date.plan.json"_s << u"nothing.last-run.json"_s << false << u"idle"_s << u"update-none"_s << u""_s << active
                                     << u"Up to date"_s;
-        QTest::newRow("waiting") << u"waiting.plan.json"_s << u""_s << false << u"idle"_s << u"update-none"_s << u"state-pause"_s << passive
+        QTest::newRow("waiting") << u"waiting.plan.json"_s << u""_s << false << u"idle"_s << u"update-none"_s << u"state-pause"_s << active
                                  << u"3 updates wait for safety validation"_s;
         QTest::newRow("ready") << u"ready.plan.json"_s << u""_s << false << u"idle"_s << u"update-low"_s << u""_s << active << u"3 updates ready"_s;
         QTest::newRow("checking") << u""_s << u""_s << false << u"checking"_s << u"update-busy"_s << u""_s << active << u"Checking for updates"_s;

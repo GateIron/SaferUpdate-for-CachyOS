@@ -30,6 +30,29 @@ private:
         return json.open(QIODevice::ReadOnly) ? QString::fromUtf8(json.readAll()) : QString();
     }
 
+    // The same with change made to each of its packages, archived builds
+    // and foreign updates.
+    void load(const QString &file, const std::function<void(QJsonObject &)> &change)
+    {
+        QJsonObject changed = QJsonDocument::fromJson(plan(file).toUtf8()).object();
+        for (const QString &list : {u"packages"_s, u"archived"_s, u"foreign"_s}) {
+            QJsonArray entries = changed[list].toArray();
+            for (QJsonValueRef value : entries) {
+                QJsonObject entry = value.toObject();
+                change(entry);
+                value = entry;
+            }
+            changed[list] = entries;
+        }
+        load(changed);
+    }
+
+    void load(const QJsonObject &plan)
+    {
+        m_plan->load(QString::fromUtf8(QJsonDocument(plan).toJson()));
+        QVERIFY(m_plan->valid());
+    }
+
     void load(const QString &file)
     {
         m_plan->load(plan(file));
@@ -100,7 +123,7 @@ private Q_SLOTS:
 
         QVERIFY(m_updates->recommended());
         QCOMPARE(m_updates->selectedCount(), 6);
-        QCOMPARE(m_updates->selectableCount(), 14);
+        QCOMPARE(m_updates->selectableCount(), 15);
         QCOMPARE(m_updates->checkState(), Qt::PartiallyChecked);
         QCOMPARE(state(u"Ready to Install"_s), Qt::Checked);
         QCOMPARE(state(m_core), Qt::Unchecked);
@@ -159,17 +182,11 @@ private Q_SLOTS:
     // if it does not fit: that skips no wait.
     void onlySkippingAWaitOfItsOwnIsARisk()
     {
-        QJsonObject waiting = QJsonDocument::fromJson(plan(u"held.plan.json"_s).toUtf8()).object();
-        QJsonArray packages = waiting[u"packages"].toArray();
-        for (QJsonValueRef package : packages) {
-            QJsonObject entry = package.toObject();
+        load(u"held.plan.json"_s, [](QJsonObject &entry) {
             if (entry[u"name"] == u"kwin"_s) {
                 entry[u"needs"] = QJsonArray();
-                package = entry;
             }
-        }
-        waiting[u"packages"] = packages;
-        m_plan->load(QString::fromUtf8(QJsonDocument(waiting).toJson()));
+        });
 
         m_updates->toggle(row(u"kwin"_s));
 
@@ -214,13 +231,119 @@ private Q_SLOTS:
         QCOMPARE(m_updates->consequences(), u"Also cleared, because it needs what you cleared: firefox."_s);
     }
 
+    // The kernel's older build is among what installs by itself, and the
+    // newer one cannot be chosen with it.
+    void noMoreIsSelectedThanThereIs()
+    {
+        load(u"held.plan.json"_s, [](QJsonObject &entry) {
+            // As a reported kernel is: only its older build installs.
+            if (entry[u"name"].toString().startsWith(u"linux-cachyos") && entry[u"status"] == u"hold"_s) {
+                entry[u"may_be_picked"] = false;
+            }
+        });
+        QVERIFY(m_updates->selectedCount() <= m_updates->selectableCount());
+        m_updates->toggleAll();
+        QCOMPARE(m_updates->selectedCount(), m_updates->selectableCount());
+        load(u"held.plan.json"_s);
+        m_updates->toggleAll();
+        QVERIFY(m_updates->selectedCount() < m_updates->selectableCount());
+    }
+
+    void olderBuildsAreChosenTogetherOnlyWhenTheyMustBe()
+    {
+        QJsonObject older = QJsonDocument::fromJson(plan(u"held.plan.json"_s).toUtf8()).object();
+        const auto build = [](const QString &name, const QJsonArray &fits = {}) {
+            return QJsonObject{{u"name"_s, name}, {u"version"_s, u"1-1"_s}, {u"fits"_s, fits}};
+        };
+        older[u"archived"] = QJsonArray{
+            build(u"qt6-base"_s),
+            build(u"glibc"_s),
+            build(u"qt6-wayland"_s),
+            build(u"kernel-module"_s, {u"driver=1"_s}),
+            build(u"driver"_s),
+        };
+        load(older);
+        m_updates->toggleOpen(row(u"Ready to Install"_s));
+
+        const auto members = [this](const QString &title) {
+            return value(title, UpdateChoice::MembersRole).toInt();
+        };
+        QVERIFY(row(u"glibc"_s) > 0);
+        QCOMPARE(members(u"glibc"_s), 0);
+        QCOMPARE(members(u"qt6-base and qt6-wayland"_s), 2);
+        QCOMPARE(members(u"kernel-module and driver"_s), 2);
+    }
+
+    // With nothing else chosen it brings what needs it, whatever is between:
+    // one that installs by itself before one that waits.
+    void aNewPackageBringsWhatNeedsItThroughAnother()
+    {
+        QJsonObject chain = QJsonDocument::fromJson(plan(u"ready.plan.json"_s).toUtf8()).object();
+        const auto update = [](const QString &name, const QString &change, const QString &needs, bool waits = false) {
+            QJsonObject update{{u"name"_s, name},
+                               {u"version"_s, u"2-1"_s},
+                               {u"change"_s, change},
+                               {u"from"_s, u"1-1"_s},
+                               {u"status"_s, waits ? u"hold"_s : u"install"_s},
+                               {u"needs"_s, needs.isEmpty() ? QJsonArray() : QJsonArray{needs}},
+                               {u"may_be_picked"_s, true}};
+            if (waits) {
+                update[u"reason"] = QJsonObject{{u"kind"_s, u"not_picked"_s}};
+            }
+            return update;
+        };
+        chain[u"packages"] = QJsonArray{update(u"a-waiting"_s, u"upgrade"_s, u"new"_s, true),
+                                        update(u"app"_s, u"upgrade"_s, u"new"_s),
+                                        update(u"new"_s, u"dependency"_s, u"newer"_s),
+                                        update(u"newer"_s, u"dependency"_s, {})};
+        load(chain);
+        m_updates->toggle(row(u"Ready to Install"_s));
+        QCOMPARE(picked(), QStringList());
+        m_updates->toggleOpen(row(u"Ready to Install"_s));
+
+        m_updates->toggle(row(u"newer"_s));
+
+        QCOMPARE(picked(), QStringList({u"app 2-1"_s, u"new 2-1"_s, u"newer 2-1"_s}));
+    }
+
+    // Each package counts, and only while its wait lasts.
+    void eachPackageThatSkipsAWaitCounts()
+    {
+        const auto on = [this](const QDate &day) {
+            QJsonObject probation = QJsonDocument::fromJson(plan(u"held.plan.json"_s).toUtf8()).object();
+            QJsonArray foreign;
+            for (const QString &name : {u"tool"_s, u"tool-data"_s}) {
+                const QJsonObject reason{{u"kind"_s, u"on_probation"_s}, {u"qualifies"_s, day.startOfDay().toSecsSinceEpoch()}};
+                foreign << QJsonObject{{u"name"_s, name},
+                                       {u"version"_s, u"2-1"_s},
+                                       {u"from"_s, u"1-1"_s},
+                                       {u"change"_s, u"upgrade"_s},
+                                       {u"origin"_s, u"aur"_s},
+                                       {u"status"_s, u"hold"_s},
+                                       {u"reason"_s, reason},
+                                       {u"may_be_picked"_s, true}};
+            }
+            probation[u"foreign"] = foreign;
+            probation[u"sets"] = QJsonArray{QJsonObject{{u"name"_s, u"tool"_s}, {u"packages"_s, QJsonArray{u"tool"_s, u"tool-data"_s}}}};
+            return probation;
+        };
+        load(on(QDate::currentDate().addDays(3)));
+        m_updates->toggle(row(u"tool"_s));
+        QCOMPARE(m_updates->aurSkipped(), 2);
+
+        load(on(QDate::currentDate()));
+        m_updates->toggle(row(u"tool"_s));
+        QCOMPARE(state(u"tool"_s), Qt::Checked);
+        QCOMPARE(m_updates->aurSkipped(), 0);
+    }
+
     void everythingGoesFromAllToNoneToRecommended()
     {
         load(u"held.plan.json"_s);
 
         m_updates->toggleAll();
         QCOMPARE(m_updates->checkState(), Qt::Checked);
-        QCOMPARE(m_updates->selectedCount(), m_updates->selectableCount());
+        QCOMPARE(m_updates->selectedCount(), 14);
         m_updates->toggleAll();
         QCOMPARE(m_updates->checkState(), Qt::Unchecked);
         QCOMPARE(m_updates->selectedCount(), 0);
@@ -328,10 +451,39 @@ private Q_SLOTS:
                  qPrintable(value(m_core, UpdateChoice::DetailRole).toString()));
     }
 
-    void aNewPlanIsANewChoice()
+    // As when a check ends while a person chooses.
+    void aChoiceStaysInANewPlanForWhatHasNotChanged()
     {
         load(u"held.plan.json"_s);
-        m_updates->toggleAll();
+        m_updates->toggleOpen(row(u"Ready to Install"_s));
+        m_updates->toggle(row(u"firefox"_s));
+        m_updates->toggle(row(u"mesa"_s));
+        m_updates->toggle(row(u"qt6"_s));
+        m_updates->toggle(row(u"kwin"_s));
+        const QStringList chosen = picked();
+
+        load(u"held.plan.json"_s);
+        QCOMPARE(picked(), chosen);
+
+        load(u"held.plan.json"_s, [](QJsonObject &entry) {
+            if (entry[u"name"] == u"mesa"_s || entry[u"name"] == u"qt6-base"_s) {
+                entry[u"version"] = u"99-1"_s;
+            }
+        });
+        QCOMPARE(state(u"firefox"_s), Qt::Unchecked);
+        QCOMPARE(state(u"mesa"_s), Qt::Checked);
+        QCOMPARE(state(u"qt6"_s), Qt::Unchecked);
+        QVERIFY2(state(u"kwin"_s) == Qt::Unchecked, "what it needs is not chosen any more");
+
+        load(u"ready.plan.json"_s);
+        m_plan->load({});
+        load(u"held.plan.json"_s);
+        QVERIFY2(m_updates->recommended(), "an update has run since");
+    }
+
+    void whatWasNotChosenIsAsRecommendedInANewPlan()
+    {
+        load(u"held.plan.json"_s);
         m_updates->toggleOpen(row(m_core));
 
         load(u"waiting.plan.json"_s);

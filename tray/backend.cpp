@@ -10,6 +10,15 @@
 #include "session.h"
 #include "status.h"
 
+#include <chrono>
+
+using namespace std::chrono_literals;
+
+namespace
+{
+constexpr auto quietFor = 2s;
+}
+
 Backend::Backend(const QDBusConnection &system, const QDBusConnection &session, QObject *parent)
     : QObject(parent)
     , m_client(new ServiceClient(system, this))
@@ -30,15 +39,28 @@ Backend::Backend(const QDBusConnection &system, const QDBusConnection &session, 
             return;
         }
         // What the service last said may be from before it was called.
-        const auto checkIfNeeded = [this] {
-            const bool idle = m_client->state() == ServiceClient::State::Idle && !m_client->pending();
-            if (idle && m_client->settingsProblem().isEmpty() && !m_plan->complete()) {
-                m_client->check();
-            }
-        };
-        connect(m_client, &ServiceClient::refreshed, this, checkIfNeeded, Qt::SingleShotConnection);
+        connect(m_client, &ServiceClient::refreshed, this, &Backend::checkIfNeeded, Qt::SingleShotConnection);
         m_client->refresh();
     });
+
+    m_soon.setSingleShot(true);
+    m_soon.setInterval(quietFor);
+    connect(&m_soon, &QTimer::timeout, this, &Backend::checkIfNeeded);
+}
+
+// Checks when there is no plan to show. What runs may leave one, or go on
+// with another step, as the scheduled update does once it has updated
+// SaferUpdate: only once it has been over for a while is there none to come.
+void Backend::checkIfNeeded()
+{
+    if (m_plan->complete() || !m_client->settingsProblem().isEmpty()) {
+        return;
+    }
+    if (m_client->state() == ServiceClient::State::Idle && !m_client->pending()) {
+        m_client->check();
+    } else {
+        m_soon.start();
+    }
 }
 
 ServiceClient *Backend::client() const

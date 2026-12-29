@@ -39,6 +39,8 @@ pub struct Settings {
     pub config: PathBuf,
     /// Where answers from the web are kept between runs.
     pub cache_dir: PathBuf,
+    /// Where GateIron's releases are, when not on GitHub.
+    pub releases: Option<PathBuf>,
     pub timer: Timer,
 }
 
@@ -46,6 +48,13 @@ impl Settings {
     /// The rules as the files give them now.
     fn rules(&self) -> Result<Rules, saferupdate_core::Error> {
         Rules::with_overrides(&self.config).map(|rules| rules.counting_days_in(TimeZone::system()))
+    }
+
+    /// What `rules` read from the web.
+    fn web(&self, rules: &Rules) -> Web {
+        Web::new(rules)
+            .keeping_in(&self.cache_dir)
+            .with_releases_in(self.releases.as_deref())
     }
 }
 
@@ -56,6 +65,8 @@ pub struct Service {
     activity: Activity,
     /// Why updates are paused, as last told: empty while the rules are valid.
     paused: Mutex<String>,
+    /// Held while SaferUpdate's newest release is looked for.
+    looking: async_lock::Mutex<()>,
 }
 
 #[interface(name = "com.gateiron.SaferUpdate1")]
@@ -144,7 +155,7 @@ impl Service {
             .admit(connection, &header, Action::UpdateItself)
             .await?;
         let rules = self.rules(&emitter).await?;
-        Ok(self.itself_first(&emitter, rules).await)
+        self.itself_first(&emitter, rules).await
     }
 
     #[zbus(out_args("outcome"))]
@@ -172,7 +183,7 @@ impl Service {
         if !due {
             return Ok("not_due".to_owned());
         }
-        if self.itself_first(&emitter, rules.clone()).await {
+        if self.itself_first(&emitter, rules.clone()).await? {
             return Ok("updated_itself".to_owned());
         }
         let operation = self.begin(State::Checking, &emitter).await?;
@@ -482,6 +493,7 @@ impl Service {
             lifetime,
             activity,
             paused: Mutex::new(String::new()),
+            looking: async_lock::Mutex::new(()),
         }
     }
 
@@ -627,47 +639,65 @@ impl Service {
     /// Installs SaferUpdate's newest release when there is one to install
     /// by itself, and returns whether it did. What goes wrong keeps nothing
     /// else from being done, so it is only told.
-    async fn itself_first(&self, emitter: &SignalEmitter<'_>, rules: Rules) -> bool {
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Cancelled`] when it was asked to stop, installed or not: so
+    /// was whatever it goes before.
+    async fn itself_first(&self, emitter: &SignalEmitter<'_>, rules: Rules) -> Result<bool, Error> {
         if self.activity.state() != State::Idle {
-            return false;
+            return Ok(false);
         }
+        // Another caller's look is as good.
+        let Some(_looking) = self.looking.try_lock() else {
+            return Ok(false);
+        };
         // Nothing is shown to run while only looking, which most times
         // finds nothing.
         let settings = Arc::clone(&self.settings);
         let looking = rules.clone();
         let found = blocking::unblock(move || {
-            let mut web = Web::new(&looking).keeping_in(&settings.cache_dir);
+            let mut web = settings.web(&looking);
             Update::new(settings.target.clone(), &looking).newer_itself(web.sources().releases)
         })
         .await;
         let release = match found {
             Ok(Some(release)) => release,
-            Ok(None) => return false,
+            Ok(None) => return Ok(false),
             Err(error) => {
                 eprintln!("SaferUpdate does not update itself now: {}", chain(&error));
-                return false;
+                return Ok(false);
             }
         };
-        let Ok(operation) = self.begin(State::UpdatingItself, emitter).await else {
-            return false;
+        let operation = match self.begin(State::UpdatingItself, emitter).await {
+            Ok(operation) => operation,
+            Err(Error::Cancelled) => return Err(Error::Cancelled),
+            Err(_) => return Ok(false),
         };
         let installed = self
             .work(&operation, emitter, rules, move |update, web| {
                 update.update_itself(&release, web.sources().releases)
             })
             .await;
-        if installed.is_ok() {
+        if matches!(installed, Ok(true)) {
             // Made by the build before, and with this update in it.
             let _ = fs::remove_file(self.settings.target.plan());
             let _ = self.plan_invalidate(emitter).await;
         }
+        let cancelled = operation.cancel().is_requested();
         self.end(operation, emitter).await;
-        if let Err(error) = &installed {
-            let why = format!("SaferUpdate could not update itself: {}", chain(error));
-            let _ = Self::warning(emitter, &why).await;
-            eprintln!("{why}");
+        if cancelled {
+            return Err(Error::Cancelled);
         }
-        installed.is_ok()
+        match installed {
+            Ok(installed) => Ok(installed),
+            Err(error) => {
+                let why = format!("SaferUpdate could not update itself: {}", chain(&error));
+                let _ = Self::warning(emitter, &why).await;
+                eprintln!("{why}");
+                Ok(false)
+            }
+        }
     }
 
     /// Installs what a person chose, as `choosing` tells the update, unless
@@ -832,7 +862,7 @@ impl Service {
             let update = Update::new(settings.target.clone(), &rules)
                 .with_progress(sender)
                 .with_cancel(cancel);
-            let mut web = Web::new(&rules).keeping_in(&settings.cache_dir);
+            let mut web = settings.web(&rules);
             work(update, &mut web)
         })
         .await;

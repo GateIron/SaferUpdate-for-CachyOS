@@ -84,6 +84,8 @@ pub struct Web {
     news: Feeds,
     hardware: Sysfs,
     releases: GitHubReleases,
+    /// The releases read instead of those, if any.
+    given: Option<GivenReleases>,
 }
 
 impl Web {
@@ -135,7 +137,17 @@ impl Web {
                 scratch: None,
                 failed: Vec::new(),
             },
+            given: None,
         }
+    }
+
+    /// Reads GateIron's releases from `dir`, when one is given, in place of
+    /// GitHub: each file as `DIR/TAG/FILE`, with its signature beside it as
+    /// `FILE.signature`.
+    #[must_use]
+    pub fn with_releases_in(mut self, dir: Option<&Path>) -> Self {
+        self.given = dir.map(|dir| GivenReleases(dir.to_owned()));
+        self
     }
 
     /// Keeps the tracker's pages in `dir` between runs, so that they are
@@ -159,7 +171,10 @@ impl Web {
             aur: &mut self.aur,
             news: &mut self.news,
             hardware: &mut self.hardware,
-            releases: &mut self.releases,
+            releases: match &mut self.given {
+                Some(given) => given,
+                None => &mut self.releases,
+            },
         }
     }
 
@@ -616,6 +631,44 @@ impl GitHubReleases {
             Err(failure) => return Err(failure.at(&signature_url)),
         };
         Ok(Downloaded { file, signature })
+    }
+}
+
+/// GateIron's releases in a directory, for tests.
+struct GivenReleases(PathBuf);
+
+impl Releases for GivenReleases {
+    fn latest(&mut self, latest: &str) -> Result<Release, Unavailable> {
+        let (repository, name) = latest
+            .split_once("/releases/latest/download/")
+            .ok_or_else(|| Unavailable::new(latest, "it names no release"))?;
+        let tags = fs::read_dir(&self.0).map_err(|error| Unavailable::new(latest, error))?;
+        tags.flatten()
+            .filter(|tag| tag.path().join(name).exists())
+            .filter_map(|tag| tag.file_name().into_string().ok())
+            .max_by(|one, other| alpm::vercmp(one.as_str(), other.as_str()))
+            .map(|tag| Release {
+                url: format!("{repository}/releases/download/{tag}/{name}"),
+                tag,
+            })
+            .ok_or_else(|| Unavailable::new(latest, "it has no release"))
+    }
+
+    fn download(&mut self, release: &Release) -> Result<Downloaded, Unavailable> {
+        let (_, name) = release
+            .url
+            .rsplit_once('/')
+            .ok_or_else(|| Unavailable::new(&release.url, "it names no file"))?;
+        let dir = self.0.join(&release.tag);
+        let signature = dir.join(format!("{name}.signature"));
+        Ok(Downloaded {
+            file: dir.join(name),
+            signature: signature.exists().then_some(signature),
+        })
+    }
+
+    fn keeps(&self, _: &Release) -> bool {
+        false
     }
 }
 

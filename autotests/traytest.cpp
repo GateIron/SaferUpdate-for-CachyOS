@@ -7,6 +7,7 @@
 #include "mockservice.h"
 #include "notifier.h"
 #include "privatebus.h"
+#include "relaunch.h"
 
 #include <KStatusNotifierItem>
 
@@ -200,6 +201,19 @@ private Q_SLOTS:
         QCOMPARE(m_item->overlayIconName(), overlay);
         QCOMPARE(int(m_item->status()), status);
         QCOMPARE(m_item->attentionIconName(), u"update-high"_s);
+    }
+
+    // With no window open to ask for one, there would be no list to show.
+    void aSelfUpdateThatEndsWithTheWindowClosedChecks()
+    {
+        const Relaunch relaunch(m_backend.get(), m_notifier.get(), m_window.get(), nullptr);
+        m_mock->setUpdatesItself(true);
+        m_backend->client()->updateItself();
+        QTRY_COMPARE(m_mock->calls(), QStringList{u"UpdateItself"_s});
+
+        m_mock->finish();
+
+        QTRY_COMPARE(m_mock->calls(), (QStringList{u"UpdateItself"_s, u"Check"_s}));
     }
 
     void theMenuOffersWhatCanBeDone()

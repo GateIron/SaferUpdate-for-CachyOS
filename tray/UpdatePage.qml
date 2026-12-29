@@ -72,6 +72,26 @@ Kirigami.ScrollablePage {
         return texts;
     }
 
+    // Scrolls just enough to show what the keyboard has moved to.
+    function reveal(item: Item) {
+        let above = item;
+        while (above && above !== content) {
+            above = above.parent;
+        }
+        if (!above || !(item as T.Control)?.visualFocus) {
+            return;
+        }
+        const margin = Kirigami.Units.gridUnit;
+        const top = item.mapToItem(flickable.contentItem, 0, 0).y - margin;
+        const bottom = top + item.height + 2 * margin;
+        const lowest = Math.max(flickable.originY, flickable.originY + flickable.contentHeight - flickable.height);
+        const shown = Math.min(top, Math.max(flickable.contentY, bottom - flickable.height));
+        flickable.contentY = Math.max(flickable.originY, Math.min(lowest, shown));
+    }
+
+    readonly property Item focused: Window.activeFocusItem
+    onFocusedChanged: reveal(focused)
+
     title: KI18n.i18nc("@title", "Updates")
 
     actions: [
@@ -264,7 +284,8 @@ Kirigami.ScrollablePage {
         PackageRows {
             objectName: "removalRows"
             Layout.fillWidth: true
-            visible: page.idle && packages.count > 0
+            // With what is recommended; what else is chosen says its own.
+            visible: page.idle && packages.count > 0 && page.plan.updates.recommended
             title: KI18n.i18nc("@label", "To be removed, being in the way:")
             packages: page.plan.removals
         }

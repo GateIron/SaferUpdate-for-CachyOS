@@ -220,7 +220,7 @@ TestCase {
         verify(item("consequences").visible);
         verify(item("malwareWarning").visible);
         verify(item("skipWarning").visible);
-        compare(item("allDetail").text, "10 of 14 selected");
+        compare(item("allDetail").text, "10 of 15 selected");
         compare(box("example-app-bin").checkState, Qt.Checked);
         compare(box("qt6").checkState, Qt.Checked);
         const update = item("updateButton");
@@ -247,6 +247,23 @@ TestCase {
         compare(kwin.checkState, Qt.Checked);
         keyClick(Qt.Key_Space);
         compare(kwin.checkState, Qt.Unchecked);
+    }
+
+    function test_theListFollowsTheKeyboard() {
+        waitForPlan("many-held.plan.json");
+        const flickable = window.pageStack.currentItem.flickable;
+        scrollTo(item("allBox")).forceActiveFocus(Qt.TabFocusReason);
+        const inSight = () => {
+            const focused = window.activeFocusItem;
+            const top = focused.mapToItem(flickable, 0, 0).y;
+            return top >= 0 && top + focused.height <= flickable.height;
+        };
+        for (const key of [Qt.Key_Tab, Qt.Key_Backtab]) {
+            for (let press = 0; press < 40; ++press) {
+                keyClick(key, key === Qt.Key_Backtab ? Qt.ShiftModifier : Qt.NoModifier);
+                verify(inSight(), press + ": " + window.activeFocusItem);
+            }
+        }
     }
 
     function test_nothingSelectedSaysWhyItCannotInstall() {
@@ -384,6 +401,7 @@ TestCase {
                 "Requires removal of example-codec, which appears to have nothing depending on it. But we cannot confirm it is unused.");
         compare(item("updateButton").text, "Install 1 Update");
         mouseClick(box("example-player"));
+        verify(!item("removalRows").visible, "it goes with what is recommended");
         verify(!item("skipWarning").visible, "it skips no wait");
         mouseClick(item("updateButton"));
         tryCompare(mock, "calls", ["Install(example-player 2.0-1, geocode-glib 3.26.4-6)"]);

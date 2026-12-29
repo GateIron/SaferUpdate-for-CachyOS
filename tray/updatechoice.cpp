@@ -11,6 +11,7 @@
 #include <QHash>
 #include <QJsonDocument>
 #include <QLocale>
+#include <QRegularExpression>
 #include <QTextDocumentFragment>
 
 #include <algorithm>
@@ -35,6 +36,52 @@ QList<QJsonObject> reasons(const UpdateChoice::Update &update)
         found << also.toObject();
     }
     return found;
+}
+
+// All that a person is shown of an update, to tell whether another plan has
+// the same.
+QString shown(const UpdateChoice::Update &update)
+{
+    QJsonArray why;
+    for (const QJsonObject &reason : reasons(update)) {
+        why << reason;
+    }
+    const QJsonArray all{name(update), update.entry.value(u"version"), update.archived, why};
+    return QString::fromUtf8(QJsonDocument(all).toJson(QJsonDocument::Compact));
+}
+
+// The older builds, those that install only with one another together: whose
+// newer builds are in one of the plan's sets, or that fit one another.
+QList<QList<UpdateChoice::Update>> installedTogether(const QList<UpdateChoice::Update> &older, const QJsonArray &sets)
+{
+    QList<QList<UpdateChoice::Update>> groups;
+    const auto tied = [&sets](const UpdateChoice::Update &one, const UpdateChoice::Update &other) {
+        const auto fits = [](const UpdateChoice::Update &build, const QString &name) {
+            const QJsonArray needs = build.entry.value(u"fits").toArray();
+            return std::ranges::any_of(needs, [&name](const QJsonValue &need) {
+                static const QRegularExpression version(u"[<>=]"_s);
+                return need.toString().section(version, 0, 0) == name;
+            });
+        };
+        return fits(one, name(other)) || fits(other, name(one)) || std::ranges::any_of(sets, [&one, &other](const QJsonValue &set) {
+                   const QJsonArray packages = set.toObject().value(u"packages").toArray();
+                   return packages.contains(name(one)) && packages.contains(name(other));
+               });
+    };
+    for (const UpdateChoice::Update &build : older) {
+        QList<UpdateChoice::Update> together{build};
+        groups.removeIf([&together, &tied, &build](const QList<UpdateChoice::Update> &group) {
+            const bool joins = std::ranges::any_of(group, [&tied, &build](const UpdateChoice::Update &other) {
+                return tied(build, other);
+            });
+            if (joins) {
+                together = group + together;
+            }
+            return joins;
+        });
+        groups << together;
+    }
+    return groups;
 }
 
 // A list that stays a line or two long, however many there are.
@@ -173,7 +220,7 @@ int UpdateChoice::selectedCount() const
 
 int UpdateChoice::selectableCount() const
 {
-    return packagesIn(everything());
+    return packagesIn(matching(&Choice::selectable));
 }
 
 bool UpdateChoice::recommended() const
@@ -188,16 +235,12 @@ QString UpdateChoice::consequences() const
 
 int UpdateChoice::coreSkipped() const
 {
-    return int(std::ranges::count_if(m_selected, [this](int choice) {
-        return m_choices.at(choice).skipsCore;
-    }));
+    return total(m_selected, &Choice::skipsCore);
 }
 
 int UpdateChoice::aurSkipped() const
 {
-    return int(std::ranges::count_if(m_selected, [this](int choice) {
-        return m_choices.at(choice).skipsAur;
-    }));
+    return total(m_selected, &Choice::skipsAur);
 }
 
 int UpdateChoice::readyCount() const
@@ -242,8 +285,8 @@ void UpdateChoice::setUpdates(const QList<Update> &updates, const QJsonArray &se
         choice.packages = packages;
         choices << choice;
     };
-    if (!older.isEmpty()) {
-        add(older, {});
+    for (const QList<Update> &together : installedTogether(older, sets)) {
+        add(together, {});
     }
     for (const QJsonValue &value : sets) {
         const QJsonObject set = value.toObject();
@@ -283,10 +326,11 @@ void UpdateChoice::setUpdates(const QList<Update> &updates, const QJsonArray &se
         QList<QPair<Holds::Concern, QString>> lines;
         choice.installs = true;
         choice.selectable = true;
+        choice.dependency = true;
         for (const Update &package : std::as_const(choice.packages)) {
             const bool installs = package.archived || package.entry.value(u"status").toString() == u"install";
             choice.archived = choice.archived || package.archived;
-            choice.dependency = choice.dependency || package.entry.value(u"change").toString() == u"dependency";
+            choice.dependency = choice.dependency && package.entry.value(u"change").toString() == u"dependency";
             choice.installs = choice.installs && installs;
             // A plan from before a person could choose says of none that waits that it may be.
             choice.selectable = choice.selectable && (installs || package.entry.value(u"may_be_picked").toBool());
@@ -298,6 +342,8 @@ void UpdateChoice::setUpdates(const QList<Update> &updates, const QJsonArray &se
                     choice.needs << other;
                 }
             }
+            bool skipsCore = false;
+            bool skipsAur = false;
             const QList<QJsonObject> own = reasons(package);
             for (const QJsonObject &reason : own) {
                 // What waits only for another of the set is shown with it.
@@ -309,12 +355,17 @@ void UpdateChoice::setUpdates(const QList<Update> &updates, const QJsonArray &se
                 }
                 const Holds::Concern concern = Holds::concern(reason, why);
                 lines << qMakePair(concern, Holds::describe(name(package), reason));
-                choice.skipsCore = choice.skipsCore || (concern == Holds::Concern::Core && others.isEmpty());
-                choice.skipsAur = choice.skipsAur || (concern == Holds::Concern::Aur && others.isEmpty());
-                if (const QDate until = Holds::until(reason); until.isValid()) {
+                const QDate until = Holds::until(reason);
+                if (until.isValid()) {
                     choice.until << until;
                 }
+                // Neither one that waits only for another, nor one whose wait is over.
+                const bool skips = others.isEmpty() && (until.isValid() || !reason.contains(u"qualifies"));
+                skipsCore = skipsCore || (skips && concern == Holds::Concern::Core);
+                skipsAur = skipsAur || (skips && concern == Holds::Concern::Aur);
             }
+            choice.skipsCore += int(skipsCore);
+            choice.skipsAur += int(skipsAur);
         }
         // The most serious first, and each line once.
         std::ranges::stable_sort(lines, {}, &QPair<Holds::Concern, QString>::first);
@@ -333,8 +384,9 @@ void UpdateChoice::setUpdates(const QList<Update> &updates, const QJsonArray &se
     }
 
     beginResetModel();
+    const QHash<QString, bool> chosen = recommended() ? QHash<QString, bool>() : chosenBefore();
     m_choices = choices;
-    m_selected = matching(&Choice::installs);
+    m_selected = keeping(chosen);
     m_consequences.clear();
     m_rows.clear();
     for (int category = Ready; category < Categories; ++category) {
@@ -349,6 +401,65 @@ void UpdateChoice::setUpdates(const QList<Update> &updates, const QJsonArray &se
     endResetModel();
     Q_EMIT rowsChanged();
     Q_EMIT selectionChanged();
+}
+
+// Whether each package a person chose among was chosen, by all that they
+// were shown of it.
+QHash<QString, bool> UpdateChoice::chosenBefore() const
+{
+    QHash<QString, bool> chosen;
+    for (int choice = 0; choice < m_choices.size(); ++choice) {
+        for (const Update &package : m_choices.at(choice).packages) {
+            chosen.insert(shown(package), m_selected.contains(choice));
+        }
+    }
+    return chosen;
+}
+
+// What is recommended, but for what is as it was when a person chose.
+UpdateChoice::Selection UpdateChoice::keeping(const QHash<QString, bool> &chosen) const
+{
+    Selection selected = matching(&Choice::installs);
+    if (chosen.isEmpty()) {
+        return selected;
+    }
+    for (int choice = 0; choice < m_choices.size(); ++choice) {
+        const QList<Update> &packages = m_choices.at(choice).packages;
+        const bool same = std::ranges::all_of(packages, [&chosen](const Update &package) {
+            return chosen.contains(shown(package));
+        });
+        if (!same) {
+            continue;
+        }
+        const bool all = std::ranges::all_of(packages, [&chosen](const Update &package) {
+            return chosen.value(shown(package));
+        });
+        if (all && m_choices.at(choice).selectable) {
+            selected << choice;
+        } else {
+            selected.remove(choice);
+        }
+    }
+    const Selection older = selected & matching(&Choice::archived);
+    for (const int choice : older) {
+        if (std::ranges::any_of(selected, [this, choice](int other) {
+                return rivals(choice, other);
+            })) {
+            selected.remove(choice);
+        }
+    }
+    selected -= withDependents(matching([](const Choice &) {
+                                   return true;
+                               })
+                               - selected);
+    return withoutStrays(selected);
+}
+
+// selected without what is new here and nothing chosen needs.
+UpdateChoice::Selection UpdateChoice::withoutStrays(const Selection &selected) const
+{
+    const Selection dependencies = matching(&Choice::dependency);
+    return selected - (dependencies - withNeeds(selected - dependencies));
 }
 
 void UpdateChoice::toggle(int row)
@@ -395,15 +506,18 @@ void UpdateChoice::change(const Selection &chosen, const Selection &cleared)
     const Selection before = m_selected;
     Selection wanted = chosen;
     for (const int choice : chosen) {
-        // By itself nothing needs it, so it comes with what does.
-        if (m_choices.at(choice).dependency && !withDependents({choice}).intersects(before + chosen - Selection{choice})) {
-            for (int other = 0; other < m_choices.size(); ++other) {
-                if (m_choices.at(other).selectable && m_choices.at(other).needs.contains(choice)) {
-                    wanted << other;
-                    break;
-                }
-            }
+        if (!m_choices.at(choice).dependency) {
+            continue;
         }
+        // By itself nothing needs it, so it comes with what does.
+        const Selection needing = withDependents({choice}) & matching([](const Choice &other) {
+                                      return other.selectable && !other.dependency;
+                                  });
+        if (needing.isEmpty() || needing.intersects(before + chosen)) {
+            continue;
+        }
+        const Selection best = needing & matching(&Choice::installs);
+        wanted << *std::ranges::min_element(best.isEmpty() ? needing : best);
     }
     wanted = withNeeds(wanted);
     Selection outdone;
@@ -416,12 +530,10 @@ void UpdateChoice::change(const Selection &chosen, const Selection &cleared)
     }
     m_selected -= withDependents(cleared + outdone);
     m_selected += wanted;
-    // What is new here only for another goes once nothing chosen needs it.
-    const Selection dependencies = matching(&Choice::dependency);
-    m_selected -= dependencies - withNeeds(m_selected - dependencies);
+    m_selected = withoutStrays(m_selected);
 
     const Selection added = m_selected - before - chosen;
-    const Selection removed = before - m_selected - cleared - outdone - dependencies;
+    const Selection removed = before - m_selected - cleared - outdone - matching(&Choice::dependency);
     QStringList consequences;
     if (!added.isEmpty()) {
         consequences << i18ncp("@info %2 is one update or a list",
@@ -613,11 +725,18 @@ bool UpdateChoice::rivals(int one, int other) const
 
 int UpdateChoice::packagesIn(const Selection &choices) const
 {
-    int count = 0;
+    return total(choices, [](const Choice &choice) {
+        return int(choice.packages.size());
+    });
+}
+
+int UpdateChoice::total(const Selection &choices, const std::function<int(const Choice &)> &count) const
+{
+    int total = 0;
     for (const int choice : choices) {
-        count += int(m_choices.at(choice).packages.size());
+        total += count(m_choices.at(choice));
     }
-    return count;
+    return total;
 }
 
 QString UpdateChoice::names(const Selection &choices) const

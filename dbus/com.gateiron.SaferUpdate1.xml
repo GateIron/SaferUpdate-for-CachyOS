@@ -63,9 +63,11 @@ Cancel. Both changes come with PropertiesChanged.
          starts the new build. A release that has to wait installs with the
          rest of an update once it can, and costs the caller nothing: updated
          is false, as it is while another operation runs. No LastRun is kept,
-         and a new one leaves no Plan. State is "updating_itself" only once
-         there is something to download or install. Allowed to whoever is at
-         the computer, with no password. -->
+         and a new one leaves no Plan. Fails with
+         com.gateiron.SaferUpdate1.Error.Cancelled when Cancel stops it, as
+         it stops what the caller was to do next. State is "updating_itself"
+         only once there is something to download or install. Allowed to
+         whoever is at the computer, with no password. -->
     <method name="UpdateItself">
       <arg name="updated" type="b" direction="out"/>
     </method>
@@ -112,8 +114,9 @@ Cancel. Both changes come with PropertiesChanged.
          the name and version the plan kept gives, and reasons, every one it
          gives for the update to wait: its own reason, then those in also.
          None waits for a time. One picked that the plan locks (may_be_picked
-         false), whose version changed since, or that does not fit the rest
-         stays, with a warning in the record. Asks for the action
+         false) or that does not fit the rest stays, and so does one whose
+         version changed since, unless the new version would install by
+         itself; the record's errors say why. Asks for the action
          install-set-aside when any reason needs a person's approval, or else
          update. Fails with org.freedesktop.DBus.Error.InvalidArgs, installing
          nothing, when the list is empty, or when one approved no longer waits

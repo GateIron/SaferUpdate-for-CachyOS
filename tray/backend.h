@@ -6,6 +6,7 @@
 #include <QDBusConnection>
 #include <QDateTime>
 #include <QObject>
+#include <QTimer>
 #include <qqmlintegration.h>
 
 class LastRun;
@@ -46,6 +47,9 @@ public:
     void opened();
 
 private:
+    void checkIfNeeded();
+
+    QTimer m_soon;
     ServiceClient *m_client;
     Plan *m_plan;
     LastRun *m_lastRun;

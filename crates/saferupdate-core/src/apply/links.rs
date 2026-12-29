@@ -68,6 +68,8 @@ pub(super) struct Installing {
     pub(super) name: String,
     pub(super) version: String,
     pub(super) path: PathBuf,
+    /// The names of what it says it needs.
+    pub(super) depends: Vec<String>,
     /// Whether it was built elsewhere than the repositories, against
     /// libraries that may be newer than any they have.
     pub(super) built_elsewhere: bool,
@@ -79,6 +81,10 @@ pub(super) struct Installed {
     root: PathBuf,
     /// The version of each package.
     versions: BTreeMap<String, String>,
+    /// The names of what each package says it needs.
+    depends: HashMap<String, Vec<String>>,
+    /// The packages that provide each name.
+    providers: HashMap<String, Vec<String>>,
     /// The package of each file in the loader's own directories.
     owners: HashMap<String, String>,
     /// The files of each package that is held back.
@@ -93,7 +99,16 @@ impl Installed {
             root: PathBuf::from(alpm.root()),
             ..Self::default()
         };
+        let names = |list: alpm::AlpmList<'_, &alpm::Dep>| -> Vec<String> {
+            list.iter().map(|named| named.name().to_owned()).collect()
+        };
         for package in alpm.localdb().pkgs() {
+            let name = package.name().to_owned();
+            for provided in names(package.provides()) {
+                let providers = installed.providers.entry(provided).or_default();
+                providers.push(name.clone());
+            }
+            installed.depends.insert(name, names(package.depends()));
             let files = package.files();
             let files = files
                 .files()
@@ -231,11 +246,13 @@ impl Contents {
             let entry = entry?;
             let path = entry.path()?.to_string_lossy().into_owned();
             contents.note_module(&path);
-            if entry.header().entry_type().is_symlink()
+            let kind = entry.header().entry_type();
+            if (kind.is_symlink() || kind.is_hard_link())
                 && let Some(target) = entry.link_name()?
             {
-                let target = led_to(&path, &target);
-                contents.links.insert(path.clone(), target);
+                // A hard link names a file of the package by its whole path.
+                let from = if kind.is_symlink() { &path } else { "" };
+                contents.links.insert(path.clone(), led_to(from, &target));
             }
             if !entry.header().entry_type().is_file() || entry.size() > MAX_ELF {
                 continue;
@@ -337,6 +354,8 @@ struct World<'a> {
     installed: &'a Installed,
     /// The version of each package that installs.
     installing: BTreeMap<&'a str, &'a str>,
+    /// The names of what each of those says it needs.
+    depends: BTreeMap<&'a str, &'a [String]>,
     /// The packages the update removes.
     removed: &'a BTreeSet<&'a str>,
     /// The libraries that install.
@@ -414,6 +433,28 @@ impl World<'_> {
         self.installed.held.contains_key(package)
     }
 
+    /// The packages held back that `package` needs, by what it and those
+    /// between say they need.
+    fn held_under(&self, package: &str) -> BTreeSet<&str> {
+        let mut seen = BTreeSet::from([package]);
+        let mut queue = vec![package];
+        let mut held = BTreeSet::new();
+        while let Some(package) = queue.pop() {
+            if let Some((package, _)) = self.installed.held.get_key_value(package) {
+                held.insert(package.as_str());
+            }
+            let installing = self.depends.get(package).copied();
+            let depends =
+                installing.or_else(|| self.installed.depends.get(package).map(Vec::as_slice));
+            for name in depends.into_iter().flatten() {
+                let providers = self.installed.providers.get(name).into_iter().flatten();
+                let found = providers.chain([name]).map(String::as_str);
+                queue.extend(found.filter(|name| seen.insert(name)));
+            }
+        }
+        held
+    }
+
     /// The installed package with another version of the library `soname`,
     /// if one has any.
     fn other_version(&self, soname: &str, is_64: bool) -> Option<&str> {
@@ -449,6 +490,10 @@ pub(super) fn check(
         installing: packages
             .iter()
             .map(|package| (package.name.as_str(), package.version.as_str()))
+            .collect(),
+        depends: packages
+            .iter()
+            .map(|package| (package.name.as_str(), package.depends.as_slice()))
             .collect(),
         removed,
         libraries: libraries(packages, &contents),
@@ -533,6 +578,13 @@ fn lacked_by_installing(
                     }
             })
         };
+        // Any other file may do without, as a plugin for a package that is
+        // only recommended.
+        let must_start = || {
+            before.as_ref().map_or(object.program, |before| {
+                world.loaded_with(before, contents, When::Now).is_some()
+            })
+        };
         let known = found.needs.len();
         for soname in &object.links {
             if contents.library(soname, object.is_64).is_some() {
@@ -550,6 +602,14 @@ fn lacked_by_installing(
                     }
                 } else if let Some(owner) = world.other_version(soname, object.is_64) {
                     found.newer(world, path, soname, owner);
+                } else if must_start() {
+                    // New with a build held back, whichever that is.
+                    for owner in world.held_under(&package.name) {
+                        found.newer(world, path, soname, owner);
+                    }
+                    if package.built_elsewhere {
+                        found.add(path, soname, soname.clone());
+                    }
                 }
                 continue;
             };
@@ -799,7 +859,7 @@ mod tests {
     }
 
     /// A file of a package: its path, and what is in it, or "->" and the
-    /// file it links to.
+    /// file it links to, or "=>" and the one it is a hard link to.
     type Contents<'f> = (&'f str, Vec<u8>);
 
     impl Bench {
@@ -871,12 +931,19 @@ mod tests {
             self.installed.add(name, version, files, held);
         }
 
+        /// Has the package `name`, installed, need `needed`.
+        fn needs(&mut self, name: &str, needed: &str) {
+            let depends = self.installed.depends.entry(name.to_owned()).or_default();
+            depends.push(needed.to_owned());
+        }
+
         fn installing(&mut self, name: &str, version: &str, files: &[Contents<'_>]) {
             let path = self.package(name, files);
             self.installing.push(Installing {
                 name: name.to_owned(),
                 version: version.to_owned(),
                 path,
+                depends: Vec::new(),
                 built_elsewhere: false,
             });
         }
@@ -887,8 +954,15 @@ mod tests {
             let mut archive = tar::Builder::new(encoder);
             for (installed, data) in files {
                 let mut header = tar::Header::new_gnu();
-                if let Some(target) = data.strip_prefix(b"->") {
-                    header.set_entry_type(tar::EntryType::Symlink);
+                let linked = [
+                    (tar::EntryType::Symlink, data.strip_prefix(b"->")),
+                    (tar::EntryType::Link, data.strip_prefix(b"=>")),
+                ];
+                if let Some((kind, target)) = linked
+                    .into_iter()
+                    .find_map(|(kind, target)| Some((kind, target?)))
+                {
+                    header.set_entry_type(kind);
                     header.set_size(0);
                     let target = std::str::from_utf8(target).unwrap();
                     archive.append_link(&mut header, installed, target).unwrap();
@@ -1008,6 +1082,49 @@ mod tests {
         }
     }
 
+    /// `thing` held back would bring the library, which no package has yet.
+    #[test]
+    fn a_library_new_with_a_build_held_back_is_found_missing() {
+        for through in [None, Some("meta")] {
+            let mut bench = Bench::new();
+            let extra = bench.library("libextra.so.1", &[("", "extra")]);
+            let program = bench.caller("extra", &extra, &[]);
+            bench.install("thing", "1-1", true, &[]);
+            bench.install("other", "1-1", true, &[]);
+            bench.installing("app", "2-1", &[("usr/bin/app", program)]);
+            assert_eq!(bench.found(), [""; 0], "nothing it needs is held back");
+
+            bench.installing[0].depends = vec![through.unwrap_or("thing").to_owned()];
+            bench.needs("meta", "thing");
+
+            assert_eq!(bench.found(), ["app 2-1: thing>1-1, for libextra.so.1"]);
+        }
+    }
+
+    #[test]
+    fn a_new_plugin_may_lack_the_library_of_a_package_only_recommended() {
+        let mut bench = Bench::new();
+        let extra = bench.library("libextra.so.1", &[("", "extra")]);
+        let plugin = bench.caller("extra", &extra, &["-shared", "-fPIC"]);
+        bench.install("thing", "1-1", true, &[]);
+        bench.installing("app", "2-1", &[("usr/lib/app/plugin.so", plugin)]);
+        bench.installing[0].depends = vec!["thing".to_owned()];
+
+        assert_eq!(bench.found(), [""; 0]);
+    }
+
+    /// As SaferUpdate's own release, beside which nothing is held back.
+    #[test]
+    fn a_release_built_elsewhere_needs_a_library_nothing_has() {
+        let mut bench = Bench::new();
+        let extra = bench.library("libextra.so.1", &[("", "extra")]);
+        let program = bench.caller("extra", &extra, &[]);
+        bench.installing("app", "2-1", &[("usr/bin/app", program)]);
+        bench.installing[0].built_elsewhere = true;
+
+        assert_eq!(bench.found(), ["app 2-1: libextra.so.1, for libextra.so.1"]);
+    }
+
     #[test]
     fn what_the_machine_lacks_already_is_let_be() {
         let mut bench = Bench::new();
@@ -1080,6 +1197,14 @@ mod tests {
                 b"->../thing2/libthing.so.1.2".to_vec(),
             ),
             ("usr/lib/thing2/libthing.so.1.2", library),
+        ];
+        bench.installing[0].path = bench.package("thing", &files);
+        assert_eq!(bench.found(), [""; 0]);
+
+        let library = bench.library("", &[("", "old")]);
+        let files = [
+            ("usr/lib/linked.so.1.2", library),
+            ("usr/lib/linked.so", b"=>usr/lib/linked.so.1.2".to_vec()),
         ];
         bench.installing[0].path = bench.package("thing", &files);
         assert_eq!(bench.found(), [""; 0]);

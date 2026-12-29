@@ -631,6 +631,8 @@ struct Run<'u> {
     /// What a run cut short, finished by this one, removed: before it was
     /// cut, or since.
     removed_before: Vec<Removed>,
+    /// Why each update picked that does not install was left out.
+    left_out: Vec<String>,
 }
 
 impl<'u> Run<'u> {
@@ -650,6 +652,7 @@ impl<'u> Run<'u> {
             late_holds: Vec::new(),
             reviews: Vec::new(),
             removed_before: Vec::new(),
+            left_out: Vec::new(),
         }
     }
 
@@ -739,8 +742,10 @@ impl<'u> Run<'u> {
                 .map(|&missing| HoldReason::NoBuilder { missing }),
             approved: self.approved.to_vec(),
             picks: self.picks.map(<[Pick]>::to_vec),
+            left_out: Vec::new(),
         };
         let mut plan = planner::plan(&mut pacman, rules, sources, &mut local, SystemTime::now())?;
+        self.left_out = std::mem::take(&mut local.left_out);
         if let Err(error) = local.maintainers.save(&target.maintainers()) {
             plan.warn(format!(
                 "cannot keep who maintains each package from the AUR in {}: {error}",
@@ -805,6 +810,10 @@ impl<'u> Run<'u> {
         }
         self.preflight(&config).map_err(Error::Refused)?;
         let (plan, expected) = self.plan_what_starts(&config, &mut sources)?;
+        for why in &self.left_out {
+            self.report(Progress::Warning(why.clone()));
+        }
+        lock(&self.shared).errors.append(&mut self.left_out);
         let builds: Vec<String> = plan.builds().map(|update| update.name.clone()).collect();
         if expected.is_empty() && builds.is_empty() {
             return Ok(Outcome::NothingToInstall);
@@ -1229,6 +1238,7 @@ impl<'u> Run<'u> {
                             name: added.name,
                             version: added.version,
                             path,
+                            depends: added.depends,
                         })
                         .collect());
                 }

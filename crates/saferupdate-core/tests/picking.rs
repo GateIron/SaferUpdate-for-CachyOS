@@ -273,17 +273,18 @@ fn an_archived_build_installs_only_when_picked() {
     let archived = |picks: &[(&str, &str)]| {
         let plan = picked_from(&new_kernel(), &mut archive(), picks);
         let waits = matches!(plan.package("linux-a").unwrap().status, Status::Hold { .. });
-        (plan.archived().len(), waits, plan.warnings().to_vec())
+        let left_out = left_out(&new_kernel(), &mut archive(), picks);
+        (plan.archived().len(), waits, left_out)
     };
     let older = [("linux-a", "7.4.0-1"), ("linux-a-headers", "7.4.0-1")];
 
     assert_eq!(archived(&older), (2, true, Vec::new()));
     assert_eq!(archived(&[("editor", "2-1")]), (0, true, Vec::new()));
     assert_eq!(archived(&KERNEL), (0, false, Vec::new()));
-    let (count, _, warnings) = archived(&older[..1]);
+    let (count, _, left_out) = archived(&older[..1]);
     assert_eq!(count, 0, "a kernel does not install without its headers");
     assert_eq!(
-        warnings,
+        left_out,
         ["linux-a 7.4.0-1 does not fit what else was selected, and was left out"]
     );
 }
@@ -488,6 +489,94 @@ fn a_library_brings_the_build_again_of_what_needs_it() {
 
     installs(&plan, "systemd");
     assert_eq!(foreign(&plan, "app").status, Status::Install);
+}
+
+/// Why each of `picks` that does not install was left out, on `machine`.
+fn left_out(machine: &Machine, sources: &mut Recorded, picks: &[(&str, &str)]) -> Vec<String> {
+    let mut local = Local {
+        picks: Some(picks.iter().map(|(name, at)| pick(name, at)).collect()),
+        ..Local::default()
+    };
+    machine.plan_settled(&Rules::default(), sources, &mut local);
+    local.left_out
+}
+
+#[test]
+fn what_was_picked_and_does_not_install_is_told_of() {
+    let machine = upgraded(
+        &[
+            pkg("systemd", "262-1"),
+            pkg("app", "1-1"),
+            pkg("tool", "1-1"),
+        ],
+        [
+            pkg("systemd", "263-1").built(days_ago(1)),
+            pkg("app", "2-1").depends("gone"),
+            pkg("tool", "2-1"),
+        ],
+    );
+    let told = |picks: &[(&str, &str)]| left_out(&machine, &mut Recorded::new(), picks);
+
+    assert_eq!(told(&[("systemd", "263-1"), ("tool", "2-1")]), [""; 0]);
+    assert_eq!(
+        told(&[("tool", "1.9-1")]),
+        [""; 0],
+        "a newer build installs"
+    );
+    let changed = told(&[("systemd", "262.9-1"), ("tool", "2-1")]);
+    assert_eq!(
+        changed,
+        ["systemd 262.9-1 changed since it was selected, and was left out"]
+    );
+    let gone = told(&[("none", "1-1"), ("tool", "2-1")]);
+    assert_eq!(gone, ["none 1-1 is no longer offered, and was left out"]);
+    let [locked] = &told(&[("app", "2-1"), ("tool", "2-1")])[..] else {
+        panic!("only the app is left out");
+    };
+    assert!(locked.starts_with("app 2-1 was left out: "), "{locked}");
+}
+
+/// The build picked waits, and the one that came since does too: it was
+/// picked, so nothing says that it was not.
+#[test]
+fn an_update_picked_as_another_build_waits_for_its_own_reason() {
+    let machine = upgraded(
+        &[pkg("systemd", "262-1"), pkg("tool", "1-1")],
+        [
+            pkg("systemd", "263-1").built(days_ago(1)),
+            pkg("tool", "2-1").depends("systemd>=263"),
+        ],
+    );
+
+    let plan = picked(&machine, &[("tool", "1.9-1")]);
+
+    assert_ne!(holds(&plan, "tool"), &HoldReason::NotPicked);
+}
+
+#[test]
+fn a_package_an_update_would_add_is_needed_by_it() {
+    let machine = Machine::new()
+        .installed([pkg("app", "1-1"), pkg("tool", "1-1")])
+        .repo(
+            "extra",
+            [
+                pkg("app", "2-1").depends("new"),
+                pkg("new", "1-1").depends("newer"),
+                pkg("newer", "1-1"),
+                pkg("tool", "2-1").depends("newer"),
+            ],
+        );
+    let plan = machine.plan();
+    assert_eq!(needs(&plan, "app"), names(&["new"]));
+    assert_eq!(needs(&plan, "new"), names(&["newer"]));
+    assert_eq!(needs(&plan, "tool"), names(&["newer"]));
+    assert!(picking(&plan, "new").may_be_picked);
+
+    let all = [("app", "2-1"), ("new", "1-1"), ("newer", "1-1")];
+    assert_eq!(left_out(&machine, &mut Recorded::new(), &all), [""; 0]);
+    // As when it is cleared, and the plan is not made again first.
+    let alone = [("new", "1-1"), ("tool", "2-1")];
+    assert_eq!(left_out(&machine, &mut Recorded::new(), &alone), [""; 0]);
 }
 
 /// The player's upgrade removes `codec`, which was installed for itself.

@@ -9,6 +9,7 @@
 
 #include <KDBusService>
 
+#include <QDBusConnection>
 #include <QWindow>
 
 #include <chrono>
@@ -66,15 +67,23 @@ Relaunch::Relaunch(Backend *backend, Notifier *notifier, QWindow *window, KDBusS
     connect(client, &ServiceClient::stateChanged, this, wait);
     connect(client, &ServiceClient::pendingChanged, this, wait);
     connect(client, &ServiceClient::updatedItself, this, [this](bool updated) {
-        if (updated && due()) {
-            now(m_window->isVisible());
+        if (!updated) {
+            return;
+        }
+        if (m_window->isVisible()) {
+            now(true);
+        } else {
+            // The list went with the old build, and only a window that opens
+            // asks for another. The new build runs once it is there.
+            m_backend->client()->check();
         }
     });
 }
 
 bool Relaunch::due() const
 {
-    return !m_backend->client()->pending() && !newBuild().empty();
+    const ServiceClient *client = m_backend->client();
+    return !client->pending() && client->state() != ServiceClient::State::UpdatingItself && !newBuild().empty();
 }
 
 void Relaunch::now(bool windowOpen, const QString &token)
@@ -94,6 +103,7 @@ void Relaunch::now(bool windowOpen, const QString &token)
     const char *const option = windowOpen ? nullptr : "--tray";
     execl(path.c_str(), path.c_str(), option, nullptr);
     qErrnoWarning("cannot run the new build of SaferUpdate");
+    QDBusConnection::sessionBus().registerService(m_service->serviceName());
 }
 
 // Nothing runs, and no notification waits for an answer, which only the

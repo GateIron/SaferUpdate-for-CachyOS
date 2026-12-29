@@ -26,7 +26,7 @@ class UpdateChoice : public QAbstractListModel
 
     Q_PROPERTY(int count READ rowCount NOTIFY rowsChanged)
     Q_PROPERTY(Qt::CheckState checkState READ checkState NOTIFY selectionChanged)
-    // In packages, what is chosen and what could be at once.
+    // In packages, what is chosen and what could be.
     Q_PROPERTY(int selectedCount READ selectedCount NOTIFY selectionChanged)
     Q_PROPERTY(int selectableCount READ selectableCount NOTIFY selectionChanged)
     // Exactly what SaferUpdate would install by itself is chosen.
@@ -34,7 +34,7 @@ class UpdateChoice : public QAbstractListModel
     // What the last click changed besides what was clicked, or empty.
     Q_PROPERTY(QString consequences READ consequences NOTIFY selectionChanged)
     // How many chosen would skip the wait of a core component, and how many
-    // that of a package from the AUR.
+    // that of a package from the AUR, in packages.
     Q_PROPERTY(int coreSkipped READ coreSkipped NOTIFY selectionChanged)
     Q_PROPERTY(int aurSkipped READ aurSkipped NOTIFY selectionChanged)
 
@@ -91,7 +91,8 @@ public:
     int pendingCount() const;
     int blockedCount() const;
 
-    // sets is the plan's own list.
+    // sets is the plan's own list. What a person chose stays, for each update
+    // that is as it was when they did.
     void setUpdates(const QList<Update> &updates, const QJsonArray &sets);
 
     // Chooses or clears a row. A category, and everything, goes from all to
@@ -136,8 +137,9 @@ private:
         bool archived = false;
         // New to the computer, so chosen only while something needs it.
         bool dependency = false;
-        bool skipsCore = false;
-        bool skipsAur = false;
+        // How many of its packages would skip a wait.
+        int skipsCore = 0;
+        int skipsAur = 0;
         bool open = false;
     };
 
@@ -160,6 +162,11 @@ private:
     // Whether both have a build of the same package.
     bool rivals(int one, int other) const;
     int packagesIn(const Selection &choices) const;
+    int total(const Selection &choices, const std::function<int(const Choice &)> &count) const;
+
+    QHash<QString, bool> chosenBefore() const;
+    Selection keeping(const QHash<QString, bool> &chosen) const;
+    Selection withoutStrays(const Selection &selected) const;
 
     // Moves what is chosen of scope on: from all of it that can be chosen at
     // once to none, to what is recommended.

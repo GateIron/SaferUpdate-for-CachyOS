@@ -13,10 +13,12 @@ use super::verify::Expected;
 use super::{Progress, Run, RunLock, Step, Update, links};
 use crate::Error;
 use crate::gateiron::{self, OWN};
-use crate::plan::ForeignUpdate;
+use crate::plan::{ForeignUpdate, Unsigned};
 use crate::sources::{Release, Releases};
+use alpm::vercmp;
 use alpm_utils::DbListExt;
 use pacmanconf::Config;
+use std::cmp::Ordering;
 use std::collections::BTreeSet;
 use std::path::Path;
 
@@ -46,6 +48,18 @@ impl Update<'_> {
         let Some(release) = newer.map_err(|why| Error::Itself { why })? else {
             return Ok(None);
         };
+        // Known before anything is downloaded, and of every release.
+        let unsigned = if self.rules.gateiron_keys().is_empty() {
+            Some(Unsigned::NoKey)
+        } else {
+            handle
+                .requires_signed_files()
+                .then_some(Unsigned::KeyringRequired)
+        };
+        if let Some(unsigned) = unsigned {
+            let why = unsigned.to_string();
+            return Err(Error::Itself { why });
+        }
         if releases.keeps(&release) {
             run.itself(&handle, &installed, &release, releases)?;
         }
@@ -53,7 +67,9 @@ impl Update<'_> {
     }
 
     /// Installs `release`, which [`Update::newer_itself`] gave, and nothing
-    /// else. No record is kept: the run it goes before keeps its own.
+    /// else, and says whether it did: not when that release or a newer one
+    /// was installed meanwhile. No record is kept: the run it goes before
+    /// keeps its own.
     ///
     /// # Errors
     ///
@@ -63,18 +79,21 @@ impl Update<'_> {
         &self,
         release: &Release,
         releases: &mut dyn Releases,
-    ) -> Result<(), Error> {
+    ) -> Result<bool, Error> {
         let run = Run::new(self);
         let _lock = RunLock::take(&self.target.state_dir)?;
         let config = self.target.config()?;
         self.reporter.send(Progress::Step(Step::Downloading));
         let mut handle = Handle::open(&config, Path::new(&config.db_path), &run.shared)?;
-        let Some(installed) = installed(&handle) else {
-            return Ok(());
+        let is_newer =
+            |installed: &String| vercmp(release.version(), installed.as_str()) == Ordering::Greater;
+        let Some(installed) = installed(&handle).filter(is_newer) else {
+            return Ok(false);
         };
         let update = run.itself(&handle, &installed, release, releases)?;
-        self.stop_if_asked()?;
-        run.install_itself(&config, &mut handle, &update)
+        run.stop_if_asked()?;
+        run.install_itself(&config, &mut handle, &update)?;
+        Ok(true)
     }
 }
 
@@ -111,6 +130,7 @@ impl Run<'_> {
                 name: update.name.clone(),
                 version: update.version.clone(),
                 path: file.clone(),
+                depends: Vec::new(),
                 built_elsewhere: true,
             })
             .collect();

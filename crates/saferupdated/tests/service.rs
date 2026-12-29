@@ -10,6 +10,7 @@ mod support;
 
 use bus::{Paths, Policy, PrivateBus, Session, System};
 use roxmltree::{Document, Node, ParsingOptions};
+use rustix::fs::{CWD, FileType, Mode, mknodat};
 use rustix::process::{Pid, Signal, kill_process};
 use saferupdate_core::bus::{INTERFACE, NAME, PATH, SaferUpdate};
 use saferupdate_core::plan::Plan;
@@ -22,7 +23,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use support::{Machine, Sandbox, pkg};
+use support::{Machine, Pkg, Sandbox, Signer, pkg};
 use zbus::blocking::Connection;
 use zbus::blocking::fdo::{IntrospectableProxy, PropertiesProxy};
 use zbus::proxy::CacheProperties;
@@ -50,25 +51,47 @@ impl Running {
     /// allowing everything and logind listing `sessions`.
     fn updating(sandbox: &Sandbox, countdown_seconds: u32, sessions: &[Session]) -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let config = dir.path().join("saferupdate.conf");
+        let paths = Self::paths(&dir, sandbox, countdown_seconds, "");
+        Self::start(dir, &paths, Policy::Allow, sessions, 60)
+    }
+
+    /// The same, with no one signed in, for the service at `service` and
+    /// `release`.
+    fn updating_itself(sandbox: &Sandbox, service: PathBuf, release: &OwnRelease) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let keys = format!("[gateiron]\nkeys = '''\n{}'''\n", release.signer.key);
+        let paths = Paths {
+            releases: Some(release.dir.path().to_owned()),
+            service,
+            ..Self::paths(&dir, sandbox, 0, &keys)
+        };
+        Self::start(dir, &paths, Policy::Allow, &[], 60)
+    }
+
+    fn paths(
+        dir: &tempfile::TempDir,
+        sandbox: &Sandbox,
+        countdown_seconds: u32,
+        settings: &str,
+    ) -> Paths {
+        let idle = Paths::idle(dir.path());
         fs::write(
-            &config,
+            &idle.config,
             // The news is read from no feed, so that nothing here is read
             // from the web.
-            format!("[schedule]\ncountdown_seconds = {countdown_seconds}\n[news]\nfeeds = []\n"),
+            format!(
+                "[schedule]\ncountdown_seconds = {countdown_seconds}\n[news]\nfeeds = []\n{settings}"
+            ),
         )
         .unwrap();
         let target = &sandbox.target;
-        let paths = Paths {
+        Paths {
             pacman_conf: target.pacman_conf.clone(),
             state_dir: target.state_dir.clone(),
             mountinfo: target.mountinfo.clone(),
             power_supplies: target.power_supplies.clone(),
-            cache_dir: dir.path().join("cache"),
-            config,
-            units: dir.path().join("units"),
-        };
-        Self::start(dir, &paths, Policy::Allow, sessions, 60)
+            ..idle
+        }
     }
 
     fn start(
@@ -574,6 +597,155 @@ fn updating_itself_never_gets_in_the_way() {
     assert_eq!(running.service().state().unwrap(), "countdown");
     running.service().postpone().unwrap();
     assert_eq!(scheduled.join().unwrap().unwrap(), "postponed");
+}
+
+/// A release of SaferUpdate, for the service to find in place of GitHub's.
+struct OwnRelease {
+    dir: tempfile::TempDir,
+    signer: Signer,
+}
+
+impl OwnRelease {
+    const FILE: &str = "v9.9/saferupdate.pkg.tar.zst";
+
+    fn new(package: &Pkg) -> Self {
+        let release = Self {
+            dir: tempfile::tempdir().unwrap(),
+            signer: Signer::new(),
+        };
+        let built = package.build();
+        fs::create_dir(release.dir.path().join("v9.9")).unwrap();
+        fs::write(release.dir.path().join(Self::FILE), &built).unwrap();
+        fs::write(release.signature(), release.signer.sign(&built)).unwrap();
+        release
+    }
+
+    fn signature(&self) -> PathBuf {
+        let file = format!("{}.signature", Self::FILE);
+        self.dir.path().join(file)
+    }
+
+    /// Has the signature come only once [`Self::arrive`] is called.
+    fn hold_signature(&self) {
+        let signature = self.signature();
+        fs::remove_file(&signature).unwrap();
+        mknodat(CWD, &signature, FileType::Fifo, Mode::RUSR | Mode::WUSR, 0).unwrap();
+    }
+
+    fn arrive(&self) {
+        fs::write(self.signature(), "no signature").unwrap();
+    }
+}
+
+fn older_saferupdate() -> Sandbox {
+    Machine::new()
+        .installed([pkg("editor", "1-1"), pkg("saferupdate", "0.1-1")])
+        .mirror("core", [pkg("editor", "2-1")])
+        .sandbox(&[None], &["LocalFileSigLevel = Optional"])
+}
+
+/// What SaferUpdate updating itself goes before is stopped with it.
+#[test]
+fn a_cancel_while_it_updates_itself_stops_the_scheduled_update() {
+    let sandbox = older_saferupdate();
+    let release = OwnRelease::new(&pkg("saferupdate", "9.9-1"));
+    release.hold_signature();
+    let service = env!("CARGO_BIN_EXE_saferupdated").into();
+    let running = Running::updating_itself(&sandbox, service, &release);
+    for by_a_person in [false, true] {
+        let service = running.service();
+        let ended = thread::spawn(move || {
+            if by_a_person {
+                service.update_itself().map(|_| String::new())
+            } else {
+                service.run_schedule()
+            }
+        });
+        running.wait_for_state("updating_itself");
+
+        running.service().cancel().unwrap();
+        release.arrive();
+
+        assert_eq!(
+            error_name(ended.join().unwrap()),
+            "com.gateiron.SaferUpdate1.Error.Cancelled"
+        );
+        assert_eq!(running.service().last_run().unwrap(), "");
+        // A bad signature is not kept, nor what it was for.
+        let built = pkg("saferupdate", "9.9-1").build();
+        fs::write(release.dir.path().join(OwnRelease::FILE), built).unwrap();
+    }
+}
+
+#[test]
+fn a_cancel_while_it_updates_itself_stops_the_command_line_too() {
+    for (by_signal, code) in [(true, 130), (false, 1)] {
+        let sandbox = older_saferupdate();
+        let release = OwnRelease::new(&pkg("saferupdate", "9.9-1"));
+        release.hold_signature();
+        let service = env!("CARGO_BIN_EXE_saferupdated").into();
+        let running = Running::updating_itself(&sandbox, service, &release);
+        let command_line = running
+            .command_line(&["update"])
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        running.wait_for_state("updating_itself");
+
+        if by_signal {
+            let pid = Pid::from_raw(i32::try_from(command_line.id()).unwrap()).unwrap();
+            kill_process(pid, Signal::INT).unwrap();
+            // Its cancel, sent once it hears the signal, comes before the
+            // release.
+            thread::sleep(Duration::from_millis(500));
+        } else {
+            running.service().cancel().unwrap();
+        }
+        release.arrive();
+        let output = command_line.wait_with_output().unwrap();
+
+        let err = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(output.status.code(), Some(code), "{err}");
+        assert_eq!(running.service().last_run().unwrap(), "");
+    }
+}
+
+/// The service, its file replaced by the release's, ends, and the next call
+/// starts the new build, which does the rest.
+#[test]
+#[ignore = "installs packages: root in a throwaway container only"]
+fn it_updates_itself_and_the_new_build_does_the_rest() {
+    const SERVICE: &str = "usr/lib/saferupdate/saferupdated";
+    assert_in_throwaway_container();
+    for args in [&["update"][..], &["schedule", "run"]] {
+        let program = fs::read(env!("CARGO_BIN_EXE_saferupdated")).unwrap();
+        let sandbox = older_saferupdate();
+        let service = sandbox.root().join(SERVICE);
+        fs::create_dir_all(service.parent().unwrap()).unwrap();
+        fs::copy(env!("CARGO_BIN_EXE_saferupdated"), &service).unwrap();
+        let release = OwnRelease::new(&pkg("saferupdate", "9.9-1").file(SERVICE, program));
+        let running = Running::updating_itself(&sandbox, service, &release);
+        fs::write(sandbox.target.plan(), "{}").unwrap();
+        let before = running.service().state().map(|_| running.bus.service_pid());
+
+        let (status, said, err) = running.saferupdate(args);
+
+        assert_eq!(status, Some(0), "{args:?}: {err}");
+        assert!(err.contains("SaferUpdate updated itself first.\n"), "{err}");
+        assert!(
+            said.contains("pdated") || said.contains("nstalled"),
+            "{said}"
+        );
+        assert_eq!(sandbox.installed("saferupdate").as_deref(), Some("9.9-1"));
+        assert_eq!(sandbox.installed("editor").as_deref(), Some("2-1"));
+        assert_ne!(before.unwrap(), running.bus.service_pid(), "{args:?}");
+        let log = sandbox.alpm_log();
+        let at = |what: &str| log.iter().position(|line| line.contains(what));
+        assert!(
+            at("upgraded saferupdate") < at("upgraded editor"),
+            "{log:?}"
+        );
+    }
 }
 
 #[test]

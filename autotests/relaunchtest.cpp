@@ -82,6 +82,47 @@ private Q_SLOTS:
         QTRY_COMPARE(ranWith(), u"[--tray]"_s);
     }
 
+    // Installed by the scheduled update, which the service has not ended.
+    void aWindowOpenedWhileItUpdatesItselfStaysUntilThatEnds()
+    {
+        m_mock->setState(u"updating_itself"_s);
+        start({u"--tray"_s});
+        replace();
+        start({});
+        QTRY_COMPARE_WITH_TIMEOUT(m_mock->calls(), QStringList{u"UpdateItself"_s}, 15000);
+        QTest::qWait(500);
+        QCOMPARE(ranWith(), QString());
+
+        m_mock->setState(u"idle"_s);
+
+        QTRY_COMPARE(ranWith(), u"[]"_s);
+    }
+
+    void aWindowOpenedWhileAnotherRunsChecksOnceThatIsOver()
+    {
+        m_mock->setPlan({});
+        m_mock->setState(u"updating_itself"_s);
+        start({});
+        QTRY_COMPARE_WITH_TIMEOUT(m_mock->calls(), QStringList{u"UpdateItself"_s}, 15000);
+        QTest::qWait(2500);
+        QCOMPARE(m_mock->calls(), QStringList{u"UpdateItself"_s});
+
+        m_mock->setState(u"idle"_s);
+
+        QTRY_COMPARE(m_mock->calls(), (QStringList{u"UpdateItself"_s, u"Check"_s}));
+    }
+
+    void aNewBuildThatDoesNotStartLeavesThisOneRunning()
+    {
+        start({u"--tray"_s});
+        replace("no program");
+
+        start({});
+
+        QTRY_COMPARE_WITH_TIMEOUT(m_mock->calls(), QStringList{u"UpdateItself"_s}, 15000);
+        QCOMPARE(QDBusConnection::sessionBus().interface()->servicePid(name).value(), uint(m_tray.processId()));
+    }
+
     void theNewBuildTakesTheOldOnesName()
     {
         start({u"--tray"_s});
@@ -101,6 +142,15 @@ private Q_SLOTS:
     void aWindowWithNothingToShowChecks()
     {
         m_mock->setPlan({});
+        start({});
+        QTRY_COMPARE_WITH_TIMEOUT(m_mock->calls(), (QStringList{u"UpdateItself"_s, u"Check"_s}), 15000);
+    }
+
+    // As the version before this one still running does, not knowing the call.
+    void aServiceThatCannotUpdateItselfIsAskedToCheck()
+    {
+        m_mock->setPlan({});
+        m_mock->refuseNext(u"org.freedesktop.DBus.Error.UnknownMethod"_s);
         start({});
         QTRY_COMPARE_WITH_TIMEOUT(m_mock->calls(), (QStringList{u"UpdateItself"_s, u"Check"_s}), 15000);
     }
@@ -140,11 +190,11 @@ private:
     }
 
     // As pacman does: the file is another, under the same name.
-    void replace()
+    void replace(const char *contents = "#!/bin/sh\nprintf '[%s]' \"$*\" > \"$0.ran\"\nexec sleep 60\n")
     {
         QFile script(installed() + u".new"_s);
         QVERIFY(script.open(QIODevice::WriteOnly));
-        script.write("#!/bin/sh\nprintf '[%s]' \"$*\" > \"$0.ran\"\nexec sleep 60\n");
+        script.write(contents);
         script.close();
         script.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
         QVERIFY(QFile::remove(installed()));

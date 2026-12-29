@@ -32,6 +32,8 @@ pub(super) struct Shared {
     pub(super) installing: bool,
     /// How many packages libalpm has started changing, in every commit.
     pub(super) begun: usize,
+    /// The package libalpm is changing.
+    changing: Option<String>,
     /// The errors libalpm logged, for the record.
     pub(super) errors: Vec<String>,
 }
@@ -43,6 +45,7 @@ impl Shared {
             reporter,
             installing: false,
             begun: 0,
+            changing: None,
             errors: Vec::new(),
         }))
     }
@@ -86,8 +89,15 @@ impl Handle {
                     | AlpmProgress::ReinstallStart
                     | AlpmProgress::RemoveStart
             );
-            if changes && percent == 0 {
-                let mut shared = lock(&packages);
+            if !changes {
+                return;
+            }
+            let mut shared = lock(&packages);
+            // A large package is at 0 percent for many of its files.
+            if percent == 100 {
+                shared.changing = None;
+            } else if shared.changing.as_deref() != Some(name) {
+                shared.changing = Some(name.to_owned());
                 shared.installing = true;
                 shared.begun += 1;
                 shared.reporter.send(Progress::Package {
@@ -248,6 +258,8 @@ pub(super) struct Added {
     pub(super) file: String,
     pub(super) repository: Option<String>,
     pub(super) download_size: u64,
+    /// The names of what it says it needs.
+    pub(super) depends: Vec<String>,
 }
 
 impl Transaction<'_> {
@@ -558,6 +570,11 @@ impl Transaction<'_> {
                 file: package.filename().unwrap_or_default().to_owned(),
                 repository: repository(package),
                 download_size: u64::try_from(package.download_size()).unwrap_or(0),
+                depends: package
+                    .depends()
+                    .iter()
+                    .map(|needed| needed.name().to_owned())
+                    .collect(),
             })
             .collect()
     }

@@ -21,6 +21,7 @@ mod support;
 use saferupdate_core::apply::{Progress, Step, Update};
 use saferupdate_core::offered::FirstOffered;
 use saferupdate_core::plan::{HoldReason, InTheWay, Need, Unsigned};
+use saferupdate_core::planner::Pick;
 use saferupdate_core::record::{Held, Installed, LastRun, Outcome, Removed};
 use saferupdate_core::rules::Rules;
 use saferupdate_core::sources::{Issue, Maintainers, Sources, Tracker, Unavailable};
@@ -775,6 +776,81 @@ fn a_signed_gateiron_release_installs_with_the_upgrade() {
     assert_eq!(sandbox.locks_left(), Vec::<std::path::PathBuf>::new());
 }
 
+#[test]
+#[ignore = "installs packages: root in a throwaway container only"]
+fn a_package_is_told_of_once_however_many_files_it_has() {
+    let _serial = installing();
+    // Noise, which stays its size in the package: libalpm tells how far it
+    // is by that.
+    let mut noise = 1_u32;
+    let large = (0..1000).fold(pkg("editor", "2-1"), |editor, file| {
+        let contents = (0..4096).map(|_| {
+            noise ^= noise << 13;
+            noise ^= noise >> 17;
+            noise ^= noise << 5;
+            noise.to_le_bytes()[0]
+        });
+        editor.file(&format!("usr/share/editor/{file}"), contents.collect())
+    });
+    let sandbox = Machine::new()
+        .installed([pkg("editor", "1-1"), pkg("tool", "1-1")])
+        .repo("extra", [pkg("editor", "1-1"), pkg("tool", "1-1")])
+        .mirror("extra", [large, pkg("tool", "2-1")])
+        .sandbox(&[None], &[]);
+    let (sender, progress) = mpsc::channel();
+    let rules = Rules::default();
+
+    let record = update(&sandbox, &rules)
+        .with_progress(sender)
+        .run(Recorded::new().sources());
+
+    assert_eq!(record.outcome, Outcome::Installed, "{record:#?}");
+    let told: Vec<(String, usize)> = progress
+        .iter()
+        .filter_map(|event| match event {
+            Progress::Package { name, done, .. } => Some((name, done)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(told, [("editor".to_owned(), 1), ("tool".to_owned(), 2)]);
+}
+
+#[test]
+#[ignore = "installs packages: root in a throwaway container only"]
+fn the_record_says_why_an_update_picked_was_left_out() {
+    let _serial = installing();
+    let sandbox = Machine::new()
+        .installed([pkg("editor", "1-1"), pkg("tool", "1-1")])
+        .repo("extra", [pkg("editor", "1-1"), pkg("tool", "1-1")])
+        .mirror(
+            "extra",
+            [pkg("editor", "2-1"), pkg("tool", "2-1").depends("gone")],
+        )
+        .sandbox(&[None], &[]);
+    let picks = ["editor", "tool"].map(|name| Pick {
+        name: name.to_owned(),
+        version: "2-1".to_owned(),
+    });
+    let (sender, progress) = mpsc::channel();
+    let rules = Rules::default();
+
+    let record = update(&sandbox, &rules)
+        .with_progress(sender)
+        .with_picks(picks.to_vec())
+        .run(Recorded::new().sources());
+
+    assert_eq!(record.outcome, Outcome::Installed, "{record:#?}");
+    let [why] = &record.errors[..] else {
+        panic!("one was left out: {record:#?}");
+    };
+    assert!(why.starts_with("tool 2-1 was left out: "), "{why}");
+    assert!(
+        progress
+            .iter()
+            .any(|event| matches!(event, Progress::Warning(told) if told == *why))
+    );
+}
+
 const ITSELF: &str = "https://github.com/GateIron/SaferUpdate-for-CachyOS/releases/latest/download/saferupdate.pkg.tar.zst";
 
 /// SaferUpdate 1.0 installed beside an editor with an update, and its
@@ -850,6 +926,79 @@ fn it_does_not_update_itself_where_something_else_decides_that() {
     );
 }
 
+/// What an update would refuse to start on, it says itself.
+#[test]
+fn it_does_not_update_itself_on_a_low_battery() {
+    let signer = Signer::new();
+    let (sandbox, mut recorded) = itself(&saferupdate(), &signer);
+    let battery = sandbox.target.power_supplies.join("BAT0");
+    fs::create_dir_all(&battery).unwrap();
+    fs::write(battery.join("type"), "Battery\n").unwrap();
+    fs::write(battery.join("capacity"), "12\n").unwrap();
+
+    let found = update(&sandbox, &signer.rules()).newer_itself(&mut recorded.releases);
+
+    assert_eq!(found.unwrap(), None);
+}
+
+#[test]
+fn its_release_is_not_offered_where_no_signature_on_it_could_count() {
+    let signer = Signer::new();
+    let required = &["LocalFileSigLevel = Required"];
+    let (sandbox, mut recorded) = itself_on(Machine::new(), required, &saferupdate(), &signer);
+
+    let found = update(&sandbox, &signer.rules()).newer_itself(&mut recorded.releases);
+
+    let why = Unsigned::KeyringRequired.to_string();
+    assert_eq!(found.unwrap_err().to_string(), why);
+    assert_eq!(recorded.releases.downloads, 0);
+}
+
+/// Another run may have installed it, or a newer one, since it was found.
+#[test]
+fn a_release_no_longer_newer_than_what_is_installed_is_left() {
+    let signer = Signer::new();
+    let (sandbox, mut recorded) = itself(&saferupdate(), &signer);
+    let release = update(&sandbox, &signer.rules())
+        .newer_itself(&mut recorded.releases)
+        .unwrap()
+        .unwrap();
+
+    for installed in ["1.1-1", "1.2-1"] {
+        let machine = Machine::new().installed([pkg("saferupdate", installed)]);
+        let sandbox = machine.sandbox(&[None], &["LocalFileSigLevel = Optional"]);
+        let rules = signer.rules();
+        let updated = update(&sandbox, &rules).update_itself(&release, &mut recorded.releases);
+        assert!(!updated.unwrap(), "{installed}");
+    }
+    assert_eq!(recorded.releases.downloads, 0);
+}
+
+/// Built on a newer library than the machine has.
+#[test]
+fn its_release_waits_for_what_it_lacks() {
+    let signer = Signer::new();
+    let built = tempfile::tempdir().unwrap();
+    let (old_qt, _, viewer) = build_qt(built.path());
+    let qt = "usr/lib/libQt6Core.so.6";
+    let machine = Machine::new().installed([pkg("qt6-base", "1-1").file(qt, old_qt.clone())]);
+    let release = saferupdate().file("usr/bin/saferupdate-tray", viewer);
+    let (sandbox, mut recorded) = itself_on(machine, &[], &release, &signer);
+    fs::create_dir_all(sandbox.root().join("usr/lib")).unwrap();
+    fs::write(sandbox.root().join(qt), old_qt).unwrap();
+    let rules = signer.rules();
+    let update = update(&sandbox, &rules);
+    let release = update
+        .newer_itself(&mut recorded.releases)
+        .unwrap()
+        .unwrap();
+
+    let refused = update.update_itself(&release, &mut recorded.releases);
+
+    let why = refused.unwrap_err().to_string();
+    assert!(why.contains("libQt6Core.so.6"), "{why}");
+}
+
 /// Told once, by the download that found it, and not each time a window
 /// opens.
 #[test]
@@ -898,9 +1047,8 @@ fn it_updates_itself_and_nothing_else() {
         .unwrap()
         .unwrap();
 
-    update
-        .update_itself(&release, &mut recorded.releases)
-        .unwrap();
+    let updated = update.update_itself(&release, &mut recorded.releases);
+    assert!(updated.unwrap());
 
     assert_eq!(sandbox.installed("saferupdate").as_deref(), Some("1.1-1"));
     assert!(!sandbox.installed_as_dependency("saferupdate"));

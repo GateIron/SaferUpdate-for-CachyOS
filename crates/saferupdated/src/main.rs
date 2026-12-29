@@ -56,6 +56,10 @@ struct Args {
     /// The power supplies, as the kernel lists them.
     #[arg(long, default_value = "/sys/class/power_supply")]
     power_supplies: PathBuf,
+    /// GateIron's releases, as TAG/FILE and FILE.signature, in place of
+    /// GitHub's.
+    #[arg(long)]
+    releases: Option<PathBuf>,
     /// The system account the updates from the AUR build as.
     #[arg(long, default_value = "saferupdate-build")]
     build_account: String,
@@ -91,6 +95,7 @@ fn serve(args: Args) -> Result<()> {
         },
         config: args.config,
         cache_dir: args.cache_dir,
+        releases: args.releases,
         timer: Timer::new(args.units),
     };
     let lifetime = Lifetime::new();

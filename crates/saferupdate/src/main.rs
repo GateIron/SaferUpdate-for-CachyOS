@@ -12,6 +12,7 @@ use saferupdate_core::record::{Held, LastRun, Outcome};
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 use signal_hook::iterator::Signals;
 use std::env;
+use std::fmt;
 use std::io::{self, IsTerminal, Write};
 use std::os::unix::process::CommandExt;
 use std::process::{self, ExitCode};
@@ -113,7 +114,11 @@ fn main() -> ExitCode {
             eprintln!("saferupdate: {}", describe(&error));
             match STOPPED_BY.load(Ordering::Relaxed) {
                 // As a shell reports a program a signal stopped.
-                signal if signal != 0 && name(&error).as_deref() == Some(CANCELLED) => {
+                signal
+                    if signal != 0
+                        && (error.is::<Stopped>()
+                            || name(&error).as_deref() == Some(CANCELLED)) =>
+                {
                     ExitCode::from(u8::try_from(128 + signal).unwrap_or(u8::MAX))
                 }
                 _ => ExitCode::FAILURE,
@@ -123,6 +128,27 @@ fn main() -> ExitCode {
 }
 
 const CANCELLED: &str = "com.gateiron.SaferUpdate1.Error.Cancelled";
+const IDLE: &str = "com.gateiron.SaferUpdate1.Error.Idle";
+
+/// A signal came between two operations.
+#[derive(Debug)]
+struct Stopped;
+
+impl fmt::Display for Stopped {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("it was stopped")
+    }
+}
+
+impl std::error::Error for Stopped {}
+
+/// Fails once a signal has asked to stop.
+fn go_on() -> Result<(), Stopped> {
+    match STOPPED_BY.load(Ordering::Relaxed) {
+        0 => Ok(()),
+        _ => Err(Stopped),
+    }
+}
 
 fn run(command: Command) -> Result<()> {
     let connection = Connection::system().context("cannot reach the system bus")?;
@@ -139,9 +165,11 @@ fn run(command: Command) -> Result<()> {
         Command::Plan { json: false } => print(&plan_text(&read_plan(&service)?)),
         Command::Update { skip_wait } => {
             operating(&service)?;
-            // Refused or failed, it costs the update nothing.
-            if service.update_itself().unwrap_or(false) {
-                return start_again();
+            match service.update_itself().map_err(anyhow::Error::from) {
+                Ok(true) => return start_again(),
+                Err(error) if name(&error).as_deref() == Some(CANCELLED) => return Err(error),
+                // Refused or failed, it costs the update nothing.
+                Ok(false) | Err(_) => go_on()?,
             }
             service.update(skip_wait)?;
             let record = read_record(&service)?;
@@ -245,6 +273,7 @@ fn schedule(service: &SaferUpdate<'static>, action: Option<ScheduleAction>) -> R
 
 /// Runs this command again as the build of SaferUpdate just installed.
 fn start_again() -> Result<()> {
+    go_on()?;
     let mut args = env::args_os();
     let program = args.next().context("the command has no name")?;
     eprintln!("SaferUpdate updated itself first.");
@@ -277,10 +306,10 @@ fn offer(service: &SaferUpdate<'static>, set_aside: &[Held]) -> Result<()> {
     if set_aside.is_empty() {
         return Ok(());
     }
-    let mut lines = vec![format!(
-        "{} updates wait for your approval:",
-        set_aside.len()
-    )];
+    let mut lines = vec![match set_aside.len() {
+        1 => "1 update waits for your approval:".to_owned(),
+        waiting => format!("{waiting} updates wait for your approval:"),
+    }];
     lines.extend(
         set_aside
             .iter()
@@ -389,7 +418,14 @@ fn operating(service: &SaferUpdate<'static>) -> Result<()> {
         if let Some(signal) = signals.next() {
             eprintln!("Stopping; once packages install, the update finishes.");
             STOPPED_BY.store(signal, Ordering::Relaxed);
-            let _ = service.cancel();
+            // An operation about to begin is stopped as it does.
+            thread::spawn(move || {
+                while let Err(error) = service.cancel()
+                    && name(&error.into()).as_deref() == Some(IDLE)
+                {
+                    thread::sleep(Duration::from_millis(100));
+                }
+            });
         }
         if let Some(signal) = signals.next() {
             process::exit(128 + signal);
@@ -452,33 +488,45 @@ fn print(text: &str) -> Result<()> {
     }
 }
 
+fn updates(count: usize) -> String {
+    match count {
+        1 => "1 update".to_owned(),
+        _ => format!("{count} updates"),
+    }
+}
+
 /// How a run ended, for a person to read.
 fn record_text(record: &LastRun) -> String {
     let mut lines = vec![match record.outcome {
-        Outcome::Installed => format!("Installed {} updates.", record.installed.len()),
+        Outcome::Installed => format!("Installed {}.", updates(record.installed.len())),
         Outcome::NothingToInstall => "Nothing to install.".to_owned(),
         Outcome::Cancelled if record.installed.is_empty() => {
             "Stopped; nothing was installed.".to_owned()
         }
         Outcome::Cancelled => format!(
-            "Stopped while building, after installing {} updates.",
-            record.installed.len()
+            "Stopped while building, after installing {}.",
+            updates(record.installed.len())
         ),
         Outcome::Refused => "Refused; nothing was installed.".to_owned(),
         Outcome::Failed => format!(
-            "The update failed after installing {} updates.",
-            record.installed.len()
+            "The update failed after installing {}.",
+            updates(record.installed.len())
         ),
         Outcome::Finished => format!(
-            "Finished an update cut short: {} packages installed again.",
-            record.installed.len()
+            "Finished an update cut short: {} installed again.",
+            match record.installed.len() {
+                1 => "1 package".to_owned(),
+                packages => format!("{packages} packages"),
+            }
         ),
         Outcome::Interrupted => {
             "An update was cut short before it changed anything; nothing was installed.".to_owned()
         }
     }];
-    if !record.held.is_empty() {
-        lines.push(format!("{} updates wait.", record.held.len()));
+    match record.held.len() {
+        0 => {}
+        1 => lines.push("1 update waits.".to_owned()),
+        held => lines.push(format!("{held} updates wait.")),
     }
     for removed in &record.removed {
         if let Some(because) = &removed.because {

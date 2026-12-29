@@ -39,6 +39,10 @@ pub struct Paths {
     pub cache_dir: PathBuf,
     pub config: PathBuf,
     pub units: PathBuf,
+    /// GateIron's releases, when any are given.
+    pub releases: Option<PathBuf>,
+    /// The service's own file.
+    pub service: PathBuf,
 }
 
 impl Paths {
@@ -52,6 +56,8 @@ impl Paths {
             cache_dir: dir.join("cache"),
             config: dir.join("saferupdate.conf"),
             units: dir.join("units"),
+            releases: None,
+            service: env!("CARGO_BIN_EXE_saferupdated").into(),
         }
     }
 }
@@ -83,9 +89,9 @@ impl PrivateBus {
             format!(
                 "[D-BUS Service]\nName={name}\nExec={exe} --pacman-conf {conf} --state-dir {state} \
                  --mountinfo {mountinfo} --power-supplies {power} --cache-dir {cache} \
-                 --config {config} --units {units} --idle-seconds {idle_seconds}\n",
+                 --config {config} --units {units} --idle-seconds {idle_seconds}{releases}\n",
                 name = bus::NAME,
-                exe = env!("CARGO_BIN_EXE_saferupdated"),
+                exe = path(&paths.service),
                 conf = path(&paths.pacman_conf),
                 state = path(&paths.state_dir),
                 mountinfo = path(&paths.mountinfo),
@@ -93,6 +99,11 @@ impl PrivateBus {
                 cache = path(&paths.cache_dir),
                 config = path(&paths.config),
                 units = path(&paths.units),
+                releases = paths
+                    .releases
+                    .as_deref()
+                    .map(|dir| format!(" --releases {}", path(dir)))
+                    .unwrap_or_default(),
             ),
         )
         .unwrap();

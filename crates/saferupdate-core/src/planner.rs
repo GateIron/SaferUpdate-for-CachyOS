@@ -25,8 +25,9 @@ use crate::gateiron;
 use crate::learned::Learned;
 use crate::offered::FirstOffered;
 use crate::plan::{
-    ArchivedBuild, ArchivedEntry, ForeignEntry, ForeignUpdate, HoldReason, InTheWay, KeptFor, Need,
-    PendingUpgrade, Picking, Plan, PlanEntry, Rebuild, Removal, Set, Status, WouldRemove,
+    ArchivedBuild, ArchivedEntry, Change, ForeignEntry, ForeignUpdate, HoldReason, InTheWay,
+    KeptFor, Need, PendingUpgrade, Picking, Plan, PlanEntry, Rebuild, Removal, Set, Status,
+    WouldRemove,
 };
 use crate::record::Held;
 use crate::rules::{self, Deciding, Decisions, Graph, Rules, Ties};
@@ -260,6 +261,9 @@ pub struct Local {
     pub approved: Vec<Held>,
     /// What a person picked to install, and nothing else, if one did.
     pub picks: Option<Vec<Pick>>,
+    /// Set by [`plan`]: what says, for each of the `picks` that does not
+    /// install, why.
+    pub left_out: Vec<String>,
 }
 
 /// An update a person picked, as it was shown to them.
@@ -344,14 +348,17 @@ pub fn plan(
         now,
     };
     let mut settled = planning.settle(&Choice::Recommended)?;
+    let mut left_out = Vec::new();
     let picking = if let Some(picks) = &local.picks {
-        let picked = planning.picked(picks, &settled);
-        settled = planning.settle(&picked)?;
-        warnings.extend(picked.left_out(&settled));
+        let choice = planning.picked(picks, &settled);
+        let picked = planning.settle(&choice)?;
+        left_out = planning.left_out(picks, &settled, &picked);
+        settled = picked;
         None
     } else {
         Some(planning.picking(&settled))
     };
+    local.left_out = left_out;
     let (mut plan, more) = settled.into_plan(&offers, &news, created)?;
     if let Some((picking, sets)) = picking {
         plan = plan.with_picking(picking, sets);
@@ -386,26 +393,6 @@ impl Choice {
             Self::Everything => Deciding::Person(&NONE),
             Self::Picked { archived, .. } => Deciding::Person(archived),
         }
-    }
-
-    /// What says that an archived build a person picked does not install,
-    /// for each one that `settled` leaves out.
-    fn left_out(&self, settled: &Settled) -> Vec<String> {
-        let Self::Picked { archived, .. } = self else {
-            return Vec::new();
-        };
-        archived
-            .iter()
-            .filter(|(name, version)| {
-                !settled
-                    .archived
-                    .iter()
-                    .any(|entry| entry.build.name == *name && entry.build.version == *version)
-            })
-            .map(|(name, version)| {
-                format!("{name} {version} does not fit what else was selected, and was left out")
-            })
-            .collect()
     }
 }
 
@@ -455,6 +442,17 @@ impl Settled {
             created,
         );
         Ok((plan, self.warnings))
+    }
+
+    /// The packages new to the machine that install, each by name, with what
+    /// needs it.
+    fn added(&self) -> impl Iterator<Item = (&str, &Need)> {
+        self.installs
+            .iter()
+            .filter_map(|install| match &install.change {
+                Change::Dependency(need) => Some((install.name.as_str(), need)),
+                _ => None,
+            })
     }
 
     /// Why each foreign update waits, or that it installs, by name.
@@ -656,13 +654,62 @@ impl<M: PackageManager> Planning<'_, '_, M> {
             .into_keys()
             .filter(|name| !picked.contains(name))
             .map(|name| {
-                // One it waited for may be picked.
-                let reason = waits.get(name).filter(|reason| !reason.follows());
+                // One it waited for may be picked. One picked as another
+                // build waits as that does.
+                let named = picks.iter().any(|pick| pick.name == name);
+                let reason = waits.get(name).filter(|reason| named || !reason.follows());
                 let reason = reason.cloned().unwrap_or(HoldReason::NotPicked);
                 (name.to_owned(), reason)
             })
             .collect();
         Choice::Picked { rest, archived }
+    }
+
+    /// Why each of `picks` that `settled` leaves out does not install, where
+    /// `recommended` is what installs with none picked.
+    fn left_out(&self, picks: &[Pick], recommended: &Settled, settled: &Settled) -> Vec<String> {
+        let versions: BTreeMap<&str, &str> = self.versions().collect();
+        let held = settled.held();
+        let installs: BTreeSet<&str> = settled
+            .installs
+            .iter()
+            .map(|install| install.name.as_str())
+            .chain(
+                settled
+                    .archived
+                    .iter()
+                    .map(|entry| entry.build.name.as_str()),
+            )
+            .chain(
+                settled
+                    .foreign()
+                    .filter(|(_, held)| held.is_none())
+                    .map(|(name, _)| name),
+            )
+            // What only another needed goes with it.
+            .chain(recommended.added().map(|(name, _)| name))
+            .collect();
+        picks
+            .iter()
+            .filter(|pick| !installs.contains(pick.name.as_str()))
+            .map(|Pick { name, version }| {
+                let archived = recommended
+                    .archived
+                    .iter()
+                    .any(|entry| entry.build.name == *name && entry.build.version == *version);
+                let offered = versions.get(name.as_str()) == Some(&version.as_str());
+                match held.get(name) {
+                    Some(reason) if offered => format!("{name} {version} was left out: {reason}"),
+                    _ if archived => format!(
+                        "{name} {version} does not fit what else was selected, and was left out"
+                    ),
+                    Some(_) => {
+                        format!("{name} {version} changed since it was selected, and was left out")
+                    }
+                    None => format!("{name} {version} is no longer offered, and was left out"),
+                }
+            })
+            .collect()
     }
 
     /// What picking each update by hand comes with, by its name, beside
@@ -709,9 +756,30 @@ impl<M: PackageManager> Planning<'_, '_, M> {
             }
         }
         let sets = rules::sets(self.graph, updates, self.rules, &needs);
+        for (new, need) in recommended.added() {
+            let offers = self.offers.iter().map(|offer| {
+                let depends = &offer.relations.depends;
+                (offer.package.name.as_str(), depends)
+            });
+            let names_it = offers
+                .chain(updates.iter().map(|u| (u.name.as_str(), &u.depends)))
+                .filter(|(name, depends)| {
+                    let mut depends = depends.iter();
+                    installs(name) && depends.any(|d| Depend::new(d.as_str()).name() == new)
+                })
+                .map(|(name, _)| name);
+            for name in names_it.chain([need.needed_by.as_str()]) {
+                needs
+                    .entry(name.to_owned())
+                    .or_default()
+                    .insert(new.to_owned());
+            }
+        }
         let picking = self
             .versions()
-            .map(|(name, _)| {
+            .map(|(name, _)| name)
+            .chain(recommended.added().map(|(name, _)| name))
+            .map(|name| {
                 // What it waits for in its own set is shown with it.
                 let set = sets
                     .iter()

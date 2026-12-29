@@ -638,8 +638,12 @@ impl OwnRelease {
 }
 
 fn older_saferupdate() -> Sandbox {
+    updating_from(pkg("saferupdate", "0.1-1"))
+}
+
+fn updating_from(saferupdate: Pkg) -> Sandbox {
     Machine::new()
-        .installed([pkg("editor", "1-1"), pkg("saferupdate", "0.1-1")])
+        .installed([pkg("editor", "1-1"), saferupdate])
         .mirror("core", [pkg("editor", "2-1")])
         .sandbox(&[None], &["LocalFileSigLevel = Optional"])
 }
@@ -719,7 +723,7 @@ fn it_updates_itself_and_the_new_build_does_the_rest() {
     assert_in_throwaway_container();
     for args in [&["update"][..], &["schedule", "run"]] {
         let program = fs::read(env!("CARGO_BIN_EXE_saferupdated")).unwrap();
-        let sandbox = older_saferupdate();
+        let sandbox = updating_from(pkg("saferupdate", "0.1-1").file(SERVICE, program.clone()));
         let service = sandbox.root().join(SERVICE);
         fs::create_dir_all(service.parent().unwrap()).unwrap();
         fs::copy(env!("CARGO_BIN_EXE_saferupdated"), &service).unwrap();

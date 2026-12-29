@@ -246,6 +246,87 @@ fn an_earlier_build_picked_brings_no_newer_one_that_is_ready_by_now() {
     );
 }
 
+/// Nothing says that either works with the library installed.
+#[test]
+fn what_is_built_on_a_ready_library_needs_it() {
+    let machine = upgraded(
+        &[
+            pkg("lib", "1-1"),
+            pkg("app", "1-1"),
+            pkg("player-bin", "1-1"),
+            pkg("tool", "1-1"),
+        ],
+        [
+            pkg("lib", "2-1"),
+            pkg("app", "2-1").depends("lib"),
+            pkg("tool", "2-1"),
+        ],
+    );
+    let aur = || Recorded::new().in_aur("player-bin", "2-1", &["lib"], &[]);
+    let plan = machine.plan_with(&Rules::default(), &mut aur());
+
+    assert_eq!(needs(&plan, "app"), ["lib"]);
+    assert_eq!(
+        foreign(&plan, "player-bin").picking.needs,
+        ["lib".into()].into()
+    );
+    assert_eq!(needs(&plan, "lib"), names(&[]), "it installs without them");
+    assert_eq!(sets(&plan), [], "each is a choice of its own");
+
+    let picks = [("app", "2-1"), ("player-bin", "2-1"), ("tool", "2-1")];
+    let (plan, left_out) = picked_as(false, &machine, &mut aur(), &picks);
+    installs(&plan, "tool");
+    assert_eq!(holds(&plan, "lib"), &HoldReason::NotPicked);
+    assert!(matches!(
+        holds(&plan, "app"),
+        HoldReason::DependsOnHeld { waits_for, .. } if waits_for == "lib"
+    ));
+    assert_eq!(left_out.len(), 2, "{left_out:?}");
+
+    let (plan, left_out) = picked_as(false, &machine, &mut aur(), &[("lib", "2-1")]);
+    installs(&plan, "lib");
+    assert_eq!(holds(&plan, "app"), &HoldReason::NotPicked);
+    assert_eq!(left_out, [""; 0]);
+}
+
+/// The window shows the ready half with the other, which cannot install.
+#[test]
+fn what_is_built_on_half_a_blocked_set_installs_without_it() {
+    let machine = upgraded(
+        &[
+            pkg("suite", "1-1"),
+            pkg("suite-plugin", "1-1").base("suite"),
+            pkg("app", "1-1"),
+        ],
+        [
+            pkg("suite", "2-1"),
+            pkg("suite-plugin", "2-1").base("suite").depends("gone"),
+            pkg("app", "2-1").depends("suite"),
+        ],
+    );
+    let plan = machine.plan();
+    installs(&plan, "suite");
+    assert!(matches!(
+        plan.package("suite-plugin").unwrap().status,
+        Status::Hold { .. }
+    ));
+    assert_eq!(needs(&plan, "app"), names(&[]));
+
+    let (plan, left_out) = picked_as(false, &machine, &mut Recorded::new(), &[("app", "2-1")]);
+
+    installs(&plan, "app");
+    assert_eq!(left_out, [""; 0]);
+}
+
+/// To bring it would end its wait.
+#[test]
+fn what_is_built_on_a_library_that_waits_does_not_bring_it() {
+    let plan = new_systemd().plan();
+
+    assert!(picking(&plan, "app").may_be_picked);
+    assert_eq!(needs(&plan, "app"), names(&[]));
+}
+
 /// By itself it waits with what it is built on, as any build of it might
 /// use what only that has.
 #[test]
@@ -419,7 +500,7 @@ fn updates_that_need_one_another_are_a_set() {
 
     assert_eq!(needs(&plan, "library"), ["app"]);
     assert_eq!(needs(&plan, "app"), ["library"]);
-    assert_eq!(needs(&plan, "tool"), names(&[]));
+    assert_eq!(needs(&plan, "tool"), ["library"]);
     assert_eq!(sets(&plan), [(None, vec!["app", "library"])]);
 }
 

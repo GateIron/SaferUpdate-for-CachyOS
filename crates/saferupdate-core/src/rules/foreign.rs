@@ -62,6 +62,28 @@ pub(crate) fn foreign(
     entries
 }
 
+/// The updates `update` was built on elsewhere, among `updates` and those
+/// `graph` offers, but for those that wait in `holds`.
+pub(super) fn built_on<'u>(
+    graph: &Graph<'u>,
+    update: &'u ForeignUpdate,
+    updates: &'u [ForeignUpdate],
+    holds: &BTreeMap<String, HoldReason>,
+) -> Vec<&'u str> {
+    needs(update, Ties::BuiltOn)
+        .filter(|(_, tie)| *tie == Tie::Built)
+        .flat_map(|(need, _)| {
+            let dependency = Depend::new(need.as_str());
+            let mut names: Vec<&str> = graph.built_on(&dependency, holds).collect();
+            let foreign = updates.iter().filter(|other| {
+                other.goes_by(dependency.name()) && !holds.contains_key(&other.name)
+            });
+            names.extend(foreign.map(|other| other.name.as_str()));
+            names
+        })
+        .collect()
+}
+
 /// How an update is tied to something it needs that waits.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tie {

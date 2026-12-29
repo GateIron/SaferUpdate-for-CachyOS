@@ -254,6 +254,26 @@ impl<'a> Graph<'a> {
             && !self.satisfied_without(held, dependency, holds)
     }
 
+    /// The packages offered that something with `dependency` is built on, but
+    /// for those in `holds`.
+    pub(super) fn built_on(
+        &self,
+        dependency: &Dep,
+        holds: &BTreeMap<String, HoldReason>,
+    ) -> impl Iterator<Item = &'a str> {
+        let answering = self.providers.get(dependency.name()).into_iter().flatten();
+        answering
+            .filter_map(|&provider| match provider {
+                Provider::Offered(index) => Some(&self.nodes[index]),
+                Provider::Kept(_) => None,
+            })
+            .filter(move |node| {
+                !holds.contains_key(node.name())
+                    && self.ties(node, dependency, holds, &Keeps::new())
+            })
+            .map(Node::name)
+    }
+
     /// Whether `dependency` needs `held`'s new build: neither the build it
     /// keeps, from `keeps` or else the installed one, nor anything else that
     /// stays satisfies it.

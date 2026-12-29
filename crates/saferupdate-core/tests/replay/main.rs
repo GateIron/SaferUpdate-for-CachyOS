@@ -167,6 +167,40 @@ fn what_can_be_picked_installs_the_first_night_it_waits() {
     assert!(tried > 500, "only {tried} were tried");
 }
 
+/// The window installs all that is ready by naming it.
+#[test]
+fn what_is_ready_installs_the_same_when_picked() {
+    let installs = |plan: &Plan| -> BTreeSet<(String, String)> {
+        let packages = plan.packages().iter();
+        packages
+            .filter(|entry| entry.status == Status::Install)
+            .map(|entry| &entry.package)
+            .map(|package| (package.name.clone(), package.version.clone()))
+            .chain(
+                plan.archived()
+                    .iter()
+                    .map(|entry| (entry.build.name.clone(), entry.build.version.clone())),
+            )
+            .collect()
+    };
+    let mut tried = 0;
+    for (at, night) in YEAR.iter().enumerate() {
+        let ready = installs(&night.plan);
+        if ready.is_empty() {
+            continue;
+        }
+        let picks = ready.iter().map(|(name, version)| Pick {
+            name: name.clone(),
+            version: version.clone(),
+            told_waits: false,
+        });
+        let plan = machine::picked(&CORPUS, &Rules::default(), &YEAR, at, picks.collect());
+        assert_eq!(installs(&plan), ready, "{}", night.date());
+        tried += 1;
+    }
+    assert!(tried > 300, "only {tried} were tried");
+}
+
 /// `name` with the updates `plan` says must install with it.
 fn with_what_it_needs<'p>(plan: &'p Plan, name: &'p str) -> BTreeSet<&'p str> {
     let mut together = BTreeSet::new();

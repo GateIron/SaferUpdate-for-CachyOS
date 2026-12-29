@@ -6,9 +6,9 @@
 //! that no installed one does for, and what installed would no longer have
 //! what it needs once it installs.
 
-use super::Rules;
 use super::graph::{Build, Graph};
-use crate::plan::{ForeignUpdate, Set};
+use super::{Rules, foreign};
+use crate::plan::{ForeignUpdate, HoldReason, Set};
 use alpm::{Dep, Depend};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -146,6 +146,38 @@ pub(crate) fn needs(graph: &Graph<'_>, updates: &[ForeignUpdate]) -> Needs {
         }
     }
     needs
+}
+
+/// The updates each is built on, by name, but for those that wait in
+/// `waits`. To leave out one that is ready gains nothing, and nothing says
+/// that what is built on it works without it. One that waits would install
+/// before its time, so the programs downloaded are checked against the build
+/// kept instead.
+pub(crate) fn built_on(
+    graph: &Graph<'_>,
+    updates: &[ForeignUpdate],
+    waits: &BTreeMap<String, HoldReason>,
+) -> Needs {
+    let mut built_on = Needs::new();
+    let mut add = |update: &str, library: &str| {
+        if update != library {
+            let libraries = built_on.entry(update.to_owned()).or_default();
+            libraries.insert(library.to_owned());
+        }
+    };
+    for node in graph.nodes() {
+        for dependency in node.offered().depends() {
+            for library in graph.built_on(dependency, waits) {
+                add(node.name(), library);
+            }
+        }
+    }
+    for update in updates {
+        for library in foreign::built_on(graph, update, updates, waits) {
+            add(&update.name, library);
+        }
+    }
+    built_on
 }
 
 /// The updates that install together or not at all: those that need one

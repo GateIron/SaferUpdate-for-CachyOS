@@ -30,7 +30,7 @@ use crate::plan::{
     WouldRemove,
 };
 use crate::record::Held;
-use crate::rules::{self, Deciding, Decisions, Graph, Rules, Ties};
+use crate::rules::{self, Deciding, Decisions, Graph, Needs, Rules, Ties};
 use crate::sources::{Maintainers, NewsItem, Sources};
 use alpm::{Dep, Depend, Version};
 use alpm_utils::depends::satisfies_dep;
@@ -650,6 +650,16 @@ impl<M: PackageManager> Planning<'_, '_, M> {
             .map(|(name, version)| (name.as_str(), version.as_str()))
     }
 
+    /// The names of the updates a person is shown when `recommended` installs.
+    fn shown<'s>(&'s self, recommended: &'s Settled) -> BTreeSet<&'s str> {
+        self.offers
+            .iter()
+            .map(|offer| offer.package.name.as_str())
+            .filter(|name| !recommended.resolution.removals.contains_key(*name))
+            .chain(recommended.foreign().map(|(name, _)| name))
+            .collect()
+    }
+
     /// The choice of a person who picked `picks`, of what `recommended`
     /// settled. Only the build they were shown installs: another could bring
     /// what they were not. One shown ready stays if it waits by now.
@@ -673,21 +683,37 @@ impl<M: PackageManager> Planning<'_, '_, M> {
                 versions.get(pick.name.as_str()) == Some(&pick.version.as_str())
                     && (pick.told_waits || !waits.contains_key(&pick.name))
             });
-        // No one chose to do without what stays because it changed, so what
-        // is built on that stays too.
-        let changed = changed
-            .into_iter()
-            .map(|pick| {
-                let reason = waits.get(&pick.name).cloned();
-                (pick.name.clone(), reason.unwrap_or(HoldReason::NotPicked))
+        let shown = self.shown(recommended);
+        let mut needs = rules::needs(self.graph, &self.found.updates);
+        needs.retain(|name, _| shown.contains(name.as_str()));
+        let sets = rules::sets(self.graph, &self.found.updates, self.rules, &needs);
+        let mut others = with_sets(&waits, &sets);
+        let ready_left_out = shown
+            .iter()
+            .filter(|name| !others.contains_key(**name))
+            .filter(|name| !picks.iter().any(|pick| pick.name == **name));
+        let mut stays: BTreeMap<String, HoldReason> = changed
+            .iter()
+            .map(|pick| pick.name.as_str())
+            .chain(ready_left_out.copied())
+            .map(|name| {
+                let reason = waits.get(name).cloned();
+                (name.to_owned(), reason.unwrap_or(HoldReason::NotPicked))
             })
             .collect();
-        let mut stays = self.rules.with_followers(self.graph, &changed);
-        let updates = self.found.updates.clone();
-        for entry in rules::foreign(self.graph, &stays, updates, &[], Ties::BuiltOn) {
-            if let Status::Hold { reason } = entry.status {
-                stays.entry(entry.update.name).or_insert(reason);
-            }
+        // What is built on any of these stays with them.
+        others.retain(|name, _| !stays.contains_key(name));
+        let built_on = rules::built_on(self.graph, &self.found.updates, &others);
+        while let Some((name, library)) = as_shown.iter().find_map(|pick| {
+            let mut libraries = built_on.get(&pick.name)?.iter();
+            let library = libraries.find(|library| stays.contains_key(*library))?;
+            (!stays.contains_key(&pick.name)).then(|| (pick.name.clone(), library.clone()))
+        }) {
+            let reason = HoldReason::DependsOnHeld {
+                waits_for: library.clone(),
+                dependency: library,
+            };
+            stays.insert(name, reason);
         }
         let mut picked: BTreeSet<&str> = as_shown
             .into_iter()
@@ -696,7 +722,6 @@ impl<M: PackageManager> Planning<'_, '_, M> {
             .collect();
         // A build again for a library that waits is not among what a person
         // is shown, and comes with the library.
-        let shown: BTreeSet<&str> = recommended.foreign().map(|(name, _)| name).collect();
         for update in &self.found.updates {
             let built_for = update.rebuild.as_ref().and_then(Rebuild::built_for);
             if !shown.contains(update.name.as_str())
@@ -801,23 +826,24 @@ impl<M: PackageManager> Planning<'_, '_, M> {
             .collect();
         let installs = |name: &str| !waits.contains_key(name);
         let may_be_picked = |name: &str| installs(name) || !never.contains_key(name);
-        let shown: BTreeSet<&str> = self
-            .offers
-            .iter()
-            .map(|offer| offer.package.name.as_str())
-            .filter(|name| !recommended.resolution.removals.contains_key(*name))
-            .chain(recommended.foreign().map(|(name, _)| name))
-            .collect();
-        let mut needs = rules::needs(self.graph, updates);
-        needs.retain(|name, _| shown.contains(name.as_str()));
-        for (name, needed) in &mut needs {
-            needed.retain(|needed| shown.contains(needed.as_str()));
-            // One that can be picked needs none that cannot.
-            if may_be_picked(name) {
-                needed.retain(|needed| may_be_picked(needed));
+        let shown = self.shown(recommended);
+        let keep_shown = |needs: &mut Needs| {
+            needs.retain(|name, _| shown.contains(name.as_str()));
+            for (name, needed) in needs {
+                needed.retain(|needed| shown.contains(needed.as_str()));
+                // One that can be picked needs none that cannot.
+                if may_be_picked(name) {
+                    needed.retain(|needed| may_be_picked(needed));
+                }
             }
-        }
+        };
+        let mut needs = rules::needs(self.graph, updates);
+        keep_shown(&mut needs);
         let sets = rules::sets(self.graph, updates, self.rules, &needs);
+        for (name, libraries) in rules::built_on(self.graph, updates, &with_sets(&waits, &sets)) {
+            needs.entry(name).or_default().extend(libraries);
+        }
+        keep_shown(&mut needs);
         for (new, need) in recommended.added() {
             let offers = self.offers.iter().map(|offer| {
                 let depends = &offer.relations.depends;
@@ -892,6 +918,21 @@ impl<M: PackageManager> Planning<'_, '_, M> {
             Status::Install => None,
         }
     }
+}
+
+/// What `waits`, and the rest of each of the `sets` any of it is in, which a
+/// person is shown to wait with it.
+fn with_sets(waits: &BTreeMap<String, HoldReason>, sets: &[Set]) -> BTreeMap<String, HoldReason> {
+    let mut all = waits.clone();
+    for set in sets {
+        let reason = set.packages.iter().find_map(|name| waits.get(name));
+        if let Some(reason) = reason {
+            for name in &set.packages {
+                all.entry(name.clone()).or_insert_with(|| reason.clone());
+            }
+        }
+    }
+    all
 }
 
 /// A library that installs and drops a soname of its own, the soname, and the

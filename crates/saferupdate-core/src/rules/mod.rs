@@ -29,7 +29,7 @@ mod walkback;
 
 pub(crate) use foreign::foreign;
 pub(crate) use graph::{Graph, Ties};
-pub(crate) use needs::{needs, sets};
+pub(crate) use needs::{Needs, built_on, needs, sets};
 
 use crate::Error;
 use crate::offered::FirstOffered;
@@ -600,19 +600,9 @@ impl Rules {
         others: &BTreeMap<String, HoldReason>,
         package: &str,
     ) -> Option<HoldReason> {
-        self.with_followers(graph, others).remove(package)
-    }
-
-    /// `others`, which wait on their own account, and all that would wait
-    /// with them.
-    pub(crate) fn with_followers(
-        &self,
-        graph: &Graph<'_>,
-        others: &BTreeMap<String, HoldReason>,
-    ) -> BTreeMap<String, HoldReason> {
         let mut holds = others.clone();
         self.expand(graph, &mut holds, &Keeps::new(), Ties::BuiltOn);
-        holds
+        holds.remove(package)
     }
 }
 

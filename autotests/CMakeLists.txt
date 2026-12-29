@@ -20,8 +20,17 @@ target_compile_definitions(windowtest PRIVATE QUICK_TEST_SOURCE_DIR="${CMAKE_CUR
 # to renders/ beside the test.
 add_executable(windowrender windowrender.cpp)
 target_link_libraries(windowrender PRIVATE mockservice SaferUpdateTray SaferUpdateTrayplugin Qt::Widgets KF6::I18nQml)
-add_test(NAME windowrender COMMAND windowrender --out ${CMAKE_CURRENT_BINARY_DIR}/renders)
-set_tests_properties(windowrender PROPERTIES TIMEOUT 600)
+foreach(look RANGE 1 4)
+    add_test(NAME windowrender${look} COMMAND windowrender --out ${CMAKE_CURRENT_BINARY_DIR}/renders --look ${look})
+    set_tests_properties(windowrender${look} PROPERTIES TIMEOUT 300)
+endforeach()
+
+# What a person can choose among the updates.
+ecm_add_test(choicetest.cpp
+    TEST_NAME choicetest
+    LINK_LIBRARIES SaferUpdateTray Qt::Test
+)
+target_compile_definitions(choicetest PRIVATE TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data")
 
 # The tray's icon and the notifications, with the desktop's notification
 # server played by the test.

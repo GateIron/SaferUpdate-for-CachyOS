@@ -17,7 +17,13 @@
         "kind": "new_series",
         "series": "6.13",
         "qualifies": 1798623000
-      }
+      },
+      "may_be_picked": true,
+      "needs": [
+        "qt6-declarative",
+        "qt6-wayland"
+      ],
+      "also": []
     },
     {
       "name": "qt6-declarative",
@@ -33,7 +39,12 @@
         "kind": "same_group",
         "group": "qt6",
         "waits_for": "qt6-base"
-      }
+      },
+      "may_be_picked": true,
+      "needs": [
+        "qt6-base"
+      ],
+      "also": []
     },
     {
       "name": "qt6-wayland",
@@ -49,7 +60,22 @@
         "kind": "same_group",
         "group": "qt6",
         "waits_for": "qt6-base"
-      }
+      },
+      "may_be_picked": true,
+      "needs": [
+        "qt6-base"
+      ],
+      "also": []
+    }
+  ],
+  "sets": [
+    {
+      "name": "qt6",
+      "packages": [
+        "qt6-base",
+        "qt6-declarative",
+        "qt6-wayland"
+      ]
     }
   ]
 }

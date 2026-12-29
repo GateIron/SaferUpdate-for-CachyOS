@@ -11,7 +11,7 @@ Kirigami.ApplicationWindow {
     required property var aboutData
 
     title: KI18n.i18nc("@title:window", "SaferUpdate")
-    width: Kirigami.Units.gridUnit * 38
+    width: Kirigami.Units.gridUnit * 50
     height: Kirigami.Units.gridUnit * 40
     minimumWidth: Kirigami.Units.gridUnit * 22
     minimumHeight: Kirigami.Units.gridUnit * 20

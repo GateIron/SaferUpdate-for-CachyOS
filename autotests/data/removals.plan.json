@@ -12,7 +12,10 @@
       "replaces": [],
       "change": "upgrade",
       "from": "3.26.4-5",
-      "status": "install"
+      "status": "install",
+      "may_be_picked": true,
+      "needs": [],
+      "also": []
     },
     {
       "name": "example-player",
@@ -26,20 +29,37 @@
       "status": "hold",
       "reason": {
         "kind": "in_the_way",
-        "removes": [{"name": "example-codec", "kept_for": {"kind": "itself"}}]
-      }
+        "removes": [
+          {
+            "name": "example-codec",
+            "kept_for": {
+              "kind": "itself"
+            }
+          }
+        ]
+      },
+      "may_be_picked": true,
+      "needs": [],
+      "also": []
     }
   ],
   "removals": [
     {
       "name": "geocode-glib-common",
       "version": "3.26.4-5",
-      "because": {"kind": "conflict", "with": "geocode-glib"}
+      "because": {
+        "kind": "conflict",
+        "with": "geocode-glib"
+      }
     },
     {
       "name": "ffmpeg2.8",
       "version": "2.8.14-1",
-      "because": {"kind": "obsolete", "dependency": "libx264.so=148-64"}
+      "because": {
+        "kind": "obsolete",
+        "dependency": "libx264.so=148-64"
+      }
     }
-  ]
+  ],
+  "sets": []
 }

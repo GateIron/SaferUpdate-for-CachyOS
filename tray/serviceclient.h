@@ -73,7 +73,7 @@ public:
         Postpone,
         SetSchedule,
         AcknowledgeNews,
-        InstallSetAside,
+        Install,
         RevertSettings,
     };
     Q_ENUM(Operation)
@@ -103,10 +103,9 @@ public:
     Q_INVOKABLE void acknowledgeNews(const QStringList &ids);
     // Sets /etc/saferupdate.conf aside, so that the shipped settings apply.
     Q_INVOKABLE void revertSettings();
-    // Installs now the updates that wait for a person's approval, as they
-    // were shown, a plan's or a record's setAsideShown, in
-    // an update of their own.
-    Q_INVOKABLE void installSetAside(const QString &shown);
+    // Installs the updates a person picked, and no other: an
+    // UpdateChoice's picked().
+    Q_INVOKABLE void install(const QString &picked);
     // Reads every property again, for what changes with no signal: the
     // settings put right by hand.
     Q_INVOKABLE void refresh();

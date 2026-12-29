@@ -166,7 +166,7 @@ private Q_SLOTS:
         QTest::newRow("waiting") << u"waiting.plan.json"_s << u""_s << false << u"idle"_s << u"update-none"_s << u"state-pause"_s << active
                                  << u"No updates ready, 3 pending validation"_s;
         QTest::newRow("held") << u"many-held.plan.json"_s << u""_s << false << u"idle"_s << u"update-none"_s << u"state-pause"_s << active
-                              << u"No updates ready, 124 pending validation, 11 blocked"_s;
+                              << u"No updates ready, 123 pending validation, 12 blocked"_s;
         QTest::newRow("ready") << u"ready.plan.json"_s << u""_s << false << u"idle"_s << u"update-low"_s << u""_s << active << u"3 updates ready"_s;
         QTest::newRow("checking") << u""_s << u""_s << false << u"checking"_s << u"update-busy"_s << u""_s << active << u"Checking for updates"_s;
         QTest::newRow("updating") << u"ready.plan.json"_s << u""_s << false << u"updating"_s << u"update-busy"_s << u""_s << active << u"Updating"_s;

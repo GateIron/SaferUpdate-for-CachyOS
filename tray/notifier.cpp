@@ -147,6 +147,7 @@ void Notifier::onFailed(ServiceClient::Operation operation, const QString &messa
         title = i18nc("@title notification", "Checking for Updates Failed");
         break;
     case ServiceClient::Operation::Update:
+    case ServiceClient::Operation::Install:
         title = i18nc("@title notification", "Update Failed");
         break;
     case ServiceClient::Operation::Cancel:
@@ -160,9 +161,6 @@ void Notifier::onFailed(ServiceClient::Operation operation, const QString &messa
         break;
     case ServiceClient::Operation::AcknowledgeNews:
         title = i18nc("@title notification", "The News Was Not Acknowledged");
-        break;
-    case ServiceClient::Operation::InstallSetAside:
-        title = i18nc("@title notification", "The Updates Set Aside Were Not Installed");
         break;
     case ServiceClient::Operation::RevertSettings:
         title = i18nc("@title notification", "The Settings Were Not Reverted");

@@ -112,21 +112,6 @@ QStringList LastRun::errors() const
     return m_errors;
 }
 
-QVariantList LastRun::setAside() const
-{
-    return m_setAside;
-}
-
-QString LastRun::setAsideShown() const
-{
-    return m_setAsideShown;
-}
-
-QVariantList LastRun::inTheWay() const
-{
-    return m_inTheWay;
-}
-
 void LastRun::load(const QString &json)
 {
     const QJsonObject record = QJsonDocument::fromJson(json.toUtf8()).object();
@@ -172,9 +157,6 @@ void LastRun::load(const QString &json)
     m_finished = m_valid ? time(record, u"finished") : QDateTime();
     m_restart = m_valid && record.value(u"restart").toBool();
     m_errors = m_valid ? record.value(u"errors").toVariant().toStringList() : QStringList();
-    m_setAside = holds.setAside;
-    m_setAsideShown = holds.setAsideShown;
-    m_inTheWay = holds.inTheWay;
     m_installed->setPackages(installed);
     m_held->setPackages(holds.all);
     m_delayed->setPackages(holds.delayed);

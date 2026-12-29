@@ -1,0 +1,687 @@
+// SPDX-FileCopyrightText: 2026 GateIron, LLC
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#include "updatechoice.h"
+
+#include "holds.h"
+
+#include <KLocalizedString>
+
+#include <QDate>
+#include <QHash>
+#include <QJsonDocument>
+#include <QLocale>
+#include <QTextDocumentFragment>
+
+#include <algorithm>
+
+using namespace Qt::StringLiterals;
+
+namespace
+{
+QString name(const UpdateChoice::Update &update)
+{
+    return update.entry.value(u"name").toString();
+}
+
+// Every reason an update waits, the first the plan's own.
+QList<QJsonObject> reasons(const UpdateChoice::Update &update)
+{
+    if (update.archived || update.entry.value(u"status").toString() == u"install") {
+        return {};
+    }
+    QList<QJsonObject> found{update.entry.value(u"reason").toObject()};
+    for (const QJsonValue &also : update.entry.value(u"also").toArray()) {
+        found << also.toObject();
+    }
+    return found;
+}
+
+// A list that stays a line or two long, however many there are.
+QString shortList(QStringList names)
+{
+    constexpr int most = 4;
+    if (names.size() > most) {
+        const int more = int(names.size()) - (most - 1);
+        names.resize(most - 1);
+        names << i18ncp("@item ends a list of names", "%1 more", "%1 more", more);
+    }
+    return QLocale().createSeparatedList(names);
+}
+
+// What a set is called when its packages share no source or group.
+QString setTitle(const QStringList &names)
+{
+    if (names.size() < 4) {
+        return QLocale().createSeparatedList(names);
+    }
+    return i18ncp("@item a set of packages; %2 and %3 are the first two",
+                  "%2, %3 and %1 more",
+                  "%2, %3 and %1 more",
+                  names.size() - 2,
+                  names.at(0),
+                  names.at(1));
+}
+}
+
+UpdateChoice::UpdateChoice(QObject *parent)
+    : QAbstractListModel(parent)
+    , m_open{false, true, true, true, false}
+{
+    connect(this, &UpdateChoice::selectionChanged, this, [this] {
+        if (!m_rows.isEmpty()) {
+            Q_EMIT dataChanged(index(0), index(rowCount() - 1), {DetailRole, CheckStateRole});
+        }
+    });
+}
+
+int UpdateChoice::rowCount(const QModelIndex &parent) const
+{
+    return parent.isValid() ? 0 : int(m_rows.size());
+}
+
+QVariant UpdateChoice::data(const QModelIndex &index, int role) const
+{
+    if (!checkIndex(index, CheckIndexOption::IndexIsValid | CheckIndexOption::ParentIsInvalid)) {
+        return {};
+    }
+    const Row &row = m_rows.at(index.row());
+    if (role == KindRole) {
+        return QVariant::fromValue(row.kind);
+    }
+    if (row.kind == Kind::Category) {
+        const Selection choices = in(row.category);
+        switch (role) {
+        case Qt::DisplayRole:
+        case TitleRole:
+            return categoryTitle(row.category);
+        case DetailRole:
+            return categoryDetail(row.category);
+        case CheckStateRole:
+            return stateOf(choices);
+        case SelectableRole:
+            return row.category != Blocked;
+        case MembersRole:
+            return packagesIn(choices);
+        case OpenRole:
+            return m_open.at(row.category);
+        default:
+            return {};
+        }
+    }
+    const Choice &choice = m_choices.at(row.choice);
+    if (row.kind == Kind::Package) {
+        const Update &package = choice.packages.at(row.package);
+        switch (role) {
+        case Qt::DisplayRole:
+        case TitleRole:
+            return QString(name(package) + u"  " + package.version);
+        case DetailRole:
+            return QString();
+        case CheckStateRole:
+            return stateOf({row.choice});
+        case SelectableRole:
+        case OpenRole:
+            return false;
+        case MembersRole:
+            return 0;
+        default:
+            return {};
+        }
+    }
+    switch (role) {
+    case Qt::DisplayRole:
+    case TitleRole:
+        return choice.version.isEmpty() ? choice.title : choice.title + u"  " + choice.version;
+    case DetailRole:
+        return choice.lines.join(u"<br/>");
+    case CheckStateRole:
+        return stateOf({row.choice});
+    case SelectableRole:
+        return choice.selectable;
+    case MembersRole:
+        return choice.packages.size() > 1 ? int(choice.packages.size()) : 0;
+    case OpenRole:
+        return choice.open;
+    default:
+        return {};
+    }
+}
+
+QHash<int, QByteArray> UpdateChoice::roleNames() const
+{
+    return {
+        {KindRole, "kind"},
+        {TitleRole, "title"},
+        {DetailRole, "detail"},
+        {CheckStateRole, "checkState"},
+        {SelectableRole, "selectable"},
+        {MembersRole, "members"},
+        {OpenRole, "open"},
+    };
+}
+
+Qt::CheckState UpdateChoice::checkState() const
+{
+    return m_selected.isEmpty() ? Qt::Unchecked : m_selected == everything() ? Qt::Checked : Qt::PartiallyChecked;
+}
+
+int UpdateChoice::selectedCount() const
+{
+    return packagesIn(m_selected);
+}
+
+int UpdateChoice::selectableCount() const
+{
+    return packagesIn(everything());
+}
+
+bool UpdateChoice::recommended() const
+{
+    return m_selected == matching(&Choice::installs);
+}
+
+QString UpdateChoice::consequences() const
+{
+    return m_consequences;
+}
+
+int UpdateChoice::coreSkipped() const
+{
+    return int(std::ranges::count_if(m_selected, [this](int choice) {
+        return m_choices.at(choice).skipsCore;
+    }));
+}
+
+int UpdateChoice::aurSkipped() const
+{
+    return int(std::ranges::count_if(m_selected, [this](int choice) {
+        return m_choices.at(choice).skipsAur;
+    }));
+}
+
+int UpdateChoice::readyCount() const
+{
+    return packagesIn(in(Ready));
+}
+
+int UpdateChoice::pendingCount() const
+{
+    return packagesIn(in(Core)) + packagesIn(in(Aur)) + packagesIn(in(Removal));
+}
+
+int UpdateChoice::blockedCount() const
+{
+    return packagesIn(in(Blocked));
+}
+
+void UpdateChoice::setUpdates(const QList<Update> &updates, const QJsonArray &sets)
+{
+    QHash<QString, Update> waiting;
+    QList<Update> older;
+    for (const Update &update : updates) {
+        if (update.archived) {
+            older << update;
+        } else {
+            waiting.insert(name(update), update);
+        }
+    }
+
+    QList<Choice> choices;
+    const auto add = [&choices](const QList<Update> &packages, const QString &title) {
+        QStringList names;
+        QStringList versions;
+        for (const Update &package : packages) {
+            names << name(package);
+            versions << package.version;
+        }
+        versions.removeDuplicates();
+        Choice choice;
+        choice.title = title.isEmpty() ? setTitle(names) : title;
+        choice.version = versions.size() == 1 ? versions.first() : QString();
+        choice.packages = packages;
+        choices << choice;
+    };
+    if (!older.isEmpty()) {
+        add(older, {});
+    }
+    for (const QJsonValue &value : sets) {
+        const QJsonObject set = value.toObject();
+        QList<Update> packages;
+        for (const QJsonValue &package : set.value(u"packages").toArray()) {
+            if (const auto found = waiting.constFind(package.toString()); found != waiting.cend()) {
+                packages << *found;
+                waiting.erase(found);
+            }
+        }
+        if (!packages.isEmpty()) {
+            add(packages, set.value(u"name").toString());
+        }
+    }
+    for (const Update &update : waiting) {
+        add({update}, name(update));
+    }
+    std::ranges::sort(choices, [](const Choice &one, const Choice &other) {
+        return QString::localeAwareCompare(one.title, other.title) < 0;
+    });
+
+    // Which choice each package is in, and why each that waits does.
+    QHash<QString, int> places;
+    QHash<QString, QJsonObject> why;
+    for (int place = 0; place < choices.size(); ++place) {
+        for (const Update &package : choices.at(place).packages) {
+            if (!package.archived) {
+                places.insert(name(package), place);
+                if (const QList<QJsonObject> found = reasons(package); !found.isEmpty()) {
+                    why.insert(name(package), found.first());
+                }
+            }
+        }
+    }
+    for (int place = 0; place < choices.size(); ++place) {
+        Choice &choice = choices[place];
+        QList<QPair<Holds::Concern, QString>> lines;
+        choice.installs = true;
+        choice.selectable = true;
+        for (const Update &package : std::as_const(choice.packages)) {
+            const bool installs = package.archived || package.entry.value(u"status").toString() == u"install";
+            choice.archived = choice.archived || package.archived;
+            choice.dependency = choice.dependency || package.entry.value(u"change").toString() == u"dependency";
+            choice.installs = choice.installs && installs;
+            // A plan from before a person could choose says of none that waits that it may be.
+            choice.selectable = choice.selectable && (installs || package.entry.value(u"may_be_picked").toBool());
+            if (installs && !package.detail.isEmpty()) {
+                lines << qMakePair(Holds::Concern::None, package.detail);
+            }
+            for (const QJsonValue &needed : package.entry.value(u"needs").toArray()) {
+                if (const int other = places.value(needed.toString(), place); other != place) {
+                    choice.needs << other;
+                }
+            }
+            const QList<QJsonObject> own = reasons(package);
+            for (const QJsonObject &reason : own) {
+                // What waits only for another of the set is shown with it.
+                const QStringList others = Holds::waitsFor(reason);
+                if (std::ranges::any_of(others, [&places, place](const QString &other) {
+                        return places.value(other, -1) == place;
+                    })) {
+                    continue;
+                }
+                const Holds::Concern concern = Holds::concern(reason, why);
+                lines << qMakePair(concern, Holds::describe(name(package), reason));
+                choice.skipsCore = choice.skipsCore || (concern == Holds::Concern::Core && others.isEmpty());
+                choice.skipsAur = choice.skipsAur || (concern == Holds::Concern::Aur && others.isEmpty());
+                if (const QDate until = Holds::until(reason); until.isValid()) {
+                    choice.until << until;
+                }
+            }
+        }
+        // The most serious first, and each line once.
+        std::ranges::stable_sort(lines, {}, &QPair<Holds::Concern, QString>::first);
+        for (const auto &[concern, line] : std::as_const(lines)) {
+            choice.lines << line;
+        }
+        choice.lines.removeDuplicates();
+        if (choice.installs) {
+            choice.category = Ready;
+        } else if (!choice.selectable) {
+            choice.category = Blocked;
+        } else {
+            const Holds::Concern worst = lines.isEmpty() ? Holds::Concern::Core : lines.first().first;
+            choice.category = worst == Holds::Concern::Aur ? Aur : worst == Holds::Concern::Removal ? Removal : Core;
+        }
+    }
+
+    beginResetModel();
+    m_choices = choices;
+    m_selected = matching(&Choice::installs);
+    m_consequences.clear();
+    m_rows.clear();
+    for (int category = Ready; category < Categories; ++category) {
+        const Row row{Kind::Category, Category(category)};
+        if (!in(row.category).isEmpty()) {
+            m_rows << row;
+            if (m_open.at(category)) {
+                m_rows << rowsUnder(row);
+            }
+        }
+    }
+    endResetModel();
+    Q_EMIT rowsChanged();
+    Q_EMIT selectionChanged();
+}
+
+void UpdateChoice::toggle(int row)
+{
+    if (row < 0 || row >= m_rows.size()) {
+        return;
+    }
+    const Row &clicked = m_rows.at(row);
+    if (clicked.kind == Kind::Category) {
+        if (clicked.category != Blocked) {
+            const Selection choices = in(clicked.category);
+            cycle(choices, choices);
+        }
+    } else if (clicked.kind == Kind::Choice && m_choices.at(clicked.choice).selectable) {
+        const Selection choice{clicked.choice};
+        if (m_selected.contains(clicked.choice)) {
+            change({}, choice);
+        } else {
+            change(choice, {});
+        }
+    }
+}
+
+void UpdateChoice::toggleAll()
+{
+    cycle(matching(&Choice::selectable), everything());
+}
+
+void UpdateChoice::cycle(const Selection &scope, const Selection &all)
+{
+    const Selection chosen = scope & m_selected;
+    const Selection recommended = scope & matching(&Choice::installs);
+    if (chosen == all) {
+        change({}, scope);
+    } else if (chosen.isEmpty() && !recommended.isEmpty()) {
+        change(recommended, {});
+    } else {
+        change(all, {});
+    }
+}
+
+void UpdateChoice::change(const Selection &chosen, const Selection &cleared)
+{
+    const Selection before = m_selected;
+    Selection wanted = chosen;
+    for (const int choice : chosen) {
+        // By itself nothing needs it, so it comes with what does.
+        if (m_choices.at(choice).dependency && !withDependents({choice}).intersects(before + chosen - Selection{choice})) {
+            for (int other = 0; other < m_choices.size(); ++other) {
+                if (m_choices.at(other).selectable && m_choices.at(other).needs.contains(choice)) {
+                    wanted << other;
+                    break;
+                }
+            }
+        }
+    }
+    wanted = withNeeds(wanted);
+    Selection outdone;
+    for (const int choice : std::as_const(m_selected)) {
+        if (!wanted.contains(choice) && std::ranges::any_of(wanted, [this, choice](int other) {
+                return rivals(choice, other);
+            })) {
+            outdone << choice;
+        }
+    }
+    m_selected -= withDependents(cleared + outdone);
+    m_selected += wanted;
+    // What is new here only for another goes once nothing chosen needs it.
+    const Selection dependencies = matching(&Choice::dependency);
+    m_selected -= dependencies - withNeeds(m_selected - dependencies);
+
+    const Selection added = m_selected - before - chosen;
+    const Selection removed = before - m_selected - cleared - outdone - dependencies;
+    QStringList consequences;
+    if (!added.isEmpty()) {
+        consequences << i18ncp("@info %2 is one update or a list",
+                               "Also selected, because it is needed: %2.",
+                               "Also selected, because they are needed: %2.",
+                               added.size(),
+                               names(added));
+    }
+    if (!removed.isEmpty()) {
+        consequences << i18ncp("@info %2 is one update or a list",
+                               "Also cleared, because it needs what you cleared: %2.",
+                               "Also cleared, because they need what you cleared: %2.",
+                               removed.size(),
+                               names(removed));
+    }
+    if (!outdone.isEmpty()) {
+        consequences << i18nc("@info %1 is one update or a list", "Also cleared, because you selected another build: %1.", names(outdone));
+    }
+    m_consequences = consequences.join(u'\n');
+    Q_EMIT selectionChanged();
+}
+
+void UpdateChoice::toggleOpen(int row)
+{
+    if (row < 0 || row >= m_rows.size()) {
+        return;
+    }
+    const Row clicked = m_rows.at(row);
+    bool *open = clicked.kind == Kind::Category ? &m_open.at(clicked.category) : clicked.kind == Kind::Choice ? &m_choices[clicked.choice].open : nullptr;
+    if (!open) {
+        return;
+    }
+    const QList<Row> under = rowsUnder(clicked);
+    if (under.isEmpty()) {
+        return;
+    }
+    const int first = row + 1;
+    if (*open) {
+        beginRemoveRows({}, first, row + int(under.size()));
+        m_rows.remove(first, under.size());
+        *open = false;
+        endRemoveRows();
+    } else {
+        beginInsertRows({}, first, row + int(under.size()));
+        for (qsizetype next = 0; next < under.size(); ++next) {
+            m_rows.insert(first + next, under.at(next));
+        }
+        *open = true;
+        endInsertRows();
+    }
+    Q_EMIT dataChanged(index(row), index(row), {OpenRole});
+    Q_EMIT rowsChanged();
+}
+
+// The rows under row as they are while it is open.
+QList<UpdateChoice::Row> UpdateChoice::rowsUnder(const Row &row) const
+{
+    QList<Row> under;
+    if (row.kind == Kind::Category) {
+        for (int choice = 0; choice < m_choices.size(); ++choice) {
+            if (m_choices.at(choice).category == row.category) {
+                const Row next{Kind::Choice, row.category, choice};
+                under << next;
+                if (m_choices.at(choice).open) {
+                    under << rowsUnder(next);
+                }
+            }
+        }
+    } else if (row.kind == Kind::Choice && m_choices.at(row.choice).packages.size() > 1) {
+        for (int package = 0; package < m_choices.at(row.choice).packages.size(); ++package) {
+            under << Row{Kind::Package, row.category, row.choice, package};
+        }
+    }
+    return under;
+}
+
+QString UpdateChoice::picked() const
+{
+    QJsonArray picked;
+    for (int choice = 0; choice < m_choices.size(); ++choice) {
+        if (!m_selected.contains(choice)) {
+            continue;
+        }
+        for (const Update &package : m_choices.at(choice).packages) {
+            QJsonArray why;
+            for (const QJsonObject &reason : reasons(package)) {
+                why << reason;
+            }
+            picked << QJsonObject{{u"name"_s, name(package)}, {u"version"_s, package.entry.value(u"version")}, {u"reasons"_s, why}};
+        }
+    }
+    return QString::fromUtf8(QJsonDocument(picked).toJson(QJsonDocument::Compact));
+}
+
+QString UpdateChoice::text() const
+{
+    QStringList lines;
+    for (int category = Ready; category < Categories; ++category) {
+        const Row heading{Kind::Category, Category(category)};
+        if (in(heading.category).isEmpty()) {
+            continue;
+        }
+        lines << i18nc("@item a category and what is in it, such as Ready to Install (3 of 4 selected)",
+                       "%1 (%2)",
+                       categoryTitle(heading.category),
+                       categoryDetail(heading.category));
+        const QList<Row> rows = rowsUnder(heading);
+        for (const Row &row : rows) {
+            if (row.kind != Kind::Choice) {
+                continue;
+            }
+            const Choice &choice = m_choices.at(row.choice);
+            for (const Update &package : choice.packages) {
+                lines << u"  %1  %2"_s.arg(name(package), package.version);
+            }
+            for (const QString &line : choice.lines) {
+                lines << u"      "_s + QTextDocumentFragment::fromHtml(line).toPlainText();
+            }
+        }
+    }
+    return lines.join(u'\n');
+}
+
+UpdateChoice::Selection UpdateChoice::matching(const std::function<bool(const Choice &)> &wanted) const
+{
+    Selection found;
+    for (int choice = 0; choice < m_choices.size(); ++choice) {
+        if (wanted(m_choices.at(choice))) {
+            found << choice;
+        }
+    }
+    return found;
+}
+
+UpdateChoice::Selection UpdateChoice::in(Category category) const
+{
+    return matching([category](const Choice &choice) {
+        return choice.category == category;
+    });
+}
+
+UpdateChoice::Selection UpdateChoice::everything() const
+{
+    Selection all = matching(&Choice::selectable);
+    const Selection older = all & matching(&Choice::archived);
+    for (const int choice : older) {
+        if (std::ranges::any_of(all, [this, choice](int other) {
+                return rivals(choice, other);
+            })) {
+            all.remove(choice);
+        }
+    }
+    return all;
+}
+
+UpdateChoice::Selection UpdateChoice::withNeeds(const Selection &choices) const
+{
+    Selection found = choices;
+    QList<int> next(choices.cbegin(), choices.cend());
+    while (!next.isEmpty()) {
+        for (const int needed : m_choices.at(next.takeLast()).needs) {
+            if (!found.contains(needed)) {
+                found << needed;
+                next << needed;
+            }
+        }
+    }
+    return found;
+}
+
+UpdateChoice::Selection UpdateChoice::withDependents(const Selection &choices) const
+{
+    return matching([this, &choices, place = 0](const Choice &) mutable {
+        return withNeeds({place++}).intersects(choices);
+    });
+}
+
+bool UpdateChoice::rivals(int one, int other) const
+{
+    if (m_choices.at(one).archived == m_choices.at(other).archived) {
+        return false;
+    }
+    return std::ranges::any_of(m_choices.at(one).packages, [this, other](const Update &package) {
+        return std::ranges::any_of(m_choices.at(other).packages, [&package](const Update &rival) {
+            return name(rival) == name(package);
+        });
+    });
+}
+
+int UpdateChoice::packagesIn(const Selection &choices) const
+{
+    int count = 0;
+    for (const int choice : choices) {
+        count += int(m_choices.at(choice).packages.size());
+    }
+    return count;
+}
+
+QString UpdateChoice::names(const Selection &choices) const
+{
+    QStringList names;
+    for (int choice = 0; choice < m_choices.size(); ++choice) {
+        if (choices.contains(choice)) {
+            const Choice &named = m_choices.at(choice);
+            // An older build has the name of the one it stands in for.
+            names << (named.archived && !named.version.isEmpty() ? named.title + u' ' + named.version : named.title);
+        }
+    }
+    return shortList(names);
+}
+
+Qt::CheckState UpdateChoice::stateOf(const Selection &choices) const
+{
+    const Selection chosen = choices & m_selected;
+    if (chosen.isEmpty()) {
+        return Qt::Unchecked;
+    }
+    return chosen == choices ? Qt::Checked : Qt::PartiallyChecked;
+}
+
+QString UpdateChoice::categoryTitle(Category category) const
+{
+    switch (category) {
+    case Ready:
+        return i18nc("@title a category of updates", "Ready to Install");
+    case Core:
+        return i18nc("@title a category of updates", "Core Components Held for Safety Validation");
+    case Aur:
+        return i18nc("@title a category of updates", "AUR Updates Held for Malware Risk");
+    case Removal:
+        return i18nc("@title a category of updates", "Updates That Remove a Package");
+    default:
+        return i18nc("@title a category of updates", "Blocked");
+    }
+}
+
+QString UpdateChoice::categoryDetail(Category category) const
+{
+    const Selection choices = in(category);
+    const int packages = packagesIn(choices);
+    QString more;
+    if (category == Blocked) {
+        // One cause for all of them is said once, here.
+        const bool ignored = std::ranges::all_of(choices, [this](int choice) {
+            return std::ranges::all_of(m_choices.at(choice).packages, [](const Update &package) {
+                return package.entry.value(u"reason").toObject().value(u"kind").toString() == u"ignored";
+            });
+        });
+        more = ignored ? i18nc("@info why updates are blocked", "By your custom pacman 'IgnorePkg' setting") : QString();
+    } else {
+        // Where the days differ, each choice says its own.
+        QSet<QDate> days;
+        for (const int choice : choices) {
+            days += m_choices.at(choice).until;
+        }
+        more = days.size() == 1 ? i18nc("@info %1 is a date", "Until %1", QLocale().toString(*days.cbegin(), QLocale::ShortFormat)) : QString();
+    }
+    const QString count = category == Blocked ? i18ncp("@info", "%1 update", "%1 updates", packages)
+                                              : i18nc("@info how many updates are chosen", "%1 of %2 selected", packagesIn(choices & m_selected), packages);
+    return more.isEmpty() ? count : i18nc("@info two notes, side by side", "%1 · %2", count, more);
+}
+
+#include "moc_updatechoice.cpp"

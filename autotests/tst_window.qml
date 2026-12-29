@@ -101,10 +101,47 @@ TestCase {
         return found;
     }
 
+    // The first row of the choices whose title is, or starts with, title.
+    function choice(title) {
+        const updates = backend.plan.updates;
+        for (let row = 0; row < updates.count; ++row) {
+            const shown = updates.data(updates.index(row, 0), UpdateChoice.TitleRole);
+            if (shown === title || shown.startsWith(title + "  ")) {
+                return row;
+            }
+        }
+        fail("no row is titled " + title);
+    }
+
+    // Opens a category or a set, which stays as an earlier test left it.
+    function open(title) {
+        const updates = backend.plan.updates;
+        if (!updates.data(updates.index(choice(title), 0), UpdateChoice.OpenRole)) {
+            updates.toggleOpen(choice(title));
+        }
+    }
+
+    function scrollTo(target) {
+        const flickable = window.pageStack.currentItem.flickable;
+        waitForRendering(flickable, 1000);
+        const top = target.mapToItem(flickable.contentItem, 0, 0).y;
+        flickable.contentY = Math.max(0, Math.min(top - flickable.height / 2, flickable.contentHeight - flickable.height));
+        return target;
+    }
+
+    // Its box, scrolled into sight.
+    function box(title) {
+        const row = scrollTo(item("choiceRows").itemAt(choice(title)));
+        const found = Array.from(row.children).find(child => child instanceof QQC2.CheckBox);
+        verify(found && found.visible, title + " has a box");
+        return found;
+    }
+
     function test_notChecked() {
         compare(backend.status.kind, Status.NotChecked);
         verify(item("notChecked").visible);
-        verify(!item("remaining").visible);
+        verify(!item("choices").visible);
+        verify(!item("installBar").visible);
         verify(!item("lastRun").visible);
         item("checkAction").trigger();
         tryCompare(mock, "calls", ["Check"]);
@@ -117,112 +154,149 @@ TestCase {
         waitForPlan("up-to-date.plan.json");
         waitForLastRun("nothing.last-run.json");
         compare(backend.status.kind, Status.UpToDate);
-        verify(item("remainingHeading").text.endsWith("Up to Date"), item("remainingHeading").text);
+        verify(item("upToDate").visible);
+        verify(item("checked").text.startsWith("Checked "), item("checked").text);
         verify(!item("lastRun").visible, "a run that found nothing says no more than the plan");
-        verify(!item("updateButton").visible);
-        verify(!item("skipWait").visible);
+        verify(!item("choices").visible);
+        verify(!item("installBar").visible);
     }
 
     function test_updatesReady() {
         waitForPlan("ready.plan.json");
         compare(backend.status.kind, Status.UpdatesReady);
         compare(backend.status.summary, "3 updates ready");
-        verify(item("remainingHeading").text.endsWith("3 Updates Ready"), item("remainingHeading").text);
-        compare(backend.plan.ready.count, 3);
-        verify(item("readyRows").visible);
-        verify(!item("skipWait").visible);
+        verify(!item("upToDate").visible);
+        compare(item("allDetail").text, "3 of 3 selected · Recommended");
+        verify(!item("skipWarning").visible);
+        verify(!item("malwareWarning").visible);
         const update = item("updateButton");
         verify(update.visible);
+        compare(update.text, "Install 3 Updates");
         verify(update.enabled);
         mouseClick(update);
         tryCompare(mock, "calls", ["Update(false)"]);
         tryCompare(item("progress"), "visible", true);
-        verify(!item("remaining").visible);
+        verify(!item("choices").visible);
+        verify(!item("installBar").visible);
     }
 
+    // Every category's and choice's reason is worded, whatever its kind.
     function test_heldWithReasons() {
         waitForPlan("held.plan.json");
         compare(backend.status.kind, Status.UpdatesReady);
-        compare(backend.plan.readyCount, 6, "two upgrades, the archived kernel, two from the AUR and one from GateIron");
-        compare(backend.plan.held.count, 13);
-        compare(backend.plan.delayed.count, 2, "the new kernel and the new Qt series");
-        compare(backend.plan.reported.count, 1);
-        compare(backend.plan.liftedBySkip, 7, "all but the reported kernel");
-        verify(item("delayedRows").visible);
-        verify(item("reportedRows").visible);
-        compare(backend.plan.dependent.count, 5);
-        compare(backend.plan.other.count, 5);
-        compare(item("heldSentence").text, "<a href=\"dependent\">5 additional updates</a> are held as dependent on components under safety validation hold. "
-                + "<a href=\"other\">5 updates</a> are held for other reasons.");
-
-        const reasons = details(backend.plan.held);
-        compare(reasons.length, 13);
+        compare(backend.status.summary, "6 updates ready, 9 pending validation, 4 blocked");
+        const updates = backend.plan.updates;
+        open("Blocked");
+        const reasons = [];
+        for (let row = 0; row < updates.count; ++row) {
+            const detail = updates.data(updates.index(row, 0), UpdateChoice.DetailRole);
+            verify(detail !== "", "every row says something of itself");
+            reasons.push(detail);
+        }
         const kinds = ["new_boot_build", "same_source", "reported_boot_build", "new_series", "same_group", "depends_on_held", "unsupported_gpu", "no_builder", "maintainer_changed", "new_from_aur", "base_devel", "unsigned_release", "no_signature"];
         for (const reason of reasons) {
-            verify(reason !== "", "every package says why it waits");
             verify(!kinds.some(kind => reason.indexOf(kind) >= 0), "a reason shows a kind's raw name: " + reason);
         }
-        verify(details(backend.plan.delayed).some(reason => reason.startsWith("The core OS. Held for safety validation until ")));
-        const reported = details(backend.plan.reported)[0];
-        verify(reported.startsWith("The core OS. Skipped due to reports of system-breaking failure, issues "), reported);
+        const reported = reasons.find(reason => reason.startsWith("The core OS. Skipped due to reports of system-breaking failure, issues "));
         for (const issue of [1199, 1203]) {
             const link = "<a href=\"https://github.com/CachyOS/linux-cachyos/issues/%1\">#%1</a>".arg(issue);
             verify(reported.indexOf(link) >= 0, reported);
         }
-        verify(details(backend.plan.delayed).some(reason => reason.startsWith("A significant update that impacts many programs. Held for safety validation until ")));
-        verify(reasons.some(reason => reason === "Blocked because this driver no longer supports your graphics card, which needs the nvidia-dkms-580xx driver instead."));
-        verify(reasons.some(reason => reason.startsWith("SaferUpdate cannot proceed due to one or more missing components.")));
-        verify(reasons.some(reason => reason.startsWith(helperWaits)), reasons);
-        verify(reasons.indexOf("A dependency of example-tool. To be installed automatically with the next update.") >= 0, reasons);
-        compare(details(backend.plan.foreign), ["", ""]);
-        verify(versions(backend.plan.foreign).some(version => version.endsWith(" (rebuilt)")), "a rebuild says why its version stays");
-        compare(backend.plan.gateiron.count, 1);
-        verify(item("gateironRows").visible);
-        verify(reasons.some(reason => reason.startsWith("Blocked because we could not verify the publisher.")));
-
-        const dialog = item("listDialog");
-        for (const [link, title, packages] of [["dependent", "Held as Dependent", backend.plan.dependent],
-                                               ["other", "Held for Other Reasons", backend.plan.other]]) {
-            item("heldSentence").linkActivated(link);
-            tryCompare(dialog, "opened", true);
-            compare(dialog.title, title);
-            compare(dialog.sections.length, 1);
-            compare(dialog.sections[0].packages, packages);
-            dialog.close();
-            tryCompare(dialog, "visible", false);
+        for (const start of ["The core OS. Held for safety validation until ",
+                             "A significant update that impacts many programs. Held for safety validation until ",
+                             "Blocked because this driver no longer supports your graphics card, which needs the nvidia-dkms-580xx driver instead.",
+                             "SaferUpdate cannot proceed due to one or more missing components.",
+                             "Its maintainer has changed, which is a recurring malware risk factor. ",
+                             "A dependency of example-helper. To be installed automatically with the next update.",
+                             "Blocked because we could not verify the publisher."]) {
+            verify(reasons.some(reason => reason.startsWith(start)), start);
         }
     }
 
-    function test_theHeadingTellsWhatIsBlockedFromWhatIsPending() {
+    function test_pickingInstallsWhatIsSelectedAndNoMore() {
+        waitForPlan("held.plan.json");
+        mouseClick(box("example-app-bin"));
+        compare(item("consequences").text, "Also selected, because it is needed: qt6.");
+        verify(item("consequences").visible);
+        verify(item("malwareWarning").visible);
+        verify(item("skipWarning").visible);
+        compare(item("allDetail").text, "10 of 14 selected");
+        compare(box("example-app-bin").checkState, Qt.Checked);
+        compare(box("qt6").checkState, Qt.Checked);
+        const update = item("updateButton");
+        compare(update.text, "Install 10 Updates");
+        mouseClick(box("example-app-bin"));
+        verify(!item("malwareWarning").visible);
+        verify(!item("consequences").visible);
+        verify(item("skipWarning").visible, "qt6 is still selected");
+        mouseClick(scrollTo(item("allBox")));
+        mouseClick(scrollTo(item("allBox")));
+        verify(!update.enabled);
+        compare(update.text, "Install Updates");
+        mouseClick(box("qt6"));
+        compare(update.text, "Install 3 Updates");
+        mouseClick(update);
+        tryCompare(mock, "calls", ["Install(qt6-base 6.13.0-1, qt6-declarative 6.13.0-1, qt6-wayland 6.13.0-1)"]);
+    }
+
+    function test_aBoxWorksFromTheKeyboard() {
+        waitForPlan("held.plan.json");
+        const kwin = box("kwin");
+        kwin.forceActiveFocus();
+        keyClick(Qt.Key_Space);
+        compare(kwin.checkState, Qt.Checked);
+        keyClick(Qt.Key_Space);
+        compare(kwin.checkState, Qt.Unchecked);
+    }
+
+    function test_nothingSelectedSaysWhyItCannotInstall() {
+        waitForPlan("waiting.plan.json");
+        compare(backend.status.kind, Status.Waiting);
+        compare(item("allDetail").text, "0 of 3 selected · Recommended");
+        const update = item("updateButton");
+        verify(!update.enabled);
+        mouseMove(update);
+        tryCompare(item("updateBlocked"), "visible", true);
+        compare(item("updateBlocked").text, "No updates are selected.");
+    }
+
+    function test_whatIsBlockedCannotBeSelected() {
         waitForPlan("many-held.plan.json");
-        compare(backend.plan.held.count, 135);
-        verify(item("remainingHeading").text.endsWith("No Updates Ready, 124 Pending Validation, 11 Blocked"), item("remainingHeading").text);
-        compare(backend.status.summary, "No updates ready, 124 pending validation, 11 blocked");
-        // One of them needs a library that only a waiting package has.
-        compare(backend.plan.dependent.count, 122);
-        verify(names(backend.plan.dependent).includes("blas"));
-        compare(backend.plan.other.count, 12);
-        compare(backend.plan.liftedBySkip, 123);
+        compare(backend.status.summary, "No updates ready, 123 pending validation, 12 blocked");
+        open("Blocked");
+        verify(!box("nvidia-settings").enabled);
+        mouseClick(scrollTo(item("allBox")));
+        compare(item("updateButton").text, "Install 123 Updates");
+    }
+
+    // However long the list, its button and what it risks stay in sight.
+    function test_theButtonStaysUnderALongList() {
+        waitForPlan("many-held.plan.json");
+        const bar = item("installBar");
+        const bottom = () => bar.mapToItem(window.contentItem, 0, bar.height).y;
+        fuzzyCompare(bottom(), window.contentItem.height, 1);
+        mouseClick(box("vlc"));
+        fuzzyCompare(bottom(), window.contentItem.height, 1);
     }
 
     function test_aLongListScrollsToItsEnd() {
-        waitForPlan("many-held.plan.json");
-        item("heldSentence").linkActivated("dependent");
+        waitForLastRun("many-held.last-run.json");
+        item("lastRunSentence").linkActivated("held");
         const dialog = item("listDialog");
         tryCompare(dialog, "opened", true);
         verify(dialog.height <= window.height, "it fits in the window");
         const view = dialog.contentItem;
         const list = dialog.dialogChildren[0];
-        tryVerify(() => list.implicitHeight > 122 * 20);
+        tryVerify(() => list.implicitHeight > 135 * 20);
         tryCompare(view, "contentHeight", list.implicitHeight);
         tryCompare(view.QQC2.ScrollBar.vertical, "visible", true);
         view.QQC2.ScrollBar.vertical.position = 1 - view.QQC2.ScrollBar.vertical.size;
-        const last = Array.from(list.children[0].children).find(row => row.name === names(backend.plan.dependent)[121]);
+        const last = Array.from(list.children[0].children).find(row => row.name === names(backend.lastRun.held)[134]);
         const bottom = last.mapToItem(view, 0, last.height).y;
         verify(bottom <= view.height && bottom > view.height / 2, "the last package is in sight at " + bottom);
         dialog.close();
         tryCompare(dialog, "visible", false);
-        item("heldSentence").linkActivated("dependent");
+        item("lastRunSentence").linkActivated("held");
         tryCompare(dialog, "opened", true);
         compare(view.QQC2.ScrollBar.vertical.position, 0, "it opens at its start");
         dialog.close();
@@ -237,15 +311,15 @@ TestCase {
     }
 
     function test_copyAllTakesTheWholeList() {
-        waitForPlan("held.plan.json");
-        item("heldSentence").linkActivated("other");
+        waitForLastRun("installed.last-run.json");
+        item("lastRunSentence").linkActivated("held");
         const dialog = item("listDialog");
         tryCompare(dialog, "opened", true);
         dialog.customFooterActions[0].trigger();
         const lines = pasted().split("\n");
         verify(/^SaferUpdate \d+\.\d+\.\d+$/.test(lines[0]), lines[0]);
-        compare(lines[2], "Held for Other Reasons");
-        for (const name of names(backend.plan.other)) {
+        compare(lines[2], "Held");
+        for (const name of names(backend.lastRun.held)) {
             verify(lines.some(line => line.startsWith("  " + name + "  ")), name);
         }
         dialog.close();
@@ -255,13 +329,14 @@ TestCase {
     function test_copyAllTakesWhatTheWindowShows() {
         waitForPlan("held.plan.json");
         waitForLastRun("installed.last-run.json");
+        backend.plan.updates.toggle(choice("kwin"));
         item("copyAction").trigger();
         const text = pasted();
         verify(/^SaferUpdate \d+\.\d+\.\d+\n/.test(text), text);
-        const inOrder = ["2 AUR updates are on hold.", "Update Installed", "Installed 27 updates.", "6 Updates Ready, 13 Pending Validation",
-            "Delayed for safety validation:\n  linux-cachyos  7.3.9-1\n      The core OS. Held for safety validation until ",
-            "reports of system-breaking failure, issues #1199", "5 additional updates are held as dependent on components", "From CachyOS and Arch:\n  firefox  146.0-1 → 146.0.1-1",
-            "An unrecognized setting in /etc/saferupdate.conf is ignored"];
+        const inOrder = ["Update Installed", "Installed 27 updates.", "Checked ", "Ready to Install (6 of 6 selected)\n  example-tool  1.3-2 → 1.4-1\n      From the AUR.",
+            "Core Components Held for Safety Validation (4 of 6 selected)\n  kwin  6.8.4-1 → 6.8.5-1\n      Held as dependent on qt6-base.",
+            "AUR Updates Held for Malware Risk (0 of 3 selected", "Blocked (4 updates)", "reports of system-breaking failure, issues #1199",
+            "An unrecognized setting in /etc/saferupdate.conf is ignored", "Also selected, because it is needed: qt6."];
         let at = 0;
         for (const part of inOrder) {
             const found = text.indexOf(part, at);
@@ -269,7 +344,7 @@ TestCase {
             at = found;
         }
         verify(text.indexOf("<") < 0, "plain text: " + text);
-        for (const control of ["Install Now", "Skip the safety waiting period", "Update\n", "Update automatically"]) {
+        for (const control of ["installed together", "Install 10", "Update automatically"]) {
             verify(text.indexOf(control) < 0, control + " is a control: " + text);
         }
     }
@@ -287,44 +362,31 @@ TestCase {
         const news = item("news");
         verify(news.visible);
         verify(news.text.indexOf(">Example 2.0 requires manual intervention</a>") >= 0, news.text);
-        verify(details(backend.plan.held).every(reason => reason.indexOf(">Example 2.0 requires manual intervention</a>") >= 0));
+        const updates = backend.plan.updates;
+        compare(updates.selectableCount, 0);
+        open("Blocked");
+        verify(updates.data(updates.index(choice("qt6"), 0), UpdateChoice.DetailRole).indexOf(">Example 2.0 requires manual intervention</a>") >= 0);
         verify(news.text.startsWith("Arch Linux news specifies manual steps with this update."), news.text);
-        verify(!item("updateButton").visible, "nothing installs until it is acknowledged");
+        verify(!item("installBar").visible, "nothing installs until it is acknowledged");
         item("acknowledgeNews").trigger();
         tryCompare(mock, "calls", ["AcknowledgeNews(https://archlinux.org/news/example-20-requires-manual-intervention/, local-odd)", "Check"]);
         tryCompare(news, "visible", false);
     }
 
-    readonly property string helperWaits: "Its maintainer has changed, which is a recurring malware risk factor. "
-
-    function test_setAsideSaysHowLongAndInstallsNow() {
-        waitForPlan("held.plan.json");
-        const message = item("setAside");
-        verify(message.visible);
-        verify(message.text.startsWith("2 AUR updates are on hold. They will install automatically once validated, or you can install them now.<br/>"
-                + "• example-helper — " + helperWaits), message.text);
-        verify(message.text.endsWith("<br/>• example-codec — A dependency of example-tool. To be installed automatically with the next update."), message.text);
-        item("installSetAside").trigger();
-        tryCompare(mock, "calls", ["InstallSetAside(example-helper 1.1-1, example-codec 0.3-1)"]);
-    }
-
-    function test_whatIsInTheWayIsListedOrOffered() {
+    function test_whatRemovesAPackageIsSelectedByHand() {
         waitForPlan("removals.plan.json");
         verify(item("removalRows").visible);
         compare(details(backend.plan.removals),
                 ["Unused and incompatible with software to be installed.", "Unused and incompatible with software to be installed."]);
-        verify(!item("setAside").visible, "it does not install by itself");
-        const offers = item("removalOffers");
-        const offer = offers.itemAt(0);
-        compare(offer.text, "example-player — Requires removal of example-codec, which appears to have nothing depending on it. But we cannot confirm it is unused.");
-        offer.actions[1].trigger();
-        tryCompare(offers, "count", 0);
-        backend.plan.changed();
-        compare(offers.count, 0, "kept, until what it offers changes");
-        window.pageStack.currentItem.skipped = [];
-        tryCompare(offers, "count", 1);
-        offers.itemAt(0).actions[0].trigger();
-        tryCompare(mock, "calls", ["InstallSetAside(example-player 2.0-1)"]);
+        const updates = backend.plan.updates;
+        compare(choice("example-player"), choice("Updates That Remove a Package") + 1);
+        compare(updates.data(updates.index(choice("example-player"), 0), UpdateChoice.DetailRole),
+                "Requires removal of example-codec, which appears to have nothing depending on it. But we cannot confirm it is unused.");
+        compare(item("updateButton").text, "Install 1 Update");
+        mouseClick(box("example-player"));
+        verify(!item("skipWarning").visible, "it skips no wait");
+        mouseClick(item("updateButton"));
+        tryCompare(mock, "calls", ["Install(example-player 2.0-1, geocode-glib 3.26.4-6)"]);
     }
 
     function test_theLastRunSaysWhatItRemoved() {
@@ -340,40 +402,19 @@ TestCase {
         tryCompare(dialog, "visible", false);
     }
 
-    function test_setAsideStaysAfterAFailedPasswordOrAClosedPrompt() {
+    function test_theSelectionStaysAfterAFailedPasswordOrAClosedPrompt() {
         waitForPlan("held.plan.json");
+        mouseClick(box("example-helper"));
         mock.refuseNext("org.freedesktop.DBus.Error.AccessDenied");
-        item("installSetAside").trigger();
+        mouseClick(item("updateButton"));
         tryCompare(item("callError"), "visible", true);
         verify(item("callError").text.startsWith("This needs an administrator's password."), item("callError").text);
-        verify(item("setAside").visible);
+        compare(box("example-helper").checkState, Qt.Checked);
 
         mock.refuseNext("com.gateiron.SaferUpdate1.Error.Cancelled");
-        item("installSetAside").trigger();
+        mouseClick(item("updateButton"));
         tryCompare(item("callError"), "visible", false);
-        verify(item("setAside").visible, "a closed prompt is not Not Now");
-    }
-
-    function test_setAsideByTheLastRunWithNoPlan() {
-        waitForLastRun("set-aside.last-run.json");
-        compare(backend.plan.valid, false);
-        const message = item("setAside");
-        verify(message.visible);
-        verify(message.text.indexOf("• example-codec — A dependency of example-viewer. To be installed automatically with the next update.") >= 0, message.text);
-    }
-
-    function test_notNowPutsOffOnlyWhatWasShown() {
-        waitForPlan("held.plan.json");
-        const message = item("setAside");
-        item("notNow").trigger();
-        tryCompare(message, "visible", false);
-        compare(mock.calls, []);
-        waitForLastRun("set-aside.last-run.json");
-        mock.setPlan("");
-        tryCompare(backend.plan, "valid", false);
-        verify(message.visible, "example-codec, needed by another update in the record, is asked again");
-        item("notNow").trigger();
-        tryCompare(message, "visible", false);
+        compare(box("example-helper").checkState, Qt.Checked);
     }
 
     function test_newsLinksOpenOnlyOnTheWeb() {
@@ -384,54 +425,9 @@ TestCase {
         verify(news.text.indexOf("Local &amp; odd") >= 0, news.text);
     }
 
-    function test_skipGatesUpdate() {
-        waitForPlan("waiting.plan.json");
-        compare(backend.status.kind, Status.Waiting);
-        verify(item("remainingHeading").text.endsWith("No Updates Ready, 3 Pending Validation"), item("remainingHeading").text);
-        const skip = item("skipWait");
-        const box = item("skipBox");
-        const update = item("updateButton");
-        verify(skip.visible);
-        verify(update.visible);
-        verify(!update.enabled, "nothing installs unless the wait is skipped");
-        mouseMove(update);
-        tryCompare(item("updateBlocked"), "visible", true);
-        verify(item("updateBlocked").text.indexOf("Tick the box") >= 0);
-        mouseMove(item("skipWarning"));
-        tryCompare(item("updateBlocked"), "visible", false);
-        mouseClick(box);
-        verify(box.checked);
-        verify(update.enabled);
-        mouseClick(update);
-        tryCompare(mock, "calls", ["Update(true)"]);
-        verify(!box.checked, "skipping is chosen for one update at a time");
-    }
-
-    function test_skipIsForgottenWithItsPlan() {
-        waitForPlan("waiting.plan.json");
-        const box = item("skipBox");
-        mouseClick(box);
-        verify(box.checked);
-        mock.setPlan("held.plan.json");
-        tryCompare(box, "checked", false);
-        // The held plan is long enough that the box can be scrolled out of
-        // sight, where a mouse cannot reach it.
-        box.click();
-        verify(box.checked);
-        mock.setPlan("ready.plan.json");
-        tryCompare(item("skipWait"), "visible", false);
-        verify(!box.checked, "hidden, it is forgotten");
-    }
-
-    function test_skipIsNotOfferedWhenNothingWaitsForTime() {
-        waitForPlan("ready.plan.json");
-        verify(!item("skipWait").visible);
-        mouseClick(item("updateButton"));
-        tryCompare(mock, "calls", ["Update(false)"]);
-    }
-
     function test_moreInfoIsCentred() {
         waitForPlan("waiting.plan.json");
+        mouseClick(box("qt6"));
         item("skipWarning").linkActivated("more");
         const dialog = item("moreInfo");
         tryCompare(dialog, "opened", true);

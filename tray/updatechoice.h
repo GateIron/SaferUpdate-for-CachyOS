@@ -1,0 +1,180 @@
+// SPDX-FileCopyrightText: 2026 GateIron, LLC
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#pragma once
+
+#include <QAbstractListModel>
+#include <QJsonArray>
+#include <QJsonObject>
+#include <QSet>
+#include <qqmlintegration.h>
+
+#include <array>
+#include <functional>
+
+// The plan's updates as a person chooses among them: what SaferUpdate
+// recommends, until they change it. The rows are the categories with
+// anything in them, and under each that is open its choices: an update, or a
+// set of them that install together, and under a set that is open its
+// packages. What a choice needs is chosen with it, and what needs it is
+// cleared with it.
+class UpdateChoice : public QAbstractListModel
+{
+    Q_OBJECT
+    QML_ELEMENT
+    QML_UNCREATABLE("Read from the plan")
+
+    Q_PROPERTY(int count READ rowCount NOTIFY rowsChanged)
+    Q_PROPERTY(Qt::CheckState checkState READ checkState NOTIFY selectionChanged)
+    // In packages, what is chosen and what could be at once.
+    Q_PROPERTY(int selectedCount READ selectedCount NOTIFY selectionChanged)
+    Q_PROPERTY(int selectableCount READ selectableCount NOTIFY selectionChanged)
+    // Exactly what SaferUpdate would install by itself is chosen.
+    Q_PROPERTY(bool recommended READ recommended NOTIFY selectionChanged)
+    // What the last click changed besides what was clicked, or empty.
+    Q_PROPERTY(QString consequences READ consequences NOTIFY selectionChanged)
+    // How many chosen would skip the wait of a core component, and how many
+    // that of a package from the AUR.
+    Q_PROPERTY(int coreSkipped READ coreSkipped NOTIFY selectionChanged)
+    Q_PROPERTY(int aurSkipped READ aurSkipped NOTIFY selectionChanged)
+
+public:
+    enum class Kind {
+        Category,
+        Choice,
+        Package,
+    };
+    Q_ENUM(Kind)
+
+    enum Role {
+        KindRole = Qt::UserRole + 1,
+        TitleRole,
+        // Under the title, as rich text: how much of a category is chosen,
+        // or a line for each reason a choice waits.
+        DetailRole,
+        CheckStateRole,
+        // Whether it can be chosen.
+        SelectableRole,
+        // How many packages are in it, when it opens to list them, or 0.
+        MembersRole,
+        OpenRole,
+    };
+    Q_ENUM(Role)
+
+    // An entry of the plan's packages, archived or foreign.
+    struct Update {
+        QJsonObject entry;
+        // The version it shows, with what it changes from.
+        QString version;
+        // What it is, when it installs by itself.
+        QString detail;
+        // An older build, in place of the one that waits.
+        bool archived = false;
+    };
+
+    explicit UpdateChoice(QObject *parent = nullptr);
+
+    int rowCount(const QModelIndex &parent = {}) const override;
+    QVariant data(const QModelIndex &index, int role = Qt::DisplayRole) const override;
+    QHash<int, QByteArray> roleNames() const override;
+
+    Qt::CheckState checkState() const;
+    int selectedCount() const;
+    int selectableCount() const;
+    bool recommended() const;
+    QString consequences() const;
+    int coreSkipped() const;
+    int aurSkipped() const;
+
+    // How many install by themselves, wait and may be chosen, and cannot be.
+    int readyCount() const;
+    int pendingCount() const;
+    int blockedCount() const;
+
+    // sets is the plan's own list.
+    void setUpdates(const QList<Update> &updates, const QJsonArray &sets);
+
+    // Chooses or clears a row. A category, and everything, goes from all to
+    // none to what is recommended.
+    Q_INVOKABLE void toggle(int row);
+    Q_INVOKABLE void toggleAll();
+    // Opens or closes a row that lists what is in it.
+    Q_INVOKABLE void toggleOpen(int row);
+
+    // What is chosen, as the service's Install takes it.
+    Q_INVOKABLE QString picked() const;
+    // Every category and what is in it, as plain text.
+    Q_INVOKABLE QString text() const;
+
+Q_SIGNALS:
+    void rowsChanged();
+    void selectionChanged();
+
+private:
+    enum Category {
+        Ready,
+        Core,
+        Aur,
+        Removal,
+        Blocked,
+        Categories,
+    };
+
+    struct Choice {
+        QString title;
+        QString version;
+        // Why it waits, a line for each reason, or what it is.
+        QStringList lines;
+        QList<Update> packages;
+        Category category = Ready;
+        // The days its own waits end on.
+        QSet<QDate> until;
+        // The other choices it needs, by their place.
+        QSet<int> needs;
+        bool installs = false;
+        bool selectable = false;
+        bool archived = false;
+        // New to the computer, so chosen only while something needs it.
+        bool dependency = false;
+        bool skipsCore = false;
+        bool skipsAur = false;
+        bool open = false;
+    };
+
+    struct Row {
+        Kind kind;
+        Category category;
+        int choice = -1;
+        int package = -1;
+    };
+
+    using Selection = QSet<int>;
+
+    Selection matching(const std::function<bool(const Choice &)> &wanted) const;
+    Selection in(Category category) const;
+    // All that can be chosen at once: not an older build beside the newer.
+    Selection everything() const;
+    // choices and all they need, and choices and all that need them.
+    Selection withNeeds(const Selection &choices) const;
+    Selection withDependents(const Selection &choices) const;
+    // Whether both have a build of the same package.
+    bool rivals(int one, int other) const;
+    int packagesIn(const Selection &choices) const;
+
+    // Moves what is chosen of scope on: from all of it that can be chosen at
+    // once to none, to what is recommended.
+    void cycle(const Selection &scope, const Selection &all);
+    void change(const Selection &chosen, const Selection &cleared);
+    QString names(const Selection &choices) const;
+
+    QList<Row> rowsUnder(const Row &row) const;
+    QString categoryTitle(Category category) const;
+    QString categoryDetail(Category category) const;
+    Qt::CheckState stateOf(const Selection &choices) const;
+
+    QList<Choice> m_choices;
+    QList<Row> m_rows;
+    Selection m_selected;
+    QString m_consequences;
+    std::array<bool, Categories> m_open;
+};

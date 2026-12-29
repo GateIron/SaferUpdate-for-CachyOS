@@ -20,9 +20,9 @@ ecm_target_qml_sources(SaferUpdateTray SOURCES
     CountdownSection.qml
     ProgressSection.qml
     LastRunSection.qml
-    RemainingSection.qml
+    ChoiceSection.qml
+    InstallBar.qml
     PackageRows.qml
-    SkipWait.qml
     ScheduleRow.qml
     PackageListDialog.qml
 )
@@ -40,6 +40,7 @@ target_sources(SaferUpdateTray PRIVATE
     serviceclient.cpp
     session.cpp
     status.cpp
+    updatechoice.cpp
     ${interface_sources}
 )
 target_include_directories(SaferUpdateTray PUBLIC ${CMAKE_CURRENT_SOURCE_DIR} PRIVATE ${PROJECT_BINARY_DIR})

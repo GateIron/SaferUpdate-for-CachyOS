@@ -12,7 +12,12 @@
       "replaces": [],
       "change": "upgrade",
       "from": "146.0-1",
-      "status": "install"
+      "status": "install",
+      "may_be_picked": true,
+      "needs": [
+        "python-zstandard"
+      ],
+      "also": []
     },
     {
       "name": "mesa",
@@ -23,7 +28,10 @@
       "replaces": [],
       "change": "upgrade",
       "from": "1:26.0.1-1",
-      "status": "install"
+      "status": "install",
+      "may_be_picked": true,
+      "needs": [],
+      "also": []
     },
     {
       "name": "python-zstandard",
@@ -34,8 +42,12 @@
       "replaces": [],
       "change": "dependency",
       "dependency": "python-zstandard",
-      "needed_by": "python-urllib3",
-      "status": "install"
+      "needed_by": "firefox",
+      "status": "install",
+      "may_be_picked": true,
+      "needs": [],
+      "also": []
     }
-  ]
+  ],
+  "sets": []
 }

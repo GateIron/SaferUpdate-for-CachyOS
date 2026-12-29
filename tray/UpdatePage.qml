@@ -7,11 +7,12 @@ import QtQuick
 import QtQuick.Controls as QQC2
 import QtQuick.Layouts
 import QtQuick.Templates as T
+import org.kde.coreaddons as KCoreAddons
 import org.kde.ki18n
 import org.kde.kirigami as Kirigami
 
 // The window's page: the countdown, or the operation running, or else the
-// last update in numbers, what is left, and the controls to update.
+// last update in numbers, the updates to choose among, and the schedule.
 Kirigami.ScrollablePage {
     id: page
 
@@ -22,15 +23,6 @@ Kirigami.ScrollablePage {
     readonly property Plan plan: backend.plan
     readonly property bool idle: client.state === ServiceClient.State.Idle
     readonly property bool countingDown: client.state === ServiceClient.State.Countdown
-    // What waits for a person's approval, from the plan or, with none, from
-    // the last run's record.
-    readonly property var setAside: plan.valid ? plan.setAside : backend.lastRun.setAside
-    readonly property string setAsideShown: plan.valid ? plan.setAsideShown : backend.lastRun.setAsideShown
-    // What was put off with Not Now, which shows again only should it change.
-    property string putOff: ""
-    readonly property var inTheWay: plan.valid ? plan.inTheWay : backend.lastRun.inTheWay
-    // Those kept with Keep It and Skip, by what was shown.
-    property list<string> skipped: []
     // The settings' problem closed with Cancel, which shows again only
     // should it change.
     property string closedProblem: ""
@@ -56,6 +48,10 @@ Kirigami.ScrollablePage {
     function textsIn(item: Item): list<string> {
         if (!item.visible || item instanceof T.AbstractButton) {
             return [];
+        }
+        if (item instanceof ChoiceSection) {
+            const choices = (item as ChoiceSection).updates;
+            return choices.count > 0 ? [choices.text()] : [];
         }
         if (item instanceof PackageRows) {
             const rows = item as PackageRows;
@@ -89,7 +85,7 @@ Kirigami.ScrollablePage {
             text: KI18n.i18nc("@action:button", "Copy All")
             icon.name: "edit-copy"
             displayHint: Kirigami.DisplayHint.AlwaysHide
-            onTriggered: Clipboard.copy([...page.textsIn(page.header), ...page.textsIn(content)])
+            onTriggered: Clipboard.copy([...page.textsIn(page.header), ...page.textsIn(content), ...page.textsIn(page.footer)])
         },
         Kirigami.Action {
             objectName: "aboutAction"
@@ -139,6 +135,15 @@ Kirigami.ScrollablePage {
         }
     }
 
+    // Under the list rather than in it, so that what a click selects, and
+    // what it risks, is in sight however far down the list was clicked.
+    footer: InstallBar {
+        objectName: "installBar"
+        visible: page.idle && updates.selectableCount > 0
+        updates: page.plan.updates
+        client: page.client
+    }
+
     Component {
         id: aboutPage
 
@@ -152,14 +157,6 @@ Kirigami.ScrollablePage {
         id: listDialog
 
         objectName: "listDialog"
-    }
-    // Each plan is its own choice whether to skip the wait.
-    Connections {
-        target: page.plan
-
-        function onChanged() {
-            skip.checked = false;
-        }
     }
 
     ColumnLayout {
@@ -205,61 +202,6 @@ Kirigami.ScrollablePage {
                 }
             ]
         }
-        Kirigami.InlineMessage {
-            objectName: "setAside"
-            Layout.fillWidth: true
-            type: Kirigami.MessageType.Information
-            visible: page.idle && page.setAside.length > 0 && page.setAsideShown !== page.putOff
-            text: KI18n.i18ncp("@info %2 is a list of packages, one a line, each with why it waits",
-                               "1 AUR update is on hold. It will install automatically once validated, or you can install it now.<br/>%2",
-                               "%1 AUR updates are on hold. They will install automatically once validated, or you can install them now.<br/>%2",
-                               page.setAside.length,
-                               page.setAside.map(held => KI18n.i18nc("@item a package and why it waits", "• %1 — %2",
-                                                                     page.escaped(held.name), held.why)).join("<br/>"))
-            actions: [
-                Kirigami.Action {
-                    objectName: "installSetAside"
-                    text: KI18n.i18nc("@action:button", "Install Now")
-                    icon.name: "dialog-ok"
-                    enabled: !page.client.pending && page.client.settingsProblem === ""
-                    onTriggered: page.client.installSetAside(page.setAsideShown)
-                },
-                Kirigami.Action {
-                    objectName: "notNow"
-                    text: KI18n.i18nc("@action:button", "Not Now")
-                    icon.name: "dialog-cancel"
-                    onTriggered: page.putOff = page.setAsideShown
-                }
-            ]
-        }
-        Repeater {
-            objectName: "removalOffers"
-            model: page.idle ? page.inTheWay.filter(held => !page.skipped.includes(held.shown)) : []
-
-            delegate: Kirigami.InlineMessage {
-                id: removal
-
-                required property var modelData
-
-                Layout.fillWidth: true
-                type: Kirigami.MessageType.Warning
-                visible: true
-                text: KI18n.i18nc("@item a package and why it waits", "%1 — %2", page.escaped(modelData.name), modelData.why)
-                actions: [
-                    Kirigami.Action {
-                        text: KI18n.i18nc("@action:button", "Remove It and Install")
-                        icon.name: "dialog-ok"
-                        enabled: !page.client.pending && page.client.settingsProblem === ""
-                        onTriggered: page.client.installSetAside(removal.modelData.shown)
-                    },
-                    Kirigami.Action {
-                        text: KI18n.i18nc("@action:button", "Keep It and Skip")
-                        icon.name: "dialog-cancel"
-                        onTriggered: page.skipped = [...page.skipped, removal.modelData.shown]
-                    }
-                ]
-            }
-        }
         CountdownSection {
             objectName: "countdown"
             Layout.fillWidth: true
@@ -292,53 +234,39 @@ Kirigami.ScrollablePage {
             session: page.backend.session
             onListRequested: (title, sections) => listDialog.show(title, sections)
         }
-        RemainingSection {
-            objectName: "remaining"
+        QQC2.Label {
+            objectName: "checked"
             Layout.fillWidth: true
             visible: page.idle && page.plan.valid
-            plan: page.plan
-            onListRequested: (title, sections) => listDialog.show(title, sections)
+            text: KI18n.i18nc("@info %1 is when, such as today at 3:00 AM", "Checked %1", KCoreAddons.Format.formatRelativeDateTime(page.plan.created, Locale.ShortFormat))
+            wrapMode: Text.Wrap
         }
-
-        SkipWait {
-            id: skip
-
-            objectName: "skipWait"
+        Kirigami.Heading {
+            objectName: "upToDate"
             Layout.fillWidth: true
-            visible: page.idle && page.plan.valid && page.plan.liftedBySkip > 0
+            visible: page.idle && page.plan.valid && page.plan.updates.count === 0
+            text: KI18n.i18nc("@title", "Up to Date")
+            wrapMode: Text.Wrap
         }
-        // A disabled button takes no hover, so the item around it says why.
-        Item {
-            Layout.alignment: Qt.AlignRight
-            implicitWidth: updateButton.implicitWidth
-            implicitHeight: updateButton.implicitHeight
-            visible: page.idle && page.plan.valid && (page.plan.readyCount > 0 || skip.visible)
-
-            HoverHandler {
-                id: updateHover
-            }
-            QQC2.Button {
-                id: updateButton
-
-                objectName: "updateButton"
-                anchors.fill: parent
-                text: KI18n.i18nc("@action:button", "Update")
-                icon.name: "system-software-update"
-                highlighted: true
-                enabled: !page.client.pending && page.client.settingsProblem === "" && (page.plan.readyCount > 0 || (skip.visible && skip.checked))
-                onClicked: {
-                    page.client.update(skip.visible && skip.checked);
-                    skip.checked = false;
-                }
-            }
-            QQC2.ToolTip {
-                objectName: "updateBlocked"
-                text: page.client.pending ? KI18n.i18nc("@info:tooltip", "Waiting for an answer to the last request.")
-                    : page.client.settingsProblem !== "" ? KI18n.i18nc("@info:tooltip", "Updates are paused until the settings are put right.")
-                    : KI18n.i18nc("@info:tooltip", "Everything left waits for safety validation. Tick the box above to install it anyway.")
-                visible: updateHover.hovered && !updateButton.enabled
-                delay: Kirigami.Units.toolTipDelay
-            }
+        ChoiceSection {
+            objectName: "choices"
+            Layout.fillWidth: true
+            visible: page.idle && updates.count > 0
+            updates: page.plan.updates
+        }
+        PackageRows {
+            objectName: "removalRows"
+            Layout.fillWidth: true
+            visible: page.idle && packages.count > 0
+            title: KI18n.i18nc("@label", "To be removed, being in the way:")
+            packages: page.plan.removals
+        }
+        Kirigami.InlineMessage {
+            objectName: "planWarnings"
+            Layout.fillWidth: true
+            visible: page.idle && page.plan.warnings.length > 0
+            type: Kirigami.MessageType.Warning
+            text: page.plan.warnings.join("\n")
         }
 
         Kirigami.Separator {

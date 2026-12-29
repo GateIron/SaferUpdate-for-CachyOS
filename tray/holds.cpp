@@ -7,10 +7,9 @@
 #include <KLocalizedString>
 
 #include <QDateTime>
-#include <QHash>
 #include <QJsonArray>
-#include <QJsonDocument>
 #include <QLocale>
+#include <QSet>
 
 using namespace Qt::StringLiterals;
 
@@ -164,87 +163,65 @@ QString removing(const QJsonObject &reason)
     return users.isEmpty() ? what : note(what, i18nc("@info %1 is one package or a list", "It may be used by %1.", QLocale().createSeparatedList(users)));
 }
 
-// The time waits, which skipping the waiting period lifts.
-bool isTimeWait(const QString &kind)
+// The core components' own waits: for time to pass, or to be checked.
+bool isDelay(const QString &kind)
 {
-    return kind == u"new_boot_build" || kind == u"new_series" || kind == u"new_build";
-}
-
-// The core components' own reasons: a wait, or reports that it does not
-// start the computer.
-bool isCore(const QString &kind)
-{
-    return isTimeWait(kind) || kind == u"unchecked_boot_build" || kind == u"reported_boot_build";
-}
-
-QString json(const QJsonArray &entries)
-{
-    return QString::fromUtf8(QJsonDocument(entries).toJson(QJsonDocument::Compact));
-}
-
-// The packages a package waits for: any of several it could use, or one.
-QStringList waitsFor(const QJsonObject &reason)
-{
-    if (kind(reason) == u"held_dependency") {
-        return reason.value(u"held").toVariant().toStringList();
-    }
-    return {reason.value(u"waits_for").toString()};
-}
-
-// Whether the package waits for a reason that is one of kinds, its own or
-// that of a package it waits for, however many are between.
-bool waitsOn(const Holds::Held &held, bool (*kinds)(const QString &), const QHash<QString, const Holds::Held *> &byName)
-{
-    QList<const Holds::Held *> found{&held};
-    for (qsizetype next = 0; next < found.size(); ++next) {
-        if (kinds(kind(found.at(next)->reason))) {
-            return true;
-        }
-        for (const QString &name : waitsFor(found.at(next)->reason)) {
-            const Holds::Held *other = byName.value(name);
-            if (other && !found.contains(other)) {
-                found << other;
-            }
-        }
-    }
-    return false;
+    return kind == u"new_boot_build" || kind == u"new_series" || kind == u"new_build" || kind == u"unchecked_boot_build";
 }
 }
 
 Holds::Breakdown Holds::breakDown(const QList<Held> &held)
 {
-    QHash<QString, const Held *> byName;
-    for (const Held &package : held) {
-        byName.insert(package.name, &package);
-    }
-
     Breakdown breakdown;
-    QJsonArray shown;
     for (const Held &package : held) {
         const PackageList::Package row{package.name, package.version, describe(package.name, package.reason)};
         breakdown.all << row;
-        const QString own = kind(package.reason);
-        if (isCore(own)) {
-            (own == u"reported_boot_build" ? breakdown.reported : breakdown.delayed) << row;
-        } else {
-            (waitsOn(package, isCore, byName) ? breakdown.dependent : breakdown.other) << row;
-        }
-        if (own == u"ignored") {
-            ++breakdown.blocked;
-        }
-        if (waitsOn(package, isTimeWait, byName)) {
-            ++breakdown.liftedBySkip;
-        }
-        const QJsonObject entry{{u"name"_s, package.name}, {u"version"_s, package.version}, {u"reason"_s, package.reason}};
-        if (const QString why = untrusted(package.reason); !why.isEmpty()) {
-            breakdown.setAside << QVariantMap{{u"name"_s, package.name}, {u"why"_s, why}};
-            shown << entry;
-        } else if (const QString why = removing(package.reason); !why.isEmpty()) {
-            breakdown.inTheWay << QVariantMap{{u"name"_s, package.name}, {u"why"_s, why}, {u"shown"_s, json({entry})}};
+        const QString kind = ::kind(package.reason);
+        if (kind == u"reported_boot_build") {
+            breakdown.reported << row;
+        } else if (isDelay(kind)) {
+            breakdown.delayed << row;
         }
     }
-    breakdown.setAsideShown = json(shown);
     return breakdown;
+}
+
+Holds::Concern Holds::concern(const QJsonObject &reason, const QHash<QString, QJsonObject> &why)
+{
+    QStringList next = waitsFor(reason);
+    if (next.isEmpty()) {
+        const QString kind = ::kind(reason);
+        return !untrusted(reason).isEmpty() ? Concern::Aur : kind == u"in_the_way" ? Concern::Removal : isDelay(kind) ? Concern::Core : Concern::Blocked;
+    }
+    QSet<QString> seen;
+    while (!next.isEmpty()) {
+        const QString name = next.takeLast();
+        const auto found = why.constFind(name);
+        if (seen.contains(name) || found == why.cend()) {
+            continue;
+        }
+        seen << name;
+        if (const QStringList further = waitsFor(*found); !further.isEmpty()) {
+            next << further;
+        } else if (const Concern root = concern(*found, why); root == Concern::Aur || root == Concern::Removal) {
+            return root;
+        }
+    }
+    return Concern::Core;
+}
+
+QStringList Holds::waitsFor(const QJsonObject &reason)
+{
+    if (kind(reason) == u"held_dependency") {
+        return reason.value(u"held").toVariant().toStringList();
+    }
+    const QString other = reason.value(u"waits_for").toString();
+    return other.isEmpty() ? QStringList() : QStringList{other};
+}
+
+QDate Holds::until(const QJsonObject &reason)
+{
+    return reason.contains(u"qualifies") && !waited(reason) ? endDay(reason) : QDate();
 }
 
 QString Holds::describe(const QString &name, const QJsonObject &reason)

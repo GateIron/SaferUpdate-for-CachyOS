@@ -5,6 +5,8 @@
 
 #include "packagelist.h"
 
+#include <QDate>
+#include <QHash>
 #include <QJsonObject>
 
 // The packages that wait, in a plan or a run's record, and why, as the
@@ -25,26 +27,35 @@ struct Breakdown {
     QList<PackageList::Package> delayed;
     // Those reported not to start the computer.
     QList<PackageList::Package> reported;
-    // Those that wait only for one of those.
-    QList<PackageList::Package> dependent;
-    // Those that wait for any other reason.
-    QList<PackageList::Package> other;
-    // How many a person's own pacman settings block, among the others.
-    int blocked = 0;
-    // How many would install with the waiting period skipped.
-    int liftedBySkip = 0;
-    // What comes from the AUR and waits until it can be trusted, and a
-    // person may install before. Each as a map of its name and why it waits.
-    QVariantList setAside;
-    // The same, as the service takes them back to install: a JSON list of
-    // each one's name, version and reason, exactly as shown.
-    QString setAsideShown;
-    // What installs only if a person agrees to what it removes. Each as a
-    // map of its name, why, and itself as the service takes it back.
-    QVariantList inTheWay;
 };
 
 Breakdown breakDown(const QList<Held> &held);
+
+// What a person should weigh before an update installs, the most serious
+// first.
+enum class Concern {
+    // It cannot install.
+    Blocked,
+    // It may be malware.
+    Aur,
+    // It removes a package that may be in use.
+    Removal,
+    // It is a core component being validated, or is built on one.
+    Core,
+    None,
+};
+
+// The concern behind a reason to wait. One that is only another package's
+// is that package's own, found in why, each waiting package's first reason
+// by its name.
+Concern concern(const QJsonObject &reason, const QHash<QString, QJsonObject> &why);
+
+// The packages a package waits for, any of several it could use, or one;
+// none when it waits on its own account.
+QStringList waitsFor(const QJsonObject &reason);
+
+// The day a wait ends on, or none when it is over or is for no time.
+QDate until(const QJsonObject &reason);
 
 // Why the package called name waits, for a person to read, as rich text.
 QString describe(const QString &name, const QJsonObject &reason);

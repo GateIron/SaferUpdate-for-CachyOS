@@ -18,14 +18,17 @@ namespace
 {
 constexpr int formatVersion = 1;
 
-QString change(const QJsonObject &package)
+// The version an update shows, with what it changes from.
+QString versions(const QJsonObject &package)
 {
     const QString version = package.value(u"version").toString();
-    const QString kind = package.value(u"change").toString();
-    if (kind == u"upgrade") {
-        return i18nc("@item a version change", "%1 → %2", package.value(u"from").toString(), version);
+    const QString from = package.value(u"from").toString();
+    if (from.isEmpty()) {
+        return version;
     }
-    return version;
+    // The same version built again, to go with a library or a language that
+    // updates.
+    return from == version ? i18nc("@item a version", "%1 (rebuilt)", version) : i18nc("@item a version change", "%1 → %2", from, version);
 }
 
 QString detail(const QJsonObject &package)
@@ -44,26 +47,21 @@ QString detail(const QJsonObject &package)
                       replaces.size(),
                       QLocale().createSeparatedList(replaces).toHtmlEscaped());
     }
+    const QString origin = package.value(u"origin").toString();
+    if (origin == u"aur") {
+        return i18nc("@info where an update is from", "From the AUR.");
+    }
+    if (origin == u"gateiron") {
+        return i18nc("@info where an update is from", "From GateIron.");
+    }
     return {};
-}
-
-bool installs(const QJsonObject &entry)
-{
-    return entry.value(u"status").toString() == u"install";
 }
 }
 
 Plan::Plan(QObject *parent)
     : QObject(parent)
-    , m_ready(new PackageList(this))
-    , m_foreign(new PackageList(this))
-    , m_gateiron(new PackageList(this))
+    , m_updates(new UpdateChoice(this))
     , m_removals(new PackageList(this))
-    , m_held(new PackageList(this))
-    , m_delayed(new PackageList(this))
-    , m_reported(new PackageList(this))
-    , m_dependent(new PackageList(this))
-    , m_other(new PackageList(this))
 {
 }
 
@@ -77,69 +75,14 @@ QDateTime Plan::created() const
     return m_created;
 }
 
-PackageList *Plan::ready() const
+UpdateChoice *Plan::updates() const
 {
-    return m_ready;
-}
-
-PackageList *Plan::foreign() const
-{
-    return m_foreign;
-}
-
-PackageList *Plan::gateiron() const
-{
-    return m_gateiron;
+    return m_updates;
 }
 
 PackageList *Plan::removals() const
 {
     return m_removals;
-}
-
-PackageList *Plan::held() const
-{
-    return m_held;
-}
-
-PackageList *Plan::delayed() const
-{
-    return m_delayed;
-}
-
-PackageList *Plan::reported() const
-{
-    return m_reported;
-}
-
-PackageList *Plan::dependent() const
-{
-    return m_dependent;
-}
-
-PackageList *Plan::other() const
-{
-    return m_other;
-}
-
-int Plan::readyCount() const
-{
-    return m_ready->rowCount() + m_foreign->rowCount() + m_gateiron->rowCount();
-}
-
-int Plan::liftedBySkip() const
-{
-    return m_liftedBySkip;
-}
-
-int Plan::pendingCount() const
-{
-    return m_held->rowCount() - m_blockedCount;
-}
-
-int Plan::blockedCount() const
-{
-    return m_blockedCount;
 }
 
 QStringList Plan::warnings() const
@@ -152,88 +95,35 @@ QVariantList Plan::news() const
     return m_news;
 }
 
-QVariantList Plan::setAside() const
-{
-    return m_setAside;
-}
-
-QString Plan::setAsideShown() const
-{
-    return m_setAsideShown;
-}
-
-QVariantList Plan::inTheWay() const
-{
-    return m_inTheWay;
-}
-
 void Plan::load(const QString &json)
 {
     const QJsonObject plan = QJsonDocument::fromJson(json.toUtf8()).object();
     m_valid = plan.value(u"format_version").toInt() == formatVersion;
 
-    QList<PackageList::Package> ready;
-    QList<PackageList::Package> foreign;
-    QList<PackageList::Package> gateiron;
+    QList<UpdateChoice::Update> updates;
     QList<PackageList::Package> removals;
-    QList<Holds::Held> held;
     if (m_valid) {
-        for (const QJsonValue &value : plan.value(u"packages").toArray()) {
-            const QJsonObject entry = value.toObject();
-            const QString name = entry.value(u"name").toString();
-            if (installs(entry)) {
-                ready << PackageList::Package{name, change(entry), detail(entry)};
-            } else {
-                held << Holds::Held{name, entry.value(u"version").toString(), entry.value(u"reason").toObject()};
+        for (const QStringView entries : {u"packages", u"foreign"}) {
+            for (const QJsonValue &value : plan.value(entries).toArray()) {
+                const QJsonObject entry = value.toObject();
+                updates << UpdateChoice::Update{entry, versions(entry), detail(entry)};
             }
         }
         for (const QJsonValue &value : plan.value(u"archived").toArray()) {
             const QJsonObject entry = value.toObject();
-            ready << PackageList::Package{entry.value(u"name").toString(),
-                                          entry.value(u"version").toString(),
-                                          i18nc("@info", "A prior build that has passed the validation period.")};
+            updates << UpdateChoice::Update{entry, versions(entry), i18nc("@info", "A prior build that has passed the validation period."), true};
         }
         for (const QJsonValue &value : plan.value(u"removals").toArray()) {
             const QJsonObject entry = value.toObject();
             removals << PackageList::Package{entry.value(u"name").toString(), entry.value(u"version").toString(), Holds::describeRemoval()};
         }
-        for (const QJsonValue &value : plan.value(u"foreign").toArray()) {
-            const QJsonObject entry = value.toObject();
-            const QString name = entry.value(u"name").toString();
-            if (installs(entry)) {
-                const QString version = entry.value(u"version").toString();
-                const QString from = entry.value(u"from").toString();
-                // The same version built again, to go with a library or a
-                // language that updates.
-                const QString versions = from.isEmpty() ? version
-                    : from == version                   ? i18nc("@item a version", "%1 (rebuilt)", version)
-                                                        : i18nc("@item a version change", "%1 → %2", from, version);
-                const PackageList::Package package{name, versions, QString()};
-                (entry.value(u"origin").toString() == u"gateiron" ? gateiron : foreign) << package;
-            } else {
-                held << Holds::Held{name, entry.value(u"version").toString(), entry.value(u"reason").toObject()};
-            }
-        }
     }
-    const Holds::Breakdown holds = Holds::breakDown(held);
 
     m_created = m_valid ? QDateTime::fromSecsSinceEpoch(plan.value(u"created").toInteger()) : QDateTime();
     m_warnings = m_valid ? plan.value(u"warnings").toVariant().toStringList() : QStringList();
     m_news = m_valid ? plan.value(u"news").toArray().toVariantList() : QVariantList();
-    m_setAside = holds.setAside;
-    m_setAsideShown = holds.setAsideShown;
-    m_inTheWay = holds.inTheWay;
-    m_liftedBySkip = holds.liftedBySkip;
-    m_blockedCount = holds.blocked;
-    m_ready->setPackages(ready);
-    m_foreign->setPackages(foreign);
-    m_gateiron->setPackages(gateiron);
+    m_updates->setUpdates(updates, plan.value(u"sets").toArray());
     m_removals->setPackages(removals);
-    m_held->setPackages(holds.all);
-    m_delayed->setPackages(holds.delayed);
-    m_reported->setPackages(holds.reported);
-    m_dependent->setPackages(holds.dependent);
-    m_other->setPackages(holds.other);
     Q_EMIT changed();
 }
 

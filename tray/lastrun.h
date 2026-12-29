@@ -31,14 +31,6 @@ class LastRun : public QObject
     Q_PROPERTY(PackageList *reviews READ reviews CONSTANT)
     // Why it stopped, was refused or failed, for a person to read.
     Q_PROPERTY(QStringList errors READ errors NOTIFY changed)
-    // The updates that wait for a person's approval, each as a map of its
-    // name and why it waits.
-    Q_PROPERTY(QVariantList setAside READ setAside NOTIFY changed)
-    // The same, as InstallSetAside takes them back.
-    Q_PROPERTY(QString setAsideShown READ setAsideShown NOTIFY changed)
-    // What installs only if a person agrees to what it removes: maps of
-    // name, why and shown, the last for ServiceClient::installSetAside.
-    Q_PROPERTY(QVariantList inTheWay READ inTheWay NOTIFY changed)
 
 public:
     enum class Outcome {
@@ -67,9 +59,6 @@ public:
     PackageList *removals() const;
     PackageList *reviews() const;
     QStringList errors() const;
-    QVariantList setAside() const;
-    QString setAsideShown() const;
-    QVariantList inTheWay() const;
 
     // Reads the record's JSON; anything else, an empty string included, is no record.
     void load(const QString &json);
@@ -90,7 +79,4 @@ private:
     PackageList *m_removals;
     PackageList *m_reviews;
     QStringList m_errors;
-    QVariantList m_setAside;
-    QString m_setAsideShown;
-    QVariantList m_inTheWay;
 };

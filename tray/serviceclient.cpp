@@ -67,7 +67,7 @@ std::optional<ServiceClient::Step> stepFrom(const QString &step)
 // Whether the operation runs an update, whose record says how it ended.
 bool runsUpdate(ServiceClient::Operation operation)
 {
-    return operation == ServiceClient::Operation::Update || operation == ServiceClient::Operation::InstallSetAside;
+    return operation == ServiceClient::Operation::Update || operation == ServiceClient::Operation::Install;
 }
 
 // Why a call failed, for a person to read; empty when it was no failure,
@@ -83,13 +83,9 @@ QString describe(ServiceClient::Operation operation, const QDBusError &error)
         return {};
     }
     if (error.type() == QDBusError::AccessDenied || name == u"org.freedesktop.DBus.Error.InteractiveAuthorizationRequired") {
-        return operation == ServiceClient::Operation::Update
-            ? i18nc("@info",
-                    "Updates need an administrator's password. Click Update to try again. If you don't have one, ask someone who manages this computer to "
-                    "enter theirs.")
-            : i18nc("@info",
-                    "This needs an administrator's password. You can try again. If you don't have one, ask someone who manages this computer to enter "
-                    "theirs.");
+        return i18nc("@info",
+                     "This needs an administrator's password. You can try again. If you don't have one, ask someone who manages this computer to enter "
+                     "theirs.");
     }
     if (error.type() == QDBusError::InvalidArgs) {
         return i18nc("@info %1 is why, as the service says it", "Not done: %1.", error.message());
@@ -241,9 +237,9 @@ void ServiceClient::revertSettings()
     });
 }
 
-void ServiceClient::installSetAside(const QString &shown)
+void ServiceClient::install(const QString &picked)
 {
-    call(Operation::InstallSetAside, m_service->InstallSetAside(shown));
+    call(Operation::Install, m_service->Install(picked));
 }
 
 void ServiceClient::onPropertiesChanged(const QString &interface, const QVariantMap &changed, const QStringList &invalidated)

@@ -1,0 +1,1223 @@
+{
+  "format_version": 1,
+  "started": 1798196405,
+  "finished": 1798196817,
+  "outcome": "installed",
+  "installed": [
+    {
+      "name": "alsa-lib",
+      "from": "1.0-1",
+      "version": "1.0-2"
+    },
+    {
+      "name": "bash",
+      "from": "1.0-1",
+      "version": "1.0-2"
+    },
+    {
+      "name": "binutils",
+      "from": "1.0-1",
+      "version": "1.0-2"
+    },
+    {
+      "name": "brave-bin",
+      "from": null,
+      "version": "1.0-2"
+    },
+    {
+      "name": "cachyos-settings",
+      "from": "1.0-1",
+      "version": "1.0-2"
+    },
+    {
+      "name": "curl",
+      "from": "1.0-1",
+      "version": "1.0-2"
+    },
+    {
+      "name": "dbus",
+      "from": "1.0-1",
+      "version": "1.0-2"
+    },
+    {
+      "name": "ffmpeg",
+      "from": "1.0-1",
+      "version": "1.0-2"
+    },
+    {
+      "name": "firefox",
+      "from": "1.0-1",
+      "version": "1.0-2"
+    },
+    {
+      "name": "gcc",
+      "from": "1.0-1",
+      "version": "1.0-2"
+    },
+    {
+      "name": "gcc-libs",
+      "from": "1.0-1",
+      "version": "1.0-2"
+    },
+    {
+      "name": "git",
+      "from": "1.0-1",
+      "version": "1.0-2"
+    },
+    {
+      "name": "glib2",
+      "from": "1.0-1",
+      "version": "1.0-2"
+    },
+    {
+      "name": "gtk3",
+      "from": "1.0-1",
+      "version": "1.0-2"
+    },
+    {
+      "name": "harfbuzz",
+      "from": "1.0-1",
+      "version": "1.0-2"
+    },
+    {
+      "name": "icu",
+      "from": "1.0-1",
+      "version": "1.0-2"
+    },
+    {
+      "name": "krb5",
+      "from": "1.0-1",
+      "version": "1.0-2"
+    },
+    {
+      "name": "libinput",
+      "from": "1.0-1",
+      "version": "1.0-2"
+    },
+    {
+      "name": "libxml2",
+      "from": "1.0-1",
+      "version": "1.0-2"
+    },
+    {
+      "name": "mesa",
+      "from": "1.0-1",
+      "version": "1.0-2"
+    },
+    {
+      "name": "nss",
+      "from": "1.0-1",
+      "version": "1.0-2"
+    },
+    {
+      "name": "openssl",
+      "from": "1.0-1",
+      "version": "1.0-2"
+    },
+    {
+      "name": "pipewire",
+      "from": "1.0-1",
+      "version": "1.0-2"
+    },
+    {
+      "name": "python",
+      "from": "1.0-1",
+      "version": "1.0-2"
+    },
+    {
+      "name": "sqlite",
+      "from": "1.0-1",
+      "version": "1.0-2"
+    },
+    {
+      "name": "vulkan-radeon",
+      "from": "1.0-1",
+      "version": "1.0-2"
+    },
+    {
+      "name": "wireplumber",
+      "from": "1.0-1",
+      "version": "1.0-2"
+    }
+  ],
+  "removed": [],
+  "archived": [],
+  "held": [
+    {
+      "name": "alsa-lib",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "amd-ucode",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "apr-util",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "archlinux-appstream-data",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "ark",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "at-spi2-core",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "base",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "bash",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "bind",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "blas",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "held_dependency",
+        "dependency": "libsystemd.so=0-64",
+        "held": [
+          "systemd"
+        ],
+        "needed_by": "blas"
+      }
+    },
+    {
+      "name": "bluez",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "boost-libs",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "btrfs-progs",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "cblas",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "chwd",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "clinfo",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "containerd",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "cups",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "curl",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "dbus",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "dhcpcd",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "dnsmasq",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "docker",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "dolphin",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "double-conversion",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "e2fsprogs",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "example-editor-bin",
+      "version": "1.121-1",
+      "reason": {
+        "kind": "aur_unread",
+        "dependency": "example-library"
+      }
+    },
+    {
+      "name": "exiv2",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "faac",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "fakeroot",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "ffmpeg",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "flac",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "flatpak",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "fmt",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "freecad",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "freerdp",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "frei0r-plugins",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "fwupd",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "fzf",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "gamescope",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "gdb",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "ghostscript",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "gimp",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "git",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "glib2",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "gnupg",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "gnutls",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "gst-plugins-base",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "gtk3",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "gtk4",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "gwenview",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "harfbuzz",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "hwdata",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "icu",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "imagemagick",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "inkscape",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "iproute2",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "iwd",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "jq",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "kate",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "kdenlive",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "kitty",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "konsole",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "krita",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "lame",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "lapack",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "ldb",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "less",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "lib32-nvidia-utils",
+      "version": "7.4.0-6",
+      "reason": {
+        "kind": "ignored"
+      }
+    },
+    {
+      "name": "lib32-opencl-nvidia",
+      "version": "7.4.0-6",
+      "reason": {
+        "kind": "ignored"
+      }
+    },
+    {
+      "name": "libarchive",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "libblockdev",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "libcamera",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "libinput",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "libreoffice-fresh",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "libusb",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "libvirt",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "linux-cachyos",
+      "version": "7.4.0-6",
+      "reason": {
+        "kind": "ignored"
+      }
+    },
+    {
+      "name": "linux-cachyos-headers",
+      "version": "7.4.0-6",
+      "reason": {
+        "kind": "ignored"
+      }
+    },
+    {
+      "name": "linux-cachyos-lts",
+      "version": "7.4.0-6",
+      "reason": {
+        "kind": "ignored"
+      }
+    },
+    {
+      "name": "linux-cachyos-lts-headers",
+      "version": "7.4.0-6",
+      "reason": {
+        "kind": "ignored"
+      }
+    },
+    {
+      "name": "linux-cachyos-lts-nvidia-open",
+      "version": "7.4.0-6",
+      "reason": {
+        "kind": "ignored"
+      }
+    },
+    {
+      "name": "linux-cachyos-nvidia-open",
+      "version": "7.4.0-6",
+      "reason": {
+        "kind": "ignored"
+      }
+    },
+    {
+      "name": "lld",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "llvm",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "lvm2",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "lz4",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "man-db",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "mesa",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "meson",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "modemmanager",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "mpv",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "nano",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "networkmanager",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "ninja",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "nodejs",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "npm",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "nvidia-settings",
+      "version": "7.4.0-6",
+      "reason": {
+        "kind": "ignored"
+      }
+    },
+    {
+      "name": "nvidia-utils",
+      "version": "7.4.0-6",
+      "reason": {
+        "kind": "ignored"
+      }
+    },
+    {
+      "name": "obs-studio",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "okular",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "openal",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "opencl-nvidia",
+      "version": "7.4.0-6",
+      "reason": {
+        "kind": "ignored"
+      }
+    },
+    {
+      "name": "openssh",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "openssl",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "opus",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "pacman-contrib",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "pipewire",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "plasma-desktop",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "podman",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "polkit",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "poppler",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "postgresql",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "power-profiles-daemon",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "python",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "python-pip",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "qemu-base",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "qt6-base",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "rsync",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "ruby",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "sddm",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "smbclient",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "spectacle",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "sqlite",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "sudo",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "systemd",
+      "version": "263-1",
+      "reason": {
+        "kind": "new_series",
+        "series": "263",
+        "qualifies": 1798761600
+      }
+    },
+    {
+      "name": "thunderbird",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "tmux",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "udisks2",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "unzip",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "upower",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "util-linux",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "vim",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "vlc",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    },
+    {
+      "name": "wayland",
+      "version": "1.1-1",
+      "reason": {
+        "kind": "everything_waits",
+        "waits_for": "systemd"
+      }
+    }
+  ],
+  "errors": [],
+  "restart": false
+}

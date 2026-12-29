@@ -53,6 +53,15 @@ stop either, mask its timer (`systemctl mask saferupdate-check.timer`,
 30 seconds to postpone the update when it starts. A night missed while the
 machine was off is made up only once the last update is three days old.
 
+The window lists every update with a box beside it: what is ready, checked;
+what waits, by the risk in it; and what cannot install. Installing them as
+they come is the same update as every night's. Any that waits can be checked
+too, and one that is ready left out, and then exactly what is checked installs,
+with an administrator's password for one that waits. What an
+update needs is checked with it. Packages that only work at one
+version of each other are one choice: those built from one source, a pacman
+group that updates at once, a kernel with its modules.
+
 While packages install, the window and the tray say to leave the
 computer on until it finishes. An update cut short then, by a power cut
 or the service killed, leaves a record of what it was installing in
@@ -96,8 +105,8 @@ update is done, and it holds nothing but libraries, what is built
 against them, documentation and translations. So it does with one that
 neither the repositories nor the AUR have any more and that needs what
 the update replaces. When the machine may have a use for the package,
-the upgrade waits, and the window says why and offers to install it,
-which removes the package, with an administrator's password: it was
+the upgrade waits, and the window says why; checking it there installs
+it, which removes the package, with an administrator's password: it was
 installed for itself, it holds any other file (a program, a plugin, a
 font, a service), another package can use it, a package built elsewhere
 may link to it, or pacman's configuration keeps it (`HoldPkg`,
@@ -162,11 +171,11 @@ clear the flag on their own package, so it is only a hint: the wait, and
 the AUR deleting what it finds, are the defence. Its build waits as
 long from when it was pushed, and for 90 days after (`probation_days`)
 so does each new build, so that an account that took a package over
-cannot wait out the first wait and push its payload after. The window says how
-many days are left, and Install Now installs them sooner, asking each
-time for an administrator's password (`saferupdate approve`). Skip Wait
-does not: it gives up a guard against updates that break, this one
-against what a build may do. An approval holds for the version and
+cannot wait out the first wait and push its payload after. The window says the
+day each wait ends, and checking one there installs it sooner, asking each
+time for an administrator's password, as `saferupdate approve` does.
+`saferupdate update --skip-wait` does not: it gives up a guard against updates
+that break, this one against what a build may do. An approval holds for the version and
 reason shown: should either change, it is asked again. The AUR keeps no
 history of its maintainers,
 so SaferUpdate keeps its own, in `/var/lib/saferupdate/aur-maintainers.json`:

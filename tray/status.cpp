@@ -64,15 +64,15 @@ Status::Kind Status::kind() const
     if (!m_plan->valid()) {
         return m_lastRun->valid() ? Kind::UpToDate : Kind::NotChecked;
     }
-    if (m_plan->readyCount() > 0) {
+    if (m_plan->updates()->readyCount() > 0) {
         return Kind::UpdatesReady;
     }
-    return m_plan->held()->rowCount() > 0 ? Kind::Waiting : Kind::UpToDate;
+    return m_plan->updates()->rowCount() > 0 ? Kind::Waiting : Kind::UpToDate;
 }
 
 QString Status::summary() const
 {
-    const int ready = m_plan->readyCount();
+    const int ready = m_plan->updates()->readyCount();
     switch (kind()) {
     case Kind::NotChecked:
         return i18nc("@info:status", "Not checked for updates yet");
@@ -81,10 +81,10 @@ QString Status::summary() const
     case Kind::Waiting:
     case Kind::UpdatesReady: {
         QStringList counts{ready > 0 ? i18ncp("@info:status", "%1 update ready", "%1 updates ready", ready) : i18nc("@info:status", "No updates ready")};
-        if (const int pending = m_plan->pendingCount(); pending > 0) {
+        if (const int pending = m_plan->updates()->pendingCount(); pending > 0) {
             counts << i18ncp("@info:status a number of updates", "%1 pending validation", "%1 pending validation", pending);
         }
-        if (const int blocked = m_plan->blockedCount(); blocked > 0) {
+        if (const int blocked = m_plan->updates()->blockedCount(); blocked > 0) {
             counts << i18ncp("@info:status a number of updates", "%1 blocked", "%1 blocked", blocked);
         }
         return counts.join(u", "_s);

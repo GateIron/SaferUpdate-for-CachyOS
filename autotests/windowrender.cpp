@@ -9,6 +9,7 @@
 #include "backend.h"
 #include "mockservice.h"
 #include "privatebus.h"
+#include "updatechoice.h"
 
 #include <KLocalizedQmlContext>
 #include <KLocalizedString>
@@ -41,7 +42,7 @@ namespace
 struct State {
     const char *name;
     std::function<void(MockService &)> setUp;
-    // Once the window is as tall as its page: what the person did then.
+    // What the person did then.
     std::function<void(QQuickWindow *)> then = nullptr;
 };
 
@@ -53,6 +54,22 @@ void invoke(QQuickWindow *window, const char *objectName, const char *method, Ar
     if (!object || !QMetaObject::invokeMethod(object, method, args...)) {
         qWarning("cannot call %s on %s", method, objectName);
     }
+}
+
+// Calls method on the updates' row whose title is or starts with title, as a
+// click in the window would.
+void toggle(QQuickWindow *window, const QString &title, const char *method)
+{
+    const auto *section = window->findChild<QObject *>(u"choices"_s);
+    auto *updates = section ? section->property("updates").value<UpdateChoice *>() : nullptr;
+    for (int row = 0; updates && row < updates->rowCount(); ++row) {
+        const QString shown = updates->index(row).data(UpdateChoice::TitleRole).toString();
+        if (shown == title || shown.startsWith(title + u"  "_s)) {
+            QMetaObject::invokeMethod(updates, method, Q_ARG(int, row));
+            return;
+        }
+    }
+    qWarning("no row is titled %s", qPrintable(title));
 }
 
 const QList<State> states{
@@ -137,13 +154,53 @@ const QList<State> states{
      [](QQuickWindow *window) {
          invoke(window, "lastRunSentence", "linkActivated", Q_ARG(QString, u"held"_s));
      }},
-    {"long-list",
+    {"all-open",
      [](MockService &mock) {
-         mock.setPlan(u"many-held.plan.json"_s);
-         mock.setLastRun(u"installed.last-run.json"_s);
+         mock.setPlan(u"held.plan.json"_s);
      },
      [](QQuickWindow *window) {
-         invoke(window, "heldSentence", "linkActivated", Q_ARG(QString, u"dependent"_s));
+         toggle(window, u"Blocked"_s, "toggleOpen");
+         toggle(window, u"Ready to Install"_s, "toggleOpen");
+         toggle(window, u"qt6"_s, "toggleOpen");
+     }},
+    {"also-selected",
+     [](MockService &mock) {
+         mock.setPlan(u"held.plan.json"_s);
+     },
+     [](QQuickWindow *window) {
+         toggle(window, u"example-app-bin"_s, "toggle");
+     }},
+    {"also-cleared",
+     [](MockService &mock) {
+         mock.setPlan(u"held.plan.json"_s);
+     },
+     [](QQuickWindow *window) {
+         toggle(window, u"example-app-bin"_s, "toggle");
+         toggle(window, u"qt6"_s, "toggle");
+     }},
+    {"another-build",
+     [](MockService &mock) {
+         mock.setPlan(u"held.plan.json"_s);
+     },
+     [](QQuickWindow *window) {
+         toggle(window, u"linux-cachyos"_s, "toggle");
+     }},
+    {"narrowest",
+     [](MockService &mock) {
+         mock.setPlan(u"held.plan.json"_s);
+     },
+     [](QQuickWindow *window) {
+         window->setWidth(window->minimumWidth());
+         toggle(window, u"qt6"_s, "toggleOpen");
+         toggle(window, u"example-app-bin"_s, "toggle");
+     }},
+    {"nothing-selected",
+     [](MockService &mock) {
+         mock.setPlan(u"waiting.plan.json"_s);
+     }},
+    {"many-held",
+     [](MockService &mock) {
+         mock.setPlan(u"many-held.plan.json"_s);
      }},
     {"more-info",
      [](MockService &mock) {
@@ -151,6 +208,7 @@ const QList<State> states{
          mock.setLastRun(u"installed.last-run.json"_s);
      },
      [](QQuickWindow *window) {
+         toggle(window, u"qt6"_s, "toggle");
          invoke(window, "skipWarning", "linkActivated", Q_ARG(QString, u"more"_s));
      }},
     {"about",
@@ -255,23 +313,25 @@ int render(const State &state, int number, const QString &busAddress, const QStr
     state.setUp(mock);
     settle(1000);
 
+    if (state.then) {
+        state.then(window);
+        settle(500);
+    }
+
     // As tall as the page, so the render shows all of it; again while the
     // page's height still changes with the window's.
     const auto *pageStack = window->property("pageStack").value<QObject *>();
     const auto *page = pageStack ? pageStack->property("currentItem").value<QQuickItem *>() : nullptr;
     const auto *flickable = page ? page->property("flickable").value<QQuickItem *>() : nullptr;
     for (int pass = 0; flickable && pass < 5; ++pass) {
-        const int height = std::max(window->height(), qCeil(window->height() - flickable->height() + flickable->property("contentHeight").toReal()));
+        const int height = std::max(window->height(),
+                                    qCeil(window->height() - flickable->height() + flickable->property("contentHeight").toReal()
+                                          + flickable->property("topMargin").toReal() + flickable->property("bottomMargin").toReal()));
         if (height == window->height()) {
             break;
         }
         window->resize(window->width(), height);
         settle(500);
-    }
-
-    if (state.then) {
-        state.then(window);
-        settle(1000);
     }
 
     findCutShort(window->contentItem(), found);
@@ -306,25 +366,24 @@ int main(int argc, char *argv[])
     parser.parse(arguments);
     const QString out = parser.value(outOption);
 
-    // Each state in each look, in a process of its own.
+    const int lookNumber = parser.value(lookOption).toInt();
+
+    // Each state in the look, in a process of its own.
     if (!parser.isSet(stateOption)) {
         int failed = 0;
-        for (int look = 1; look <= looks.size(); ++look) {
-            for (int state = 1; state <= states.size(); ++state) {
-                QProcess child;
-                child.setProcessChannelMode(QProcess::ForwardedChannels);
-                child.start(QString::fromLocal8Bit(argv[0]), {u"--out"_s, out, u"--state"_s, QString::number(state), u"--look"_s, QString::number(look)});
-                if (!child.waitForFinished(120000) || child.exitStatus() != QProcess::NormalExit || child.exitCode() != 0) {
-                    ++failed;
-                }
+        for (int state = 1; state <= states.size(); ++state) {
+            QProcess child;
+            child.setProcessChannelMode(QProcess::ForwardedChannels);
+            child.start(QString::fromLocal8Bit(argv[0]), {u"--out"_s, out, u"--state"_s, QString::number(state), u"--look"_s, QString::number(lookNumber)});
+            if (!child.waitForFinished(120000) || child.exitStatus() != QProcess::NormalExit || child.exitCode() != 0) {
+                ++failed;
             }
         }
-        std::printf("%lld renders in %s\n", looks.size() * states.size() - failed, qPrintable(out));
+        std::printf("%lld renders in %s\n", states.size() - failed, qPrintable(out));
         return failed == 0 ? 0 : 1;
     }
 
     const int stateNumber = parser.value(stateOption).toInt();
-    const int lookNumber = parser.value(lookOption).toInt();
     if (stateNumber < 1 || stateNumber > states.size() || lookNumber < 1 || lookNumber > looks.size()) {
         std::fprintf(stderr, "--state takes 1 to %lld, --look 1 to %lld\n", states.size(), looks.size());
         return 2;

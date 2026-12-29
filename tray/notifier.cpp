@@ -171,6 +171,11 @@ void Notifier::onFailed(ServiceClient::Operation operation, const QString &messa
     replace(m_problem, notification);
 }
 
+bool Notifier::waiting() const
+{
+    return m_countdown || m_restart || m_problem;
+}
+
 bool Notifier::windowInFront() const
 {
     return m_window->isVisible() && m_window->isActive();

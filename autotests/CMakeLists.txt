@@ -39,3 +39,11 @@ ecm_add_test(traytest.cpp
     LINK_LIBRARIES mockservice SaferUpdateTrayDesktop Qt::Test
 )
 target_compile_definitions(traytest PRIVATE NOTIFYRC="${PROJECT_SOURCE_DIR}/tray/saferupdate-tray.notifyrc")
+
+# The program giving way to its new build.
+ecm_add_test(relaunchtest.cpp
+    TEST_NAME relaunchtest
+    LINK_LIBRARIES mockservice Qt::Test
+)
+target_compile_definitions(relaunchtest PRIVATE TRAY="$<TARGET_FILE:saferupdate-tray>")
+add_dependencies(relaunchtest saferupdate-tray)

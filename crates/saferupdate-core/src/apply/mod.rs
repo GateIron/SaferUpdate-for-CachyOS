@@ -16,13 +16,15 @@
 //! a failure or a request to stop leaves the system as it was. Once the
 //! repositories' packages have installed, the updates from the AUR build,
 //! each as an account with no rights, and install through libalpm once
-//! checked against the plan. The run ends with its record.
+//! checked against the plan. The run ends with its record. SaferUpdate's
+//! own newest release can install first, alone.
 
 mod aur;
 mod cancel;
 mod handle;
 mod inhibit;
 mod interrupted;
+mod itself;
 mod links;
 mod mirrors;
 mod preflight;

@@ -170,6 +170,8 @@ private Q_SLOTS:
         QTest::newRow("ready") << u"ready.plan.json"_s << u""_s << false << u"idle"_s << u"update-low"_s << u""_s << active << u"3 updates ready"_s;
         QTest::newRow("checking") << u""_s << u""_s << false << u"checking"_s << u"update-busy"_s << u""_s << active << u"Checking for updates"_s;
         QTest::newRow("updating") << u"ready.plan.json"_s << u""_s << false << u"updating"_s << u"update-busy"_s << u""_s << active << u"Updating"_s;
+        QTest::newRow("updating itself") << u"ready.plan.json"_s << u""_s << false << u"updating_itself"_s << u"update-busy"_s << u""_s << active
+                                         << u"Updating"_s;
         QTest::newRow("restart") << u""_s << u"restart.last-run.json"_s << true << u"idle"_s << u"system-reboot-update"_s << u""_s << active
                                  << u"Restart to finish the update"_s;
         QTest::newRow("problem") << u"ready.plan.json"_s << u"failed.last-run.json"_s << false << u"idle"_s << u"update-high"_s << u""_s << attention

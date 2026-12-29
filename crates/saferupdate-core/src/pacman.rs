@@ -422,9 +422,15 @@ impl PackageManager for Pacman {
     }
 
     fn requires_signed_files(&self) -> bool {
-        let level = self.alpm.local_file_siglevel();
-        level.contains(SigLevel::PACKAGE) && !level.contains(SigLevel::PACKAGE_OPTIONAL)
+        requires_signed_files(&self.alpm)
     }
+}
+
+/// Whether `alpm`, as pacman configures it, refuses a package file it is
+/// handed unless signed by a key in pacman's keyring.
+pub(crate) fn requires_signed_files(alpm: &Alpm) -> bool {
+    let level = alpm.local_file_siglevel();
+    level.contains(SigLevel::PACKAGE) && !level.contains(SigLevel::PACKAGE_OPTIONAL)
 }
 
 impl Pacman {

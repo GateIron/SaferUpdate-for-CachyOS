@@ -21,7 +21,9 @@ Kirigami.ScrollablePage {
     required property var aboutData
     readonly property ServiceClient client: backend.client
     readonly property Plan plan: backend.plan
-    readonly property bool idle: client.state === ServiceClient.State.Idle
+    readonly property bool idle: client.state === ServiceClient.State.Idle || updatingItself
+    // Shown as when idle, under the dialog that says so.
+    readonly property bool updatingItself: client.state === ServiceClient.State.UpdatingItself
     readonly property bool countingDown: client.state === ServiceClient.State.Countdown
     // The settings' problem closed with Cancel, which shows again only
     // should it change.
@@ -77,7 +79,7 @@ Kirigami.ScrollablePage {
             objectName: "checkAction"
             text: KI18n.i18nc("@action:button", "Check Now")
             icon.name: "view-refresh"
-            enabled: page.idle && !page.client.pending
+            enabled: page.idle && !page.updatingItself && !page.client.pending
             onTriggered: page.client.check()
         },
         Kirigami.Action {
@@ -157,6 +159,11 @@ Kirigami.ScrollablePage {
         id: listDialog
 
         objectName: "listDialog"
+    }
+
+    SelfUpdateDialog {
+        objectName: "selfUpdateDialog"
+        visible: page.updatingItself
     }
 
     ColumnLayout {

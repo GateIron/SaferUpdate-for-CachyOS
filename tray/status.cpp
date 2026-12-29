@@ -41,6 +41,7 @@ Status::Kind Status::kind() const
     case ServiceClient::State::Countdown:
         return Kind::CountingDown;
     case ServiceClient::State::Updating:
+    case ServiceClient::State::UpdatingItself:
         return Kind::Updating;
     case ServiceClient::State::Idle:
     case ServiceClient::State::RankingMirrors:

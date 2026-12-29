@@ -29,8 +29,9 @@ cd "$(mktemp -d)" && curl -fLO https://github.com/GateIron/SaferUpdate-for-Cachy
 ```
 
 Its icon is in the system tray from the next sign-in. Updates install when
-you ask, or every night once you turn that on in its window, and each brings
-SaferUpdate up to date too. To uninstall it: `sudo pacman -Rns saferupdate`.
+you ask, or every night once you turn that on in its window. SaferUpdate
+updates itself first, then and whenever its window opens. To uninstall it:
+`sudo pacman -Rns saferupdate`.
 
 ## Use
 
@@ -196,9 +197,12 @@ vouch for these packages and nothing else, where a key added to pacman's
 keyring would vouch for any. A key stops counting when it expires, or once
 its revocation certificate is in the rules. pacman then loads the file as
 `pacman -U` does; where `LocalFileSigLevel` accepts only packages signed by
-a key in pacman's own keyring, the release waits instead. A release waits
-with any package it depends on that waits, and installs with the rest of
-the update, in the same transaction. The rules ship GateIron's release
+a key in pacman's own keyring, the release waits instead. A release that
+runs on what is installed installs whatever else waits; one that needs more
+installs with it, in the same transaction. SaferUpdate's own installs alone
+before anything else, with no password asked of whoever is at the computer,
+and the new build does the rest, its window open again if it was. It installs
+with the rest instead where it needs more than is installed. The rules ship GateIron's release
 key (fingerprint `A4AF 4B18 3171 151D CACE CD64 ABAD 5DE9 E09E 9D42`,
 until 2029-12-25); should a configuration give none, these packages
 wait, and nothing is downloaded.

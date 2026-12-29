@@ -25,6 +25,7 @@ ecm_target_qml_sources(SaferUpdateTray SOURCES
     PackageRows.qml
     ScheduleRow.qml
     PackageListDialog.qml
+    SelfUpdateDialog.qml
 )
 
 qt_add_dbus_interface(interface_sources ${SAFERUPDATE_INTERFACE} saferupdateinterface)
@@ -54,10 +55,11 @@ target_link_libraries(SaferUpdateTray PUBLIC
 )
 
 # The tray's icon and the notifications.
-add_library(SaferUpdateTrayDesktop STATIC notifier.cpp tray.cpp)
+add_library(SaferUpdateTrayDesktop STATIC notifier.cpp relaunch.cpp tray.cpp)
 target_link_libraries(SaferUpdateTrayDesktop PUBLIC
     SaferUpdateTray
     Qt::Widgets
+    KF6::DBusAddons
     KF6::Notifications
     KF6::StatusNotifierItem
 )
@@ -66,7 +68,6 @@ add_executable(saferupdate-tray main.cpp)
 target_link_libraries(saferupdate-tray PRIVATE
     SaferUpdateTrayDesktop
     SaferUpdateTrayplugin
-    KF6::DBusAddons
     KF6::WindowSystem
 )
 

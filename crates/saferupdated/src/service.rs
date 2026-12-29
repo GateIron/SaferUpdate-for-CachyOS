@@ -133,6 +133,20 @@ impl Service {
         self.activity.postpone()
     }
 
+    #[zbus(out_args("updated"))]
+    async fn update_itself(
+        &self,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] connection: &Connection,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+    ) -> Result<bool, Error> {
+        let _call = self
+            .admit(connection, &header, Action::UpdateItself)
+            .await?;
+        let rules = self.rules(&emitter).await?;
+        Ok(self.itself_first(&emitter, rules).await)
+    }
+
     #[zbus(out_args("outcome"))]
     async fn run_schedule(
         &self,
@@ -157,6 +171,9 @@ impl Service {
         .await;
         if !due {
             return Ok("not_due".to_owned());
+        }
+        if self.itself_first(&emitter, rules.clone()).await {
+            return Ok("updated_itself".to_owned());
         }
         let operation = self.begin(State::Checking, &emitter).await?;
         let outcome = self
@@ -538,6 +555,10 @@ impl Service {
         if counting_down {
             let _ = self.countdown_ends_changed(emitter).await;
         }
+        // The build that was installed answers the calls to come.
+        if is_replaced() {
+            self.lifetime.stop();
+        }
     }
 
     async fn moved_on(&self, operation: &Operation, state: State, emitter: &SignalEmitter<'_>) {
@@ -601,6 +622,52 @@ impl Service {
         })?;
         self.plan_invalidate(emitter).await?;
         Ok(plan)
+    }
+
+    /// Installs SaferUpdate's newest release when there is one to install
+    /// by itself, and returns whether it did. What goes wrong keeps nothing
+    /// else from being done, so it is only told.
+    async fn itself_first(&self, emitter: &SignalEmitter<'_>, rules: Rules) -> bool {
+        if self.activity.state() != State::Idle {
+            return false;
+        }
+        // Nothing is shown to run while only looking, which most times
+        // finds nothing.
+        let settings = Arc::clone(&self.settings);
+        let looking = rules.clone();
+        let found = blocking::unblock(move || {
+            let mut web = Web::new(&looking).keeping_in(&settings.cache_dir);
+            Update::new(settings.target.clone(), &looking).newer_itself(web.sources().releases)
+        })
+        .await;
+        let release = match found {
+            Ok(Some(release)) => release,
+            Ok(None) => return false,
+            Err(error) => {
+                eprintln!("SaferUpdate does not update itself now: {}", chain(&error));
+                return false;
+            }
+        };
+        let Ok(operation) = self.begin(State::UpdatingItself, emitter).await else {
+            return false;
+        };
+        let installed = self
+            .work(&operation, emitter, rules, move |update, web| {
+                update.update_itself(&release, web.sources().releases)
+            })
+            .await;
+        if installed.is_ok() {
+            // Made by the build before, and with this update in it.
+            let _ = fs::remove_file(self.settings.target.plan());
+            let _ = self.plan_invalidate(emitter).await;
+        }
+        self.end(operation, emitter).await;
+        if let Err(error) = &installed {
+            let why = format!("SaferUpdate could not update itself: {}", chain(error));
+            let _ = Self::warning(emitter, &why).await;
+            eprintln!("{why}");
+        }
+        installed.is_ok()
     }
 
     /// Installs what a person chose, as `choosing` tells the update, unless
@@ -772,6 +839,13 @@ impl Service {
         forwarding.await;
         result
     }
+}
+
+/// Whether the build running is no longer the one installed: the kernel
+/// marks the file it started from once another has taken its place.
+fn is_replaced() -> bool {
+    fs::read_link("/proc/self/exe")
+        .is_ok_and(|path| path.as_os_str().as_encoded_bytes().ends_with(b" (deleted)"))
 }
 
 /// Why updates are paused while the rules cannot be loaded, for `error`.

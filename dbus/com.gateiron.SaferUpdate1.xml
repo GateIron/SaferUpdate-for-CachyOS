@@ -57,7 +57,21 @@ Cancel. Both changes come with PropertiesChanged.
     </method>
     <!-- Skips tonight's scheduled update, during its countdown. -->
     <method name="Postpone"/>
-    <!-- The scheduled update, as its timer runs it. outcome is "updated",
+    <!-- Installs SaferUpdate's own newest release, and nothing else, when
+         there is a newer one that is signed and runs on what is installed.
+         updated is whether it did: the service then stops, and the next call
+         starts the new build. A release that has to wait installs with the
+         rest of an update once it can, and costs the caller nothing: updated
+         is false, as it is while another operation runs. No LastRun is kept,
+         and a new one leaves no Plan. State is "updating_itself" only once
+         there is something to download or install. Allowed to whoever is at
+         the computer, with no password. -->
+    <method name="UpdateItself">
+      <arg name="updated" type="b" direction="out"/>
+    </method>
+    <!-- The scheduled update, as its timer runs it. First it does as
+         UpdateItself: outcome is then "updated_itself", nothing else having
+         run, for the caller to call the new build. Or outcome is "updated",
          "nothing_to_install", "postponed", or "not_due" for a night made up
          too soon after the last update; or, as Finish says, "finished" or
          "interrupted" when it finished an update cut short instead. -->
@@ -134,7 +148,7 @@ Cancel. Both changes come with PropertiesChanged.
     <method name="RevertSettings"/>
 
     <!-- What runs: "idle", "checking", "countdown", "updating",
-         "ranking_mirrors" or "testing_mirrors". -->
+         "updating_itself", "ranking_mirrors" or "testing_mirrors". -->
     <property name="State" type="s" access="read"/>
     <!-- The last plan, as JSON (schema/plan.schema.json), or empty. -->
     <property name="Plan" type="s" access="read">

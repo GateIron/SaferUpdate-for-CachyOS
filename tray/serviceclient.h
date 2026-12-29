@@ -50,6 +50,7 @@ public:
         Checking,
         Countdown,
         Updating,
+        UpdatingItself,
         RankingMirrors,
         TestingMirrors,
     };
@@ -106,6 +107,10 @@ public:
     // Installs the updates a person picked, and no other: an
     // UpdateChoice's picked().
     Q_INVOKABLE void install(const QString &picked);
+    // Installs SaferUpdate's own newest release, if there is a newer one, and
+    // tells by updatedItself. Nobody asked for it, so it asks for no
+    // password, and a failure is none of theirs.
+    void updateItself();
     // Reads every property again, for what changes with no signal: the
     // settings put right by hand.
     Q_INVOKABLE void refresh();
@@ -125,6 +130,9 @@ Q_SIGNALS:
     void stepStarted(ServiceClient::Step step);
     void downloadProgress(quint64 bytes, quint64 totalBytes, uint files, uint totalFiles, quint64 bytesPerSecond);
     void packageProgress(const QString &name, uint done, uint total);
+    void updatedItself(bool updated);
+    // Every property has been read again.
+    void refreshed();
     // A call made here failed; message says why, for a person to read.
     void failed(ServiceClient::Operation operation, const QString &message);
 

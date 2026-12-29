@@ -11,7 +11,9 @@ use saferupdate_core::plan::{Change, ForeignChange, Origin, Plan, Status};
 use saferupdate_core::record::{Held, LastRun, Outcome};
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 use signal_hook::iterator::Signals;
+use std::env;
 use std::io::{self, IsTerminal, Write};
+use std::os::unix::process::CommandExt;
 use std::process::{self, ExitCode};
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::thread;
@@ -137,6 +139,10 @@ fn run(command: Command) -> Result<()> {
         Command::Plan { json: false } => print(&plan_text(&read_plan(&service)?)),
         Command::Update { skip_wait } => {
             operating(&service)?;
+            // Refused or failed, it costs the update nothing.
+            if service.update_itself().unwrap_or(false) {
+                return start_again();
+            }
             service.update(skip_wait)?;
             let record = read_record(&service)?;
             print(&record_text(&record))?;
@@ -224,6 +230,7 @@ fn schedule(service: &SaferUpdate<'static>, action: Option<ScheduleAction>) -> R
             operating(service)?;
             print(match service.run_schedule()?.as_str() {
                 "updated" => "Updated.\n",
+                "updated_itself" => return start_again(),
                 "finished" | "interrupted" => {
                     return print(&record_text(&read_record(service)?));
                 }
@@ -234,6 +241,15 @@ fn schedule(service: &SaferUpdate<'static>, action: Option<ScheduleAction>) -> R
             })
         }
     }
+}
+
+/// Runs this command again as the build of SaferUpdate just installed.
+fn start_again() -> Result<()> {
+    let mut args = env::args_os();
+    let program = args.next().context("the command has no name")?;
+    eprintln!("SaferUpdate updated itself first.");
+    Err(process::Command::new(program).args(args).exec())
+        .context("SaferUpdate updated itself, but its new build does not start")
 }
 
 /// The last run's record.

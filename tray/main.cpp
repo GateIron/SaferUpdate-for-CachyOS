@@ -4,6 +4,7 @@
 #include "about.h"
 #include "backend.h"
 #include "notifier.h"
+#include "relaunch.h"
 #include "tray.h"
 
 #include <KDBusService>
@@ -56,18 +57,27 @@ int main(int argc, char *argv[])
         return EXIT_FAILURE;
     }
 
-    const auto open = [window](const QString &token) {
+    Tray tray(about.componentName(), &backend);
+    Notifier notifier(&backend, window);
+    Relaunch relaunch(&backend, &notifier, window, &service);
+
+    const auto open = [window, &backend, &relaunch](const QString &token) {
+        if (relaunch.due()) {
+            relaunch.now(true, token);
+        }
+        const bool opens = !window->isVisible();
         if (!token.isEmpty()) {
             KWindowSystem::setCurrentXdgActivationToken(token);
         }
         window->show();
         window->raise();
         KWindowSystem::activateWindow(window);
+        if (opens) {
+            backend.opened();
+        }
     };
 
-    Tray tray(about.componentName(), &backend);
     QObject::connect(&tray, &Tray::openRequested, window, open);
-    Notifier notifier(&backend, window);
     QObject::connect(&notifier, &Notifier::openRequested, window, open);
     QObject::connect(&service, &KDBusService::activateRequested, window, [&parser, &trayOption, open](const QStringList &arguments) {
         parser.parse(arguments);

@@ -70,6 +70,11 @@ bool Plan::valid() const
     return m_valid;
 }
 
+bool Plan::complete() const
+{
+    return m_complete;
+}
+
 QDateTime Plan::created() const
 {
     return m_created;
@@ -99,6 +104,7 @@ void Plan::load(const QString &json)
 {
     const QJsonObject plan = QJsonDocument::fromJson(json.toUtf8()).object();
     m_valid = plan.value(u"format_version").toInt() == formatVersion;
+    m_complete = m_valid && plan.contains(u"sets");
 
     QList<UpdateChoice::Update> updates;
     QList<PackageList::Package> removals;

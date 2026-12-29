@@ -1507,6 +1507,10 @@ mod tests {
         fn download(&mut self, release: &Release) -> Result<Downloaded, Unavailable> {
             Err(Unavailable::new(&release.url, "silent"))
         }
+
+        fn keeps(&self, _: &Release) -> bool {
+            false
+        }
     }
 
     fn plan(manager: &mut impl PackageManager) -> Result<Plan, Error> {

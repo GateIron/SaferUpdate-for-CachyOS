@@ -563,6 +563,24 @@ TestCase {
         verify(item("runErrors").visible, "the window still shows what failed");
     }
 
+    function test_updatingItselfIsSaidOverTheWindow() {
+        waitForPlan("ready.plan.json");
+        const dialog = findChild(window, "selfUpdateDialog");
+        verify(!dialog.visible);
+
+        mock.setState("updating_itself");
+
+        tryVerify(() => dialog.opened);
+        compare(findChild(dialog.contentItem, "selfUpdateText").text, "Self-updating before handling system updates…");
+        keyClick(Qt.Key_Escape);
+        verify(dialog.visible, "it goes when it is done, and not before");
+        verify(!item("checkAction").enabled);
+
+        mock.setState("idle");
+        tryVerify(() => !dialog.visible);
+        verify(item("checkAction").enabled);
+    }
+
     function test_refusedAndCancelled() {
         waitForLastRun("refused.last-run.json");
         compare(backend.status.kind, Status.Problem);

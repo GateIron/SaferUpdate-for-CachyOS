@@ -69,6 +69,13 @@ pub enum Error {
         #[source]
         source: io::Error,
     },
+    /// SaferUpdate's own release has to wait, or could not be checked.
+    /// Temporary, with the rules' `[gateiron]`.
+    #[error("{why}")]
+    Itself {
+        /// Why.
+        why: String,
+    },
     /// CachyOS's ranking of the mirrors failed.
     #[error("cannot rank the mirrors")]
     Ranking {

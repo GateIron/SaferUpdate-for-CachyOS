@@ -438,6 +438,9 @@ pub trait Releases {
     ///
     /// When the file cannot be downloaded.
     fn download(&mut self, release: &Release) -> Result<Downloaded, Unavailable>;
+
+    /// Whether the file `release` serves is kept from an earlier download.
+    fn keeps(&self, release: &Release) -> bool;
 }
 
 /// The sources the rules read.

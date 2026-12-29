@@ -26,6 +26,9 @@ class Notifier : public QObject
 public:
     Notifier(Backend *backend, QWindow *window, QObject *parent = nullptr);
 
+    // Whether a notification that offers something is still shown.
+    bool waiting() const;
+
 Q_SIGNALS:
     // token is the notification's, for Wayland to let the window come forward.
     void openRequested(const QString &token);

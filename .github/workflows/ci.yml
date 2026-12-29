@@ -34,9 +34,16 @@ jobs:
       run:
         shell: bash
     steps:
+      # Arch as it was four weeks ago: a release runs where the newest
+      # libraries still wait, as SaferUpdate has them do.
+      - name: Go back four weeks
+        run: >-
+          echo "Server = https://archive.archlinux.org/repos/$(date -d '28 days ago' +%Y/%m/%d)/\$repo/os/\$arch"
+          > /etc/pacman.d/mirrorlist
+
       - name: Install dependencies
         run: >-
-          pacman -Syu --noconfirm --needed
+          pacman -Syyuu --noconfirm --needed
           base-devel breeze breeze-icons busybox cargo-deny clang cmake dbus extra-cmake-modules git
           kcoreaddons kdbusaddons ki18n kirigami knotifications kstatusnotifieritem
           kwindowsystem namcap ninja noto-fonts plasma-integration polkit qqc2-desktop-style

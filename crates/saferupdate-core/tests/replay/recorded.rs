@@ -162,6 +162,10 @@ impl Releases for Nothing {
     fn download(&mut self, release: &Release) -> Result<Downloaded, Unavailable> {
         Err(Unavailable::new(&release.url, "not replayed"))
     }
+
+    fn keeps(&self, _: &Release) -> bool {
+        false
+    }
 }
 
 impl Hardware for Nothing {

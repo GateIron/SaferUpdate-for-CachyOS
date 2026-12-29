@@ -569,6 +569,13 @@ impl Releases for GitHubReleases {
         }
         answer
     }
+
+    fn keeps(&self, release: &Release) -> bool {
+        let name = release.url.rsplit('/').next();
+        let file = self.kept.iter().zip(name);
+        file.map(|(kept, name)| kept.join(&release.tag).join(name))
+            .any(|file| file.is_file())
+    }
 }
 
 impl GitHubReleases {

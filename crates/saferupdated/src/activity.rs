@@ -15,6 +15,7 @@ pub enum State {
     Checking,
     Countdown,
     Updating,
+    UpdatingItself,
     RankingMirrors,
     TestingMirrors,
 }
@@ -27,6 +28,7 @@ impl State {
             Self::Checking => "checking",
             Self::Countdown => "countdown",
             Self::Updating => "updating",
+            Self::UpdatingItself => "updating_itself",
             Self::RankingMirrors => "ranking_mirrors",
             Self::TestingMirrors => "testing_mirrors",
         }

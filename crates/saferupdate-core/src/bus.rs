@@ -53,6 +53,10 @@ mod client {
         #[zbus(allow_interactive_auth)]
         fn postpone(&self) -> zbus::Result<()>;
 
+        /// Installs SaferUpdate's own newest release, if there is a newer
+        /// one that can install by itself: whether it did.
+        fn update_itself(&self) -> zbus::Result<bool>;
+
         /// The scheduled update, as its timer runs it.
         fn run_schedule(&self) -> zbus::Result<String>;
 

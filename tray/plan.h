@@ -32,6 +32,9 @@ public:
     explicit Plan(QObject *parent = nullptr);
 
     bool valid() const;
+    // Whether it holds all this build shows: one kept by the build before may
+    // not.
+    bool complete() const;
     QDateTime created() const;
     UpdateChoice *updates() const;
     PackageList *removals() const;
@@ -46,6 +49,7 @@ Q_SIGNALS:
 
 private:
     bool m_valid = false;
+    bool m_complete = false;
     QDateTime m_created;
     UpdateChoice *m_updates;
     PackageList *m_removals;

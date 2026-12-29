@@ -10,7 +10,7 @@ use super::interrupted::{Add, Boot, Checked, FileId, Installing, Process, Remova
 use super::progress::{Meter, Progress, Reporter};
 use super::verify::{Build, Difference, Expected};
 use crate::Error;
-use crate::pacman::{configured_alpm, installs_kernel};
+use crate::pacman::{configured_alpm, installs_kernel, requires_signed_files};
 use crate::plan::{self, Change, Plan, Status};
 use alpm::{
     Alpm, Depend, LogLevel, Package, PackageFrom, PackageReason, PrepareData,
@@ -140,6 +140,18 @@ impl Handle {
             .chain(plan.removals().iter().map(|removal| removal.name.clone()))
             .collect();
         self.begin_with(flags, &held, &plan.assumed())
+    }
+
+    /// Starts a transaction that installs one package's file, whatever else
+    /// waits.
+    pub(super) fn begin_alone(&mut self) -> Result<Transaction<'_>, Error> {
+        self.begin_with(TransFlag::NONE, &[], &[])
+    }
+
+    /// Whether pacman refuses a file it is handed unless signed by a key in
+    /// its keyring.
+    pub(super) fn requires_signed_files(&self) -> bool {
+        requires_signed_files(&self.alpm)
     }
 
     /// Starts a transaction to do again what `installing` was doing, which

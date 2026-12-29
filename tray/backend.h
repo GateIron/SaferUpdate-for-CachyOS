@@ -41,6 +41,10 @@ public:
     Status *status() const;
     Session *session() const;
 
+    // For the window as it opens: SaferUpdate updates itself, or else checks
+    // for updates when there is no plan to show.
+    void opened();
+
 private:
     ServiceClient *m_client;
     Plan *m_plan;

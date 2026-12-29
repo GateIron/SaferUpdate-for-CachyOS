@@ -102,6 +102,11 @@ const QList<State> states{
          mock.emitDownload(209715200, 209715200, 10, 10, 2621440);
          mock.emitPackage(u"mesa"_s, 2, 3);
      }},
+    {"self-update",
+     [](MockService &mock) {
+         mock.setPlan(u"ready.plan.json"_s);
+         mock.setState(u"updating_itself"_s);
+     }},
     {"countdown",
      [](MockService &mock) {
          mock.setPlan(u"ready.plan.json"_s);

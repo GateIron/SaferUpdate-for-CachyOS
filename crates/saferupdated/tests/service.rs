@@ -329,6 +329,7 @@ fn every_method_asks_polkit_for_its_own_action_about_the_caller() {
     assert_eq!(error_name(service.cancel()), denied);
     assert_eq!(error_name(service.set_schedule(true, "03:00")), denied);
     assert_eq!(error_name(service.postpone()), denied);
+    assert_eq!(error_name(service.update_itself()), denied);
     assert_eq!(error_name(service.run_schedule()), denied);
     assert_eq!(error_name(service.rank_mirrors()), denied);
     assert_eq!(error_name(service.test_mirrors()), denied);
@@ -347,6 +348,7 @@ fn every_method_asks_polkit_for_its_own_action_about_the_caller() {
             "com.gateiron.saferupdate.cancel",
             "com.gateiron.saferupdate.set-schedule",
             "com.gateiron.saferupdate.postpone",
+            "com.gateiron.saferupdate.update-itself",
             "com.gateiron.saferupdate.run-schedule",
             "com.gateiron.saferupdate.rank-mirrors",
             "com.gateiron.saferupdate.test-mirrors",
@@ -359,7 +361,12 @@ fn every_method_asks_polkit_for_its_own_action_about_the_caller() {
     for asked in &asked {
         assert_eq!(asked.subject_kind, "system-bus-name");
         assert_eq!(asked.subject_name, me);
-        let interactive = asked.action != "com.gateiron.saferupdate.run-schedule";
+        // Neither the timer's nor what a window does by itself asks a person.
+        let interactive = ![
+            "com.gateiron.saferupdate.update-itself",
+            "com.gateiron.saferupdate.run-schedule",
+        ]
+        .contains(&asked.action.as_str());
         assert_eq!(asked.flags, u32::from(interactive), "{}", asked.action);
     }
     assert_eq!(running.system.take_systemd_calls(), Vec::<String>::new());
@@ -549,6 +556,24 @@ fn one_operation_runs_at_a_time_and_a_countdown_can_be_postponed() {
         error_name(service.postpone()),
         "com.gateiron.SaferUpdate1.Error.Idle"
     );
+}
+
+/// As a window that opens asks: it is told there is nothing, not that
+/// something else runs, and what runs goes on.
+#[test]
+fn updating_itself_never_gets_in_the_way() {
+    let sandbox = editor_sandbox();
+    let running = Running::updating(&sandbox, 60, &[Session::desktop()]);
+    assert!(!running.service().update_itself().unwrap());
+    let service = running.service();
+    let scheduled = thread::spawn(move || service.run_schedule());
+    running.wait_for_state("countdown");
+
+    assert!(!running.service().update_itself().unwrap());
+
+    assert_eq!(running.service().state().unwrap(), "countdown");
+    running.service().postpone().unwrap();
+    assert_eq!(scheduled.join().unwrap().unwrap(), "postponed");
 }
 
 #[test]
@@ -883,7 +908,15 @@ fn an_update_polkit_refuses_tells_the_person_how_to_be_allowed() {
                 .to_owned()
         )
     );
-    assert_eq!(running.system.asked().len(), 1);
+    let asked = running.system.asked();
+    let actions: Vec<&str> = asked.iter().map(|asked| asked.action.as_str()).collect();
+    assert_eq!(
+        actions,
+        [
+            "com.gateiron.saferupdate.update-itself",
+            "com.gateiron.saferupdate.update"
+        ]
+    );
 }
 
 // --- The bus policy, as shipped.

@@ -66,6 +66,18 @@ SPDX-License-Identifier: GPL-3.0-or-later
     </defaults>
   </action>
 
+  <!-- With no password: it installs only the newest release GateIron signed,
+       in place of the build that asks. -->
+  <action id="com.gateiron.saferupdate.update-itself">
+    <description>Update SaferUpdate itself</description>
+    <message>Authentication is required to update SaferUpdate itself.</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>yes</allow_active>
+    </defaults>
+  </action>
+
   <!-- Its timer's, as root. -->
   <action id="com.gateiron.saferupdate.run-schedule">
     <description>Run the scheduled update</description>

@@ -14,7 +14,7 @@
 use crate::plan::{Built, ForeignChange, ForeignUpdate, HoldReason, Origin, Unsigned};
 use crate::planner::{Kept, PackageManager, Pending};
 use crate::rules::Rules;
-use crate::sources::{Releases, Unavailable};
+use crate::sources::{Release, Releases, Unavailable};
 use crate::web::PkgInfo;
 use alpm::vercmp;
 use std::cmp::Ordering;
@@ -25,6 +25,9 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 
 const GPGV: &str = "/usr/bin/gpgv";
+
+/// SaferUpdate's own package.
+pub(crate) const OWN: &str = "saferupdate";
 
 /// The updates from GateIron's releases, and what could not be checked.
 #[derive(Default)]
@@ -83,24 +86,76 @@ fn update(
     rules: &Rules,
     releases: &mut dyn Releases,
 ) -> Result<Option<(ForeignUpdate, Option<Unsigned>)>, String> {
-    let name = &kept.name;
-    let unreadable = |unavailable: Unavailable| {
-        format!(
-            "GateIron's release of {name} could not be read, so it was not checked: \
-             {unavailable}: {}",
-            unavailable.source
-        )
-    };
-    let release = releases.latest(latest).map_err(unreadable)?;
-    if vercmp(release.version(), kept.build.version.as_str()) != Ordering::Greater {
+    let (name, version) = (&kept.name, &kept.build.version);
+    let Some(release) = newest(name, version, latest, releases)? else {
         return Ok(None);
+    };
+    let signed_files = manager.requires_signed_files();
+    released(name, version, &release, signed_files, rules, releases).map(Some)
+}
+
+/// The newest release of the package `name`, when it is newer than the
+/// `installed` version and the rules list the package.
+///
+/// # Errors
+///
+/// What could not be checked, for a person to read.
+pub(crate) fn newer(
+    name: &str,
+    installed: &str,
+    rules: &Rules,
+    releases: &mut dyn Releases,
+) -> Result<Option<Release>, String> {
+    let mut listed = rules.gateiron_packages();
+    match listed.find(|(listed, _)| *listed == name) {
+        Some((_, latest)) => newest(name, installed, latest, releases),
+        None => Ok(None),
     }
+}
+
+fn newest(
+    name: &str,
+    installed: &str,
+    latest: &str,
+    releases: &mut dyn Releases,
+) -> Result<Option<Release>, String> {
+    let release = releases
+        .latest(latest)
+        .map_err(|unavailable| unreadable(name, &unavailable))?;
+    let newer = vercmp(release.version(), installed) == Ordering::Greater;
+    Ok(newer.then_some(release))
+}
+
+fn unreadable(name: &str, unavailable: &Unavailable) -> String {
+    format!(
+        "GateIron's release of {name} could not be read, so it was not checked: \
+         {unavailable}: {}",
+        unavailable.source
+    )
+}
+
+/// The update from the `installed` version of the package `name` to
+/// `release`, downloaded, with what keeps the release from counting as
+/// signed, if anything: `signed_files` when pacman refuses a file its own
+/// keyring does not vouch for. Nothing is downloaded that could not count.
+///
+/// # Errors
+///
+/// What could not be checked, for a person to read.
+pub(crate) fn released(
+    name: &str,
+    installed: &str,
+    release: &Release,
+    signed_files: bool,
+    rules: &Rules,
+    releases: &mut dyn Releases,
+) -> Result<(ForeignUpdate, Option<Unsigned>), String> {
     let mut update = ForeignUpdate {
-        name: name.clone(),
-        base: name.clone(),
+        name: name.to_owned(),
+        base: name.to_owned(),
         version: release.version().to_owned(),
         change: ForeignChange::Upgrade {
-            from: kept.build.version.clone(),
+            from: installed.to_owned(),
         },
         origin: Origin::GateIron,
         built: Built::Prebuilt,
@@ -116,14 +171,16 @@ fn update(
     };
     let keys = rules.gateiron_keys();
     if keys.is_empty() {
-        return Ok(Some((update, Some(Unsigned::NoKey))));
+        return Ok((update, Some(Unsigned::NoKey)));
     }
-    if manager.requires_signed_files() {
-        return Ok(Some((update, Some(Unsigned::KeyringRequired))));
+    if signed_files {
+        return Ok((update, Some(Unsigned::KeyringRequired)));
     }
-    let downloaded = releases.download(&release).map_err(unreadable)?;
+    let downloaded = releases
+        .download(release)
+        .map_err(|unavailable| unreadable(name, &unavailable))?;
     let Some(signature) = &downloaded.signature else {
-        return Ok(Some((update, Some(Unsigned::NoSignature))));
+        return Ok((update, Some(Unsigned::NoSignature)));
     };
     let good = gpgv(keys, signature, &downloaded.file).map_err(|error| {
         format!(
@@ -134,7 +191,7 @@ fn update(
     if !good {
         // Kept, a file replaced in the release would never download again.
         let _ = fs::remove_file(&downloaded.file);
-        return Ok(Some((update, Some(Unsigned::BadSignature))));
+        return Ok((update, Some(Unsigned::BadSignature)));
     }
     let pkginfo = PkgInfo::read(&downloaded.file).map_err(|error| {
         format!(
@@ -142,7 +199,7 @@ fn update(
             release.tag
         )
     })?;
-    if pkginfo.name != *name
+    if pkginfo.name != name
         || vercmp(pkginfo.version.as_str(), release.version()) != Ordering::Equal
     {
         return Err(format!(
@@ -153,7 +210,7 @@ fn update(
     update.version = pkginfo.version;
     update.depends = pkginfo.relations.depends;
     update.file = Some(downloaded.file);
-    Ok(Some((update, None)))
+    Ok((update, None))
 }
 
 /// Whether `signature` is a good signature of `file` by one of `keys`, as

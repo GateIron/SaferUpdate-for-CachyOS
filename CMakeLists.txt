@@ -7,6 +7,9 @@ project(saferupdate)
 
 # Plasma 6.8's own minimums
 set(QT_MIN_VERSION "6.11.0")
+# QML compiled ahead calls Qt's private symbols, which another version of Qt
+# need not have.
+set(QT_QML_NO_CACHEGEN ON)
 set(KF6_MIN_VERSION "6.30.0")
 
 find_package(ECM ${KF6_MIN_VERSION} REQUIRED NO_MODULE)

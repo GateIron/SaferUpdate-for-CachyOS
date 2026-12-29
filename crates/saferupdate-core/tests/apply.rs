@@ -31,7 +31,7 @@ use std::process::Command;
 use std::sync::{Mutex, MutexGuard, PoisonError, mpsc};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use support::{MAINTAINER, Machine, Recorded, Sandbox, Signer, pass_signals, pkg, write_repo};
+use support::{MAINTAINER, Machine, Pkg, Recorded, Sandbox, Signer, pass_signals, pkg, write_repo};
 
 const LAST_RUN_SCHEMA: &str = include_str!("../../../schema/last-run.schema.json");
 
@@ -773,6 +773,146 @@ fn a_signed_gateiron_release_installs_with_the_upgrade() {
         Some("2-1")
     );
     assert_eq!(sandbox.locks_left(), Vec::<std::path::PathBuf>::new());
+}
+
+const ITSELF: &str = "https://github.com/GateIron/SaferUpdate-for-CachyOS/releases/latest/download/saferupdate.pkg.tar.zst";
+
+/// SaferUpdate 1.0 installed beside an editor with an update, and its
+/// release 1.1, signed by `signer`, as `package` makes it.
+fn itself(package: &Pkg, signer: &Signer) -> (Sandbox, Recorded) {
+    itself_on(Machine::new(), &[], package, signer)
+}
+
+/// The same on `machine`, with pacman's `options`.
+fn itself_on(
+    machine: Machine,
+    options: &[&str],
+    package: &Pkg,
+    signer: &Signer,
+) -> (Sandbox, Recorded) {
+    const RELEASE: &str = "https://github.com/GateIron/SaferUpdate-for-CachyOS/releases/download/v1.1/saferupdate.pkg.tar.zst";
+    let sandbox = machine
+        .installed([pkg("saferupdate", "1.0-1"), pkg("editor", "1-1")])
+        .repo("extra", [pkg("editor", "1-1")])
+        .mirror("extra", [pkg("editor", "2-1")])
+        .sandbox(
+            &[None],
+            &[&["LocalFileSigLevel = Optional"], options].concat(),
+        );
+    let built = package.build();
+    let recorded = Recorded::new()
+        .redirect(ITSELF, RELEASE)
+        .release_file(RELEASE, built.clone())
+        .release_file(&format!("{RELEASE}.sig"), signer.sign(&built));
+    (sandbox, recorded)
+}
+
+fn saferupdate() -> Pkg {
+    pkg("saferupdate", "1.1-1").depends("editor")
+}
+
+#[test]
+fn its_own_newer_release_is_found_and_not_downloaded_to_look() {
+    let signer = Signer::new();
+    let (sandbox, mut recorded) = itself(&saferupdate(), &signer);
+    let rules = signer.rules();
+
+    let found = update(&sandbox, &rules).newer_itself(&mut recorded.releases);
+
+    assert_eq!(found.unwrap().unwrap().version(), "1.1");
+    assert_eq!(recorded.releases.downloads, 0);
+}
+
+#[test]
+fn it_does_not_update_itself_where_something_else_decides_that() {
+    let signer = Signer::new();
+    let rules = signer.rules();
+    let in_a_repository = Machine::new()
+        .repo("cachyos", [pkg("saferupdate", "1.0-1")])
+        .mirror("cachyos", [pkg("saferupdate", "1.0-1")]);
+    for (machine, options) in [
+        (in_a_repository, &[][..]),
+        (Machine::new(), &["IgnorePkg = saferupdate"]),
+    ] {
+        let (sandbox, mut recorded) = itself_on(machine, options, &saferupdate(), &signer);
+        let found = update(&sandbox, &rules).newer_itself(&mut recorded.releases);
+        assert_eq!(found.unwrap(), None);
+    }
+
+    let (sandbox, mut recorded) = itself(&saferupdate(), &signer);
+    fs::create_dir_all(&sandbox.target.state_dir).unwrap();
+    fs::write(sandbox.target.state_dir.join("installing.json"), "{}").unwrap();
+    let found = update(&sandbox, &rules).newer_itself(&mut recorded.releases);
+    assert_eq!(
+        found.unwrap(),
+        None,
+        "an update cut short is finished first"
+    );
+}
+
+/// Told once, by the download that found it, and not each time a window
+/// opens.
+#[test]
+fn its_release_that_has_to_wait_is_not_offered_once_it_is_kept() {
+    let signer = Signer::new();
+    let rules = signer.rules();
+    let needs_more = saferupdate().depends("editor>=2");
+    let other = Signer::new();
+    for (package, signed_by, why) in [
+        (needs_more, &signer, "it needs editor>=2"),
+        (
+            saferupdate(),
+            &other,
+            "its release is not signed with GateIron's key",
+        ),
+    ] {
+        let (sandbox, mut recorded) = itself(&package, signed_by);
+        let update = update(&sandbox, &rules);
+        let release = update
+            .newer_itself(&mut recorded.releases)
+            .unwrap()
+            .unwrap();
+
+        let refused = update.update_itself(&release, &mut recorded.releases);
+
+        assert_eq!(refused.unwrap_err().to_string(), why);
+        assert_eq!(sandbox.installed("saferupdate").as_deref(), Some("1.0-1"));
+        if recorded.releases.kept().is_empty() {
+            continue;
+        }
+        let again = update.newer_itself(&mut recorded.releases);
+        assert_eq!(again.unwrap_err().to_string(), why);
+    }
+}
+
+#[test]
+#[ignore = "installs packages: root in a throwaway container only"]
+fn it_updates_itself_and_nothing_else() {
+    let _serial = installing();
+    let signer = Signer::new();
+    let (sandbox, mut recorded) = itself(&saferupdate(), &signer);
+    let rules = signer.rules();
+    let update = update(&sandbox, &rules);
+    let release = update
+        .newer_itself(&mut recorded.releases)
+        .unwrap()
+        .unwrap();
+
+    update
+        .update_itself(&release, &mut recorded.releases)
+        .unwrap();
+
+    assert_eq!(sandbox.installed("saferupdate").as_deref(), Some("1.1-1"));
+    assert!(!sandbox.installed_as_dependency("saferupdate"));
+    assert_eq!(sandbox.installed("editor").as_deref(), Some("1-1"));
+    assert!(!sandbox.target.last_run().exists());
+    assert!(!sandbox.target.state_dir.join("installing.json").exists());
+    assert_eq!(sandbox.locks_left(), Vec::<std::path::PathBuf>::new());
+    let again = update.newer_itself(&mut recorded.releases);
+    assert_eq!(again.unwrap(), None);
+
+    let record = update.run(recorded.sources());
+    assert_eq!(record.installed, [installed("editor", Some("1-1"), "2-1")]);
 }
 
 /// GateIron's key vouches for the release, and pacman's policy for files

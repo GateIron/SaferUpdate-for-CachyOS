@@ -25,6 +25,20 @@ Backend::Backend(const QDBusConnection &system, const QDBusConnection &session, 
     connect(m_client, &ServiceClient::lastRunChanged, m_lastRun, [this] {
         m_lastRun->load(m_client->lastRun());
     });
+    connect(m_client, &ServiceClient::updatedItself, this, [this](bool updated) {
+        if (updated) {
+            return;
+        }
+        // What the service last said may be from before it was called.
+        const auto checkIfNeeded = [this] {
+            const bool idle = m_client->state() == ServiceClient::State::Idle && !m_client->pending();
+            if (idle && m_client->settingsProblem().isEmpty() && !m_plan->complete()) {
+                m_client->check();
+            }
+        };
+        connect(m_client, &ServiceClient::refreshed, this, checkIfNeeded, Qt::SingleShotConnection);
+        m_client->refresh();
+    });
 }
 
 ServiceClient *Backend::client() const
@@ -55,6 +69,11 @@ Status *Backend::status() const
 Session *Backend::session() const
 {
     return m_session;
+}
+
+void Backend::opened()
+{
+    m_client->updateItself();
 }
 
 #include "moc_backend.cpp"

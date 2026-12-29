@@ -65,9 +65,11 @@ public:
     Q_INVOKABLE void emitDownload(qulonglong bytes, qulonglong totalBytes, uint files, uint totalFiles, qulonglong bytesPerSecond);
     Q_INVOKABLE void emitPackage(const QString &name, uint done, uint total);
     Q_INVOKABLE void emitWarning(const QString &message);
-    // Replies to the Check or Update running, with the error named, as
+    // Replies to the operation running, with the error named, as
     // com.gateiron.SaferUpdate1.Error.<error>, or none; and goes idle.
     Q_INVOKABLE void finish(const QString &error = {});
+    // Whether UpdateItself finds a newer release, and so runs until finish().
+    Q_INVOKABLE void setUpdatesItself(bool updates);
     // The next call fails with this D-Bus error.
     Q_INVOKABLE void refuseNext(const QString &errorName);
 
@@ -78,6 +80,7 @@ public Q_SLOTS:
     void Cancel();
     void SetSchedule(bool enabled, const QString &time);
     void Postpone();
+    bool UpdateItself();
     QString RunSchedule();
     void RankMirrors();
     void TestMirrors();
@@ -114,6 +117,7 @@ private:
     QString m_scheduleTime;
     qulonglong m_countdownEnds = 0;
     bool m_restartNeeded = false;
+    bool m_updatesItself = false;
     QString m_settingsProblem;
     QStringList m_calls;
     QString m_refusal;

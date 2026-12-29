@@ -43,6 +43,7 @@ ServiceClient::State stateFrom(const QString &state)
         {u"checking"_s, ServiceClient::State::Checking},
         {u"countdown"_s, ServiceClient::State::Countdown},
         {u"updating"_s, ServiceClient::State::Updating},
+        {u"updating_itself"_s, ServiceClient::State::UpdatingItself},
         {u"ranking_mirrors"_s, ServiceClient::State::RankingMirrors},
         {u"testing_mirrors"_s, ServiceClient::State::TestingMirrors},
     };
@@ -242,6 +243,18 @@ void ServiceClient::install(const QString &picked)
     call(Operation::Install, m_service->Install(picked));
 }
 
+void ServiceClient::updateItself()
+{
+    const QDBusMessage message = QDBusMessage::createMethodCall(serviceName, objectPath, serviceName, u"UpdateItself"_s);
+    onReply(m_bus.asyncCall(message, noTimeout), [this](QDBusPendingCallWatcher *watcher) {
+        const QDBusPendingReply<bool> reply = *watcher;
+        if (reply.isError()) {
+            qCInfo(SERVICE) << "SaferUpdate did not update itself:" << reply.error().message();
+        }
+        Q_EMIT updatedItself(!reply.isError() && reply.value());
+    });
+}
+
 void ServiceClient::onPropertiesChanged(const QString &interface, const QVariantMap &changed, const QStringList &invalidated)
 {
     if (interface != QLatin1StringView(ComGateironSaferUpdate1Interface::staticInterfaceName())) {
@@ -271,6 +284,7 @@ void ServiceClient::refresh()
             return;
         }
         apply(reply.value());
+        Q_EMIT refreshed();
     });
 }
 

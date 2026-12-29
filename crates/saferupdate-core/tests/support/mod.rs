@@ -1443,6 +1443,15 @@ impl Releases for RecordedReleases {
             signature: signed.then_some(signature),
         })
     }
+
+    fn keeps(&self, release: &Release) -> bool {
+        let kept = self.kept();
+        kept.iter().any(|file| {
+            let name = release.url.rsplit('/').next();
+            file.parent().unwrap().ends_with(&release.tag)
+                && file.file_name().unwrap().to_str() == name
+        })
+    }
 }
 
 impl RecordedReleases {

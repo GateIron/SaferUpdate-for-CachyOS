@@ -108,6 +108,7 @@ void MockService::reset()
     setScheduleState(false, u"03:00"_s);
     m_countdownEnds = 0;
     m_restartNeeded = false;
+    m_updatesItself = false;
     m_settingsProblem.clear();
     propertiesChanged({{u"CountdownEnds"_s, m_countdownEnds}, {u"RestartNeeded"_s, m_restartNeeded}, {u"SettingsProblem"_s, m_settingsProblem}});
 }
@@ -194,7 +195,8 @@ void MockService::emitWarning(const QString &message)
 void MockService::finish(const QString &error)
 {
     if (m_running.type() == QDBusMessage::MethodCallMessage) {
-        m_bus.send(error.isEmpty() ? m_running.createReply()
+        const bool updatedItself = m_running.member() == u"UpdateItself"_s;
+        m_bus.send(error.isEmpty() ? m_running.createReply(updatedItself ? QVariantList{true} : QVariantList())
                                    : m_running.createErrorReply(u"com.gateiron.SaferUpdate1.Error."_s + error, u"the test made it fail"_s));
     }
     m_running = {};
@@ -271,6 +273,19 @@ void MockService::RevertSettings()
 bool MockService::Discard()
 {
     admit(u"Discard"_s);
+    return false;
+}
+
+void MockService::setUpdatesItself(bool updates)
+{
+    m_updatesItself = updates;
+}
+
+bool MockService::UpdateItself()
+{
+    if (admit(u"UpdateItself"_s) && m_updatesItself) {
+        begin(u"updating_itself"_s);
+    }
     return false;
 }
 

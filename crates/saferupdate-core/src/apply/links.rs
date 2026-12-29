@@ -426,6 +426,29 @@ impl World<'_> {
         objects.find(|object| object.is_64 == is_64)
     }
 
+    /// The build installed now of `object`, the file `package` installs at
+    /// `path`: a library of another version may be there by another name.
+    fn earlier(&self, package: &str, path: &str, object: &Object) -> Option<Object> {
+        let owned = |path: &str| {
+            self.installed
+                .owners
+                .get(path)
+                .is_some_and(|o| o == package)
+        };
+        let by_soname = || {
+            let path = library_path(object.soname.as_deref()?, object.is_64);
+            owned(&path).then(|| self.installed.object(&path))?
+        };
+        let by_stem = || {
+            let end = path.find(".so.")? + ".so.".len();
+            let paths = self.installed.owners.keys();
+            let named = paths.filter(|other| other.starts_with(&path[..end]) && owned(other));
+            self.installed.object(named.max()?)
+        };
+        let same = self.installed.object(path);
+        same.or_else(by_soname).or_else(by_stem)
+    }
+
     fn library(&self, soname: &str, is_64: bool, when: When) -> Library {
         let key = (soname.to_owned(), is_64);
         if when == When::After
@@ -545,7 +568,7 @@ pub(super) fn check(
     if installed.held.is_empty() && !packages.iter().any(|package| package.built_elsewhere) {
         return Ok(Vec::new());
     }
-    let contents = read_each(packages, |package| {
+    let installing = read_each(packages, |package| {
         Contents::of_package(&package.path).map_err(|source| Error::Unreadable {
             path: package.path.clone(),
             source,
@@ -564,14 +587,14 @@ pub(super) fn check(
         contents: packages
             .iter()
             .map(|package| package.name.as_str())
-            .zip(&contents)
+            .zip(&installing)
             .collect(),
         removed,
-        libraries: libraries(packages, &contents),
+        libraries: libraries(packages, &installing),
         read: RefCell::default(),
     };
     let mut found = Vec::new();
-    for (package, contents) in packages.iter().zip(&contents) {
+    for (package, contents) in packages.iter().zip(&installing) {
         if !installed.held.is_empty() || package.built_elsewhere {
             found.extend(lacked_by_installing(&world, package, contents));
         }
@@ -586,6 +609,13 @@ pub(super) fn check(
     })?;
     for ((name, _), contents) in held.into_iter().zip(&contents) {
         found.extend(lacked_by_held(&world, name, contents));
+    }
+    // A library found to lack one waits, and those that link it then have
+    // the build they had: the next plan is asked of them.
+    if found.is_empty() && !installed.held.is_empty() {
+        for (package, contents) in packages.iter().zip(&installing) {
+            found.extend(lacked_beneath(&world, package, contents));
+        }
     }
     Ok(found)
 }
@@ -629,12 +659,7 @@ fn lacked_by_installing(
 ) -> Vec<Unprovided> {
     let mut found = Found::new(&package.name, &package.version);
     for (path, object) in &contents.objects {
-        let before = world.installed.object(path).or_else(|| {
-            let soname = object.soname.as_deref()?;
-            let path = library_path(soname, object.is_64);
-            (world.installed.owners.get(&path)? == &package.name)
-                .then(|| world.installed.object(&path))?
-        });
+        let before = world.earlier(&package.name, path, object);
         let lacked_already = |soname: &str, node: Option<&String>| {
             before.as_ref().is_some_and(|before| {
                 let needed = match node {
@@ -704,14 +729,6 @@ fn lacked_by_installing(
         if found.needs.len() > known {
             continue;
         }
-        if let Some(before) = &before
-            && let Some(soname) = missing_beneath(world, contents, object, before)
-        {
-            for owner in world.held_under(&package.name) {
-                found.newer(world, path, &soname, owner);
-            }
-            continue;
-        }
         if let Some((symbol, owners)) =
             unresolved(world, package, contents, object, before.as_ref())
         {
@@ -733,22 +750,32 @@ fn lacked_by_installing(
     found.needs
 }
 
-/// A library that one of those `object`, a program, links would not find,
-/// where every one of the build `before` did. One new to the machine is
-/// held to nothing for itself.
-fn missing_beneath(
-    world: &World<'_>,
-    contents: &Contents,
-    object: &Object,
-    before: &Object,
-) -> Option<String> {
-    if !object.program {
-        return None;
+/// What the libraries that the files of `package`, which installs, link
+/// would lack, where the build it replaces lacks no such thing: as one new
+/// to the machine would, being held to nothing for itself.
+fn lacked_beneath(world: &World<'_>, package: &Installing, contents: &Contents) -> Vec<Unprovided> {
+    let mut found = Found::new(&package.name, &package.version);
+    for (path, object) in &contents.objects {
+        let after = world.loaded_with(object, contents, When::After);
+        if after.missing.is_empty() {
+            continue;
+        }
+        let Some(before) = world.earlier(&package.name, path, object) else {
+            continue;
+        };
+        let now = world.loaded_with(&before, contents, When::Now);
+        // Any but a program may be one that never loads here.
+        if !object.program && !now.missing.is_empty() {
+            continue;
+        }
+        let mut new = after.missing.difference(&now.missing);
+        if let Some(soname) = new.find(|soname| !object.links.contains(soname)) {
+            for owner in world.held_under(&package.name) {
+                found.newer(world, path, soname, owner);
+            }
+        }
     }
-    let after = world.loaded_with(object, contents, When::After);
-    let now = world.loaded_with(before, contents, When::Now);
-    let mut new = after.missing.difference(&now.missing);
-    new.find(|soname| !object.links.contains(soname)).cloned()
+    found.needs
 }
 
 /// A symbol `object`, from a package that installs, would find in none of
@@ -1302,23 +1329,96 @@ mod tests {
         assert_eq!(bench.found(), [""; 0]);
     }
 
+    /// `core` links the library itself, in a build under the next soname,
+    /// or it is now in the new package `split`.
     #[test]
     fn a_library_missing_beneath_a_new_one_is_found() {
+        for (package, needs) in [
+            ("core", "core 2-1: thing>1-1, for libextra.so.1"),
+            ("split", "app 2-1: thing>1-1, for libextra.so.1"),
+        ] {
+            let mut bench = Bench::new();
+            let extra = bench.library("libextra.so.1", &[("", "extra")]);
+            let old = bench.library("libcore.so.1", &[("", "caller")]);
+            let new = bench.linking("libcore.so.2", "extra", &extra);
+            let before = bench.caller("caller", &old, &[]);
+            let program = bench.caller("caller", &new, LAX);
+            bench.install("thing", "1-1", true, &[]);
+            bench.install("core", "1-1", false, &[("usr/lib/libcore.so.1", old)]);
+            bench.install("app", "1-1", false, &[("usr/bin/app", before)]);
+            bench.installing(package, "2-1", &[("usr/lib/libcore.so.2", new)]);
+            bench.installing("app", "2-1", &[("usr/bin/app", program)]);
+            bench.installing[0].depends = vec!["thing".to_owned()];
+            bench.installing[1].depends = vec![package.to_owned()];
+
+            assert_eq!(bench.found(), [needs]);
+        }
+    }
+
+    /// The program that would no longer start has no update of its own.
+    #[test]
+    fn a_library_missing_beneath_what_an_updated_one_links_is_found() {
         let mut bench = Bench::new();
         let extra = bench.library("libextra.so.1", &[("", "extra")]);
+        let mid = bench.linking("libmid.so.1", "extra", &extra);
         let old = bench.library("libcore.so.1", &[("", "caller")]);
-        let new = bench.linking("libcore.so.2", "extra", &extra);
-        let before = bench.caller("caller", &old, &[]);
-        let program = bench.caller("caller", &new, LAX);
+        let soname = "-Wl,-soname,libcore.so.1";
+        let new = bench.caller(
+            "caller",
+            &mid,
+            &[LAX, &["-shared", "-fPIC", soname]].concat(),
+        );
+        let path = "usr/lib/libcore.so.1";
         bench.install("thing", "1-1", true, &[]);
-        bench.install("core", "1-1", false, &[("usr/lib/libcore.so.1", old)]);
-        bench.install("app", "1-1", false, &[("usr/bin/app", before)]);
-        bench.installing("core", "2-1", &[("usr/lib/libcore.so.2", new)]);
-        bench.installing("app", "2-1", &[("usr/bin/app", program)]);
+        bench.install("core", "1-1", false, &[(path, old)]);
+        bench.installing("mid", "1-1", &[("usr/lib/libmid.so.1", mid)]);
+        bench.installing("core", "2-1", &[(path, new)]);
         bench.installing[0].depends = vec!["thing".to_owned()];
+        bench.installing[1].depends = vec!["mid".to_owned()];
+
+        assert_eq!(bench.found(), ["core 2-1: thing>1-1, for libextra.so.1"]);
+    }
+
+    /// `extra` then waits, and the program has all it had.
+    #[test]
+    fn a_program_waits_for_nothing_when_only_a_library_it_links_would_lack_one() {
+        let mut bench = Bench::new();
+        let extra = bench.library("libextra.so.1", &[("", "extra")]);
+        let core = bench.linking("libcore.so.1", "extra", &extra);
+        let app = bench.caller("caller", &core, LAX);
+        bench.install("extra", "1-1", false, &[("usr/lib/libextra.so.1", extra)]);
+        bench.install("core", "1-1", true, &[("usr/lib/libcore.so.1", core)]);
+        bench.install("app", "1-1", false, &[("usr/bin/app", app.clone())]);
+        bench.installing("extra", "2-1", &[]);
+        bench.installing("app", "2-1", &[("usr/bin/app", app)]);
         bench.installing[1].depends = vec!["core".to_owned()];
 
-        assert_eq!(bench.found(), ["app 2-1: thing>1-1, for libextra.so.1"]);
+        assert_eq!(bench.found(), ["core 1-1: extra<2-1, for libextra.so.1"]);
+    }
+
+    /// As one of NVIDIA's, named for its version and linking an OpenSSL no
+    /// package has any more, beside another that one held back has.
+    #[test]
+    fn a_library_named_for_its_version_lacks_what_its_last_build_did() {
+        let mut bench = Bench::new();
+        let gone = bench.library("libcrypto.so.1.1", &[("", "gone")]);
+        let old = bench.linking("libdriver.so.615", "gone", &gone);
+        let new = bench.linking("libdriver.so.620", "gone", &gone);
+        bench.install(
+            "openssl",
+            "3-1",
+            true,
+            &[("usr/lib/libcrypto.so.3", Vec::new())],
+        );
+        bench.install(
+            "driver",
+            "615-1",
+            false,
+            &[("usr/lib/libdriver.so.615", old)],
+        );
+        bench.installing("driver", "620-1", &[("usr/lib/libdriver.so.620", new)]);
+
+        assert_eq!(bench.found(), [""; 0]);
     }
 
     #[test]

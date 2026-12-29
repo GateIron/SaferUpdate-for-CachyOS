@@ -7,6 +7,7 @@
 
 mod support;
 
+use saferupdate_core::learned::LearnedNeed;
 use saferupdate_core::offered::FirstOffered;
 use saferupdate_core::plan::{ArchivedBuild, HoldReason, Plan, Status};
 use saferupdate_core::planner::Local;
@@ -1135,6 +1136,32 @@ fn a_reported_archived_build_is_passed_over() {
         archived_versions(&plan),
         [("linux-a", "7.3.9-1"), ("linux-a-headers", "7.3.9-1")]
     );
+}
+
+/// As learned when its files were read, once it was downloaded.
+#[test]
+fn an_archived_build_that_would_lack_a_library_is_left_out() {
+    for (dependency, count) in [("thing>1-1", 0), ("thing>0-1", 2)] {
+        let mut local = Local::default();
+        local.learned.add([LearnedNeed {
+            package: "linux-a".to_owned(),
+            version: "7.4.0-1".to_owned(),
+            dependency: dependency.to_owned(),
+        }]);
+        let machine = new_kernel()
+            .installed([pkg("thing", "1-1"), pkg("editor", "1-1")])
+            .repo("extra", [pkg("thing", "2-1"), pkg("editor", "2-1")])
+            .ignoring("thing");
+
+        let plan = machine.plan_settled(
+            &Rules::default(),
+            &mut three_archived(Recorded::new()),
+            &mut local,
+        );
+
+        assert_eq!(archived_versions(&plan).len(), count, "{dependency}");
+        assert_eq!(installs(&plan, "editor").version, "2-1");
+    }
 }
 
 #[test]

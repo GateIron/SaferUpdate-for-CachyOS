@@ -573,7 +573,7 @@ impl<M: PackageManager> Planning<'_, '_, M> {
             Choice::Recommended => self.rules,
             Choice::Everything | Choice::Picked { .. } => &self.at_once,
         };
-        rules.decide(
+        let mut decisions = rules.decide(
             self.graph,
             &mut self.sources,
             &self.local.first_offered,
@@ -581,7 +581,41 @@ impl<M: PackageManager> Planning<'_, '_, M> {
             held,
             self.news,
             choice.deciding(),
-        )
+        );
+        // They fit one another, so none installs without the rest.
+        if !self.have_what_they_need(&decisions.archived, &decisions.holds) {
+            decisions.archived.clear();
+        }
+        decisions
+    }
+
+    /// Whether the `archived` builds have what was learned of them once all
+    /// but `holds` installs.
+    fn have_what_they_need(
+        &self,
+        archived: &[Replacement],
+        holds: &BTreeMap<String, HoldReason>,
+    ) -> bool {
+        let version_after = |name: &str| {
+            let offer = self.offers.iter().find(|offer| offer.package.name == name);
+            let Some(offer) = offer else {
+                let kept = self.kept.iter().find(|kept| kept.name == name)?;
+                return Some(kept.build.version.as_str());
+            };
+            if holds.contains_key(name) {
+                return Some(offer.installed.as_ref()?.version.as_str());
+            }
+            Some(offer.package.version.as_str())
+        };
+        let has = |need: &str| {
+            let need = Depend::new(need);
+            version_after(need.name())
+                .is_some_and(|version| satisfies_dep(&need, need.name(), Version::new(version)))
+        };
+        archived.iter().all(|Replacement { build, .. }| {
+            let mut needs = self.local.learned.of(&build.name, &build.version);
+            needs.all(has)
+        })
     }
 
     fn resolution(&self, choice: &Choice, decisions: &Decisions) -> Resolution {

@@ -78,7 +78,8 @@ Kirigami.ScrollablePage {
         while (above && above !== content) {
             above = above.parent;
         }
-        if (!above || !(item as T.Control)?.visualFocus) {
+        // What takes text has the focus the same, however it came by it.
+        if (!above || (item as T.Control)?.visualFocus === false) {
             return;
         }
         const margin = Kirigami.Units.gridUnit;

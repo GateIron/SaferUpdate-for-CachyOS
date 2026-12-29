@@ -18,6 +18,7 @@ use saferupdate_core::record::{LastRun, Outcome};
 use saferupdate_core::sources::Acknowledged;
 use std::collections::BTreeSet;
 use std::fs;
+use std::io::{Read as _, Write as _};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -1068,6 +1069,46 @@ fn ctrl_c_stops_the_operation_and_the_command_line_exits_as_a_shell_expects() {
     );
     assert!(err.ends_with("saferupdate: it was stopped\n"), "{err}");
     running.wait_for_state("idle");
+}
+
+#[test]
+fn ctrl_c_at_the_question_leaves_what_another_runs() {
+    let sandbox = Machine::new()
+        .installed([pkg("player", "1-1").depends("codec"), pkg("codec", "1-1")])
+        .mirror("core", [pkg("player", "2-1").conflicts("codec")])
+        .sandbox(&[None], &[]);
+    let running = Running::updating(&sandbox, 60, &[Session::desktop()]);
+    let program = running.command_line(&[]).get_program().to_owned();
+    // It asks on a terminal only.
+    let mut terminal = Command::new("script")
+        .args(["--quiet", "--return", "--flush", "--log-out", "/dev/null"])
+        .arg("--command")
+        .arg(format!("{} update", program.display()))
+        .env("DBUS_SYSTEM_BUS_ADDRESS", &running.bus.address)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut said = Vec::new();
+    let mut output = terminal.stdout.take().unwrap();
+    while !said.ends_with(b"[y/N] ") {
+        let mut byte = [0];
+        output.read_exact(&mut byte).unwrap();
+        said.extend(byte);
+    }
+
+    let mut keys = terminal.stdin.take().unwrap();
+    keys.write_all(b"\x03").unwrap();
+    let pressed = Instant::now();
+    let service = running.service();
+    while pressed.elapsed() < Duration::from_secs(2) {
+        service.check().unwrap();
+    }
+
+    let ended = terminal.try_wait().unwrap().map(|status| status.code());
+    // Left open, it holds the terminal until the test ends.
+    drop(keys);
+    assert_eq!(ended, Some(Some(130)));
 }
 
 #[test]

@@ -458,14 +458,18 @@ fn what_stays_keeps_the_library_it_was_learned_to_need() {
 #[test]
 fn what_was_learned_of_a_build_no_longer_there_is_forgotten() {
     let gone = ["viewer", "0-1", "library<1-1"];
+    let archived = ["viewer", "1.5-1", "library>1-1"];
     let there = ["viewer", "2-1", "library>1-1"];
+    let added = ["helper", "1-1", "library>1-1"];
 
-    let (_, learned) = plan_having_learned(&viewer_and_library(), &[gone, there]);
+    let (_, learned) = plan_having_learned(&viewer_and_library(), &[gone, archived, there, added]);
 
     let left = serde_json::to_value(&learned).unwrap();
     assert_eq!(
         left,
         serde_json::json!([
+            {"package": "helper", "version": "1-1", "dependency": "library>1-1"},
+            {"package": "viewer", "version": "1.5-1", "dependency": "library>1-1"},
             {"package": "viewer", "version": "2-1", "dependency": "library>1-1"},
         ])
     );

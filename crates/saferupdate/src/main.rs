@@ -16,7 +16,7 @@ use std::fmt;
 use std::io::{self, IsTerminal, Write};
 use std::os::unix::process::CommandExt;
 use std::process::{self, ExitCode};
-use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 use zbus::blocking::Connection;
@@ -107,12 +107,15 @@ enum MirrorsAction {
 /// The signal that stopped the operation, or 0.
 static STOPPED_BY: AtomicI32 = AtomicI32::new(0);
 
+/// Whether a question waits for its answer, and no operation runs.
+static ASKING: AtomicBool = AtomicBool::new(false);
+
 fn main() -> ExitCode {
     match run(Cli::parse().command) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("saferupdate: {}", describe(&error));
-            match STOPPED_BY.load(Ordering::Relaxed) {
+            match STOPPED_BY.load(Ordering::SeqCst) {
                 // As a shell reports a program a signal stopped.
                 signal
                     if signal != 0
@@ -144,7 +147,7 @@ impl std::error::Error for Stopped {}
 
 /// Fails once a signal has asked to stop.
 fn go_on() -> Result<(), Stopped> {
-    match STOPPED_BY.load(Ordering::Relaxed) {
+    match STOPPED_BY.load(Ordering::SeqCst) {
         0 => Ok(()),
         _ => Err(Stopped),
     }
@@ -319,11 +322,14 @@ fn offer(service: &SaferUpdate<'static>, set_aside: &[Held]) -> Result<()> {
         lines.push("To install them now: saferupdate approve".to_owned());
         return print(&(lines.join("\n") + "\n"));
     }
+    ASKING.store(true, Ordering::SeqCst);
+    go_on()?;
     lines.push("Install them now? An administrator's password is asked. [y/N] ".to_owned());
     print(&lines.join("\n"))?;
     io::stdout().flush()?;
     let mut answer = String::new();
     io::stdin().read_line(&mut answer)?;
+    ASKING.store(false, Ordering::SeqCst);
     if !matches!(answer.trim(), "y" | "Y" | "yes") {
         return print("Not now.\n");
     }
@@ -416,8 +422,12 @@ fn operating(service: &SaferUpdate<'static>) -> Result<()> {
     thread::spawn(move || {
         let mut signals = signals.forever();
         if let Some(signal) = signals.next() {
+            STOPPED_BY.store(signal, Ordering::SeqCst);
+            if ASKING.load(Ordering::SeqCst) {
+                eprintln!();
+                process::exit(128 + signal);
+            }
             eprintln!("Stopping; once packages install, the update finishes.");
-            STOPPED_BY.store(signal, Ordering::Relaxed);
             // An operation about to begin is stopped as it does.
             thread::spawn(move || {
                 while let Err(error) = service.cancel()

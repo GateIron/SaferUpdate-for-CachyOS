@@ -71,7 +71,10 @@ Relaunch::Relaunch(Backend *backend, Notifier *notifier, QWindow *window, KDBusS
             return;
         }
         if (m_window->isVisible()) {
-            now(true);
+            // What was clicked meanwhile may still ask for a password.
+            if (!m_backend->client()->pending()) {
+                now(true);
+            }
         } else {
             // The list went with the old build, and only a window that opens
             // asks for another. The new build runs once it is there.

@@ -87,6 +87,8 @@ pub(super) struct Installed {
     providers: HashMap<String, Vec<String>>,
     /// The package of each file in the loader's own directories.
     owners: HashMap<String, String>,
+    /// The libraries each package keeps elsewhere, by package and name.
+    private: HashMap<(String, String), Vec<String>>,
     /// The files of each package that is held back.
     held: BTreeMap<String, Vec<String>>,
 }
@@ -118,7 +120,7 @@ impl Installed {
                 files.map(std::borrow::Cow::into_owned).collect()
             } else {
                 files
-                    .filter(|file| library_directory(file).is_some())
+                    .filter(|file| library_directory(file).is_some() || is_library(file))
                     .map(std::borrow::Cow::into_owned)
                     .collect()
             };
@@ -140,6 +142,12 @@ impl Installed {
                 .filter(|file| library_directory(file).is_some())
                 .map(|file| (file.clone(), name.to_owned())),
         );
+        for file in &files {
+            if library_directory(file).is_none() && is_library(file) {
+                let key = (name.to_owned(), file_name(file).to_owned());
+                self.private.entry(key).or_default().push(file.clone());
+            }
+        }
         if held {
             self.held.insert(name.to_owned(), files);
         }
@@ -166,6 +174,11 @@ fn library_directory(file: &str) -> Option<bool> {
         "usr/lib32" => Some(false),
         _ => None,
     }
+}
+
+/// Whether `file` is named as a library is.
+fn is_library(file: &str) -> bool {
+    file_name(file).contains(".so.") || Path::new(file).extension().is_some_and(|e| e == "so")
 }
 
 fn file_name(path: &str) -> &str {
@@ -346,6 +359,26 @@ struct Library {
     owner: Option<String>,
 }
 
+/// What the loader loads with a file.
+#[derive(Default)]
+struct Loaded {
+    libraries: Vec<Library>,
+    /// The sonames not found.
+    missing: BTreeSet<String>,
+}
+
+impl Loaded {
+    /// Whether every library `object` names itself is found.
+    fn has_all_of(&self, object: &Object) -> bool {
+        !object.links.iter().any(|link| self.missing.contains(link))
+    }
+
+    fn provides(&self, symbol: &str) -> bool {
+        let mut objects = self.libraries.iter().filter_map(|l| l.object.as_ref());
+        objects.any(|object| object.defines(symbol))
+    }
+}
+
 /// A library's soname, and whether it is of 64 bits.
 type Soname = (String, bool);
 
@@ -356,15 +389,43 @@ struct World<'a> {
     installing: BTreeMap<&'a str, &'a str>,
     /// The names of what each of those says it needs.
     depends: BTreeMap<&'a str, &'a [String]>,
+    /// The files of each of those.
+    contents: HashMap<&'a str, &'a Contents>,
     /// The packages the update removes.
     removed: &'a BTreeSet<&'a str>,
     /// The libraries that install.
     libraries: HashMap<Soname, Library>,
-    /// Those installed, as they are read.
-    read: RefCell<HashMap<Soname, Option<Arc<Object>>>>,
+    /// Those installed, by path, as they are read.
+    read: RefCell<HashMap<String, Option<Arc<Object>>>>,
 }
 
 impl World<'_> {
+    /// The ELF file installed at `path`, if it is one.
+    fn installed(&self, path: &str) -> Option<Arc<Object>> {
+        let mut read = self.read.borrow_mut();
+        read.entry(path.to_owned())
+            .or_insert_with(|| self.installed.object(path).map(Arc::new))
+            .clone()
+    }
+
+    /// Whether the build of `package` installed now is gone `when`.
+    fn goes(&self, package: &str, when: When) -> bool {
+        when == When::After
+            && (self.installing.contains_key(package) || self.removed.contains(package))
+    }
+
+    /// The library `soname` that `package` keeps in a directory of its own.
+    fn private(&self, package: &str, soname: &str, is_64: bool, when: When) -> Option<Arc<Object>> {
+        if self.goes(package, when) {
+            let contents = self.contents.get(package)?;
+            return contents.library(soname, is_64).map(Arc::clone);
+        }
+        let key = (package.to_owned(), soname.to_owned());
+        let paths = self.installed.private.get(&key).into_iter().flatten();
+        let mut objects = paths.filter_map(|path| self.installed(path));
+        objects.find(|object| object.is_64 == is_64)
+    }
+
     fn library(&self, soname: &str, is_64: bool, when: When) -> Library {
         let key = (soname.to_owned(), is_64);
         if when == When::After
@@ -374,47 +435,51 @@ impl World<'_> {
         }
         let path = library_path(soname, is_64);
         let owner = self.installed.owners.get(&path).cloned();
-        let goes = when == When::After
-            && owner.as_deref().is_some_and(|owner| {
-                self.installing.contains_key(owner) || self.removed.contains(owner)
-            });
-        let object = if goes {
-            None
-        } else {
-            let mut read = self.read.borrow_mut();
-            read.entry(key)
-                .or_insert_with(|| self.installed.object(&path).map(Arc::new))
-                .clone()
-        };
+        let goes = owner.as_deref().is_some_and(|owner| self.goes(owner, when));
+        let object = if goes { None } else { self.installed(&path) };
         Library { object, owner }
     }
 
     /// Every library the loader loads with `object`, a file of the package
-    /// with `contents`, or none when one of them is not found.
-    fn loaded_with(
-        &self,
-        object: &Object,
-        contents: &Contents,
-        when: When,
-    ) -> Option<Vec<Library>> {
+    /// with `contents`.
+    fn loaded_with(&self, object: &Object, contents: &Contents, when: When) -> Loaded {
         let mut seen: BTreeSet<String> = BTreeSet::new();
-        let mut queue: Vec<String> = object.links.clone();
-        let mut loaded = Vec::new();
-        while let Some(soname) = queue.pop() {
+        // Each with the package of the library that links it.
+        let mut queue: Vec<(String, Option<String>)> = object
+            .links
+            .iter()
+            .map(|link| (link.clone(), None))
+            .collect();
+        let mut loaded = Loaded::default();
+        while let Some((soname, linked_by)) = queue.pop() {
             if !seen.insert(soname.clone()) {
                 continue;
             }
-            let library = match contents.library(&soname, object.is_64) {
+            let mut library = match contents.library(&soname, object.is_64) {
                 Some(own) => Library {
                     object: Some(Arc::clone(own)),
                     owner: None,
                 },
                 None => self.library(&soname, object.is_64, when),
             };
-            queue.extend(library.object.as_ref()?.links.iter().cloned());
-            loaded.push(library);
+            if library.object.is_none()
+                && let Some(package) = linked_by
+                && let Some(private) = self.private(&package, &soname, object.is_64, when)
+            {
+                library = Library {
+                    object: Some(private),
+                    owner: Some(package),
+                };
+            }
+            let Some(found) = &library.object else {
+                loaded.missing.insert(soname);
+                continue;
+            };
+            let links = found.links.iter().cloned();
+            queue.extend(links.map(|link| (link, library.owner.clone())));
+            loaded.libraries.push(library);
         }
-        Some(loaded)
+        loaded
     }
 
     /// The version of `package` once the update is done.
@@ -456,15 +521,16 @@ impl World<'_> {
     }
 
     /// The installed package with another version of the library `soname`,
-    /// if one has any.
+    /// if one has any: one held back before one kept for old programs.
     fn other_version(&self, soname: &str, is_64: bool) -> Option<&str> {
         let (stem, _) = soname.split_once(".so.")?;
         let prefix = library_path(&format!("{stem}.so."), is_64);
         self.installed
             .owners
             .iter()
-            .find(|(path, _)| path.starts_with(&prefix))
+            .filter(|(path, _)| path.starts_with(&prefix))
             .map(|(_, owner)| owner.as_str())
+            .max_by_key(|owner| (self.is_held(owner), *owner))
     }
 }
 
@@ -494,6 +560,11 @@ pub(super) fn check(
         depends: packages
             .iter()
             .map(|package| (package.name.as_str(), package.depends.as_slice()))
+            .collect(),
+        contents: packages
+            .iter()
+            .map(|package| package.name.as_str())
+            .zip(&contents)
             .collect(),
         removed,
         libraries: libraries(packages, &contents),
@@ -582,7 +653,8 @@ fn lacked_by_installing(
         // only recommended.
         let must_start = || {
             before.as_ref().map_or(object.program, |before| {
-                world.loaded_with(before, contents, When::Now).is_some()
+                let now = world.loaded_with(before, contents, When::Now);
+                now.has_all_of(before)
             })
         };
         let known = found.needs.len();
@@ -632,6 +704,14 @@ fn lacked_by_installing(
         if found.needs.len() > known {
             continue;
         }
+        if let Some(before) = &before
+            && let Some(soname) = missing_beneath(world, contents, object, before)
+        {
+            for owner in world.held_under(&package.name) {
+                found.newer(world, path, &soname, owner);
+            }
+            continue;
+        }
         if let Some((symbol, owners)) =
             unresolved(world, package, contents, object, before.as_ref())
         {
@@ -653,6 +733,24 @@ fn lacked_by_installing(
     found.needs
 }
 
+/// A library that one of those `object`, a program, links would not find,
+/// where every one of the build `before` did. One new to the machine is
+/// held to nothing for itself.
+fn missing_beneath(
+    world: &World<'_>,
+    contents: &Contents,
+    object: &Object,
+    before: &Object,
+) -> Option<String> {
+    if !object.program {
+        return None;
+    }
+    let after = world.loaded_with(object, contents, When::After);
+    let now = world.loaded_with(before, contents, When::Now);
+    let mut new = after.missing.difference(&now.missing);
+    new.find(|soname| !object.links.contains(soname)).cloned()
+}
+
 /// A symbol `object`, from a package that installs, would find in none of
 /// its libraries, and the packages a newer build of which may have it.
 /// Asked only of a file whose build installed finds all of its own, or of
@@ -665,8 +763,12 @@ fn unresolved(
     object: &Object,
     before: Option<&Object>,
 ) -> Option<(String, BTreeSet<String>)> {
-    let loaded = world.loaded_with(object, contents, When::After)?;
+    let loaded = world.loaded_with(object, contents, When::After);
+    if !loaded.has_all_of(object) {
+        return None;
+    }
     let held: BTreeSet<&String> = loaded
+        .libraries
         .iter()
         .filter_map(|library| library.owner.as_ref())
         .filter(|owner| world.is_held(owner))
@@ -677,16 +779,10 @@ fn unresolved(
     let (symbol, library) = object
         .uses
         .iter()
-        .find(|(symbol, _)| !loaded.iter().any(|library| provides(library, symbol)))?;
+        .find(|(symbol, _)| !loaded.provides(symbol))?;
     let resolved = |before: &Object| {
-        world
-            .loaded_with(before, contents, When::Now)
-            .is_some_and(|loaded| {
-                before
-                    .uses
-                    .keys()
-                    .all(|symbol| loaded.iter().any(|library| provides(library, symbol)))
-            })
+        let loaded = world.loaded_with(before, contents, When::Now);
+        before.uses.keys().all(|symbol| loaded.provides(symbol))
     };
     if !before.map_or(object.program, resolved) {
         return None;
@@ -719,13 +815,6 @@ fn unresolved(
     Some((symbol.clone(), owners))
 }
 
-fn provides(library: &Library, symbol: &str) -> bool {
-    library
-        .object
-        .as_ref()
-        .is_some_and(|object| object.defines(symbol))
-}
-
 /// What the files of `package`, installed and held back, have now and would
 /// lack: each needs the build the update replaces.
 fn lacked_by_held(world: &World<'_>, package: &str, contents: &Contents) -> Vec<Unprovided> {
@@ -735,10 +824,7 @@ fn lacked_by_held(world: &World<'_>, package: &str, contents: &Contents) -> Vec<
     let mut found = Found::new(package, version);
     for (path, object) in &contents.objects {
         let mut replaced = Vec::new();
-        for library in world
-            .loaded_with(object, contents, When::Now)
-            .unwrap_or_default()
-        {
+        for library in world.loaded_with(object, contents, When::Now).libraries {
             if let Some(owner) = &library.owner
                 && let Some(version) = world.installing.get(owner.as_str())
             {
@@ -768,14 +854,8 @@ fn lacked_by_held(world: &World<'_>, package: &str, contents: &Contents) -> Vec<
                     .map(|node| format!("{node} of {soname}"))
             });
             let lacks = lacks.or_else(|| {
-                let after = after.as_ref()?;
-                object
-                    .uses
-                    .keys()
-                    .find(|symbol| {
-                        before.defines(symbol)
-                            && !after.iter().any(|library| provides(library, symbol))
-                    })
+                let mut uses = object.uses.keys();
+                uses.find(|symbol| before.defines(symbol) && !after.provides(symbol))
                     .map(|symbol| format!("{symbol} of {owner}"))
             });
             if let Some(lacks) = lacks {
@@ -915,10 +995,36 @@ mod tests {
         /// or with `args`, another.
         fn caller(&self, function: &str, library: &[u8], args: &[&str]) -> Vec<u8> {
             fs::write(self.dir.path().join("linked.so"), library).unwrap();
-            let main = if args.is_empty() { "main" } else { "caller" };
+            let main = if args.contains(&"-shared") {
+                "caller"
+            } else {
+                "main"
+            };
             let source =
                 format!("int {function}(void); int {main}(void) {{ return {function}(); }}");
             self.compile(&source, "", &[args, &["linked.so"]].concat())
+        }
+
+        /// The library `soname`, which exports `caller` and links `library`.
+        fn linking(&self, soname: &str, function: &str, library: &[u8]) -> Vec<u8> {
+            let soname = format!("-Wl,-soname,{soname}");
+            self.caller(function, library, &["-shared", "-fPIC", &soname])
+        }
+
+        /// A program calling a function from each of two libraries.
+        fn program(&self, calls: [(&str, &[u8]); 2]) -> Vec<u8> {
+            let mut source = String::from("int main(void) { return 0");
+            for (function, _) in calls {
+                write!(source, " + {function}()").unwrap();
+            }
+            source.push_str("; }");
+            for (n, (function, library)) in calls.into_iter().enumerate() {
+                source.insert_str(0, &format!("int {function}(void);\n"));
+                fs::write(self.dir.path().join(format!("linked{n}.so")), library).unwrap();
+            }
+            // Those that these link are not there to be found.
+            let lax = "-Wl,--unresolved-symbols=ignore-in-shared-libs";
+            self.compile(&source, "", &["linked0.so", "linked1.so", lax])
         }
 
         fn install(&mut self, name: &str, version: &str, held: bool, files: &[Contents<'_>]) {
@@ -996,6 +1102,9 @@ mod tests {
     }
 
     const LIBRARY: &str = "usr/lib/libthing.so.1";
+
+    /// Links a program to a library whose own are not there to be found.
+    const LAX: &[&str] = &["-Wl,--unresolved-symbols=ignore-in-shared-libs"];
 
     #[test]
     fn a_program_built_with_a_newer_library_than_stays_needs_it() {
@@ -1098,6 +1207,131 @@ mod tests {
             bench.needs("meta", "thing");
 
             assert_eq!(bench.found(), ["app 2-1: thing>1-1, for libextra.so.1"]);
+        }
+    }
+
+    /// As libproxy, which keeps one in a directory only it looks in.
+    #[test]
+    fn a_library_with_a_private_one_hides_nothing() {
+        const PRIVATE: &str = "usr/lib/proxy/libbackend-1.so";
+        // What the new program has of `thing`, or none when it is the one
+        // held back, and what is found.
+        for (soname, function, needs) in [
+            (
+                "libthing.so.1",
+                Some("new"),
+                "app 2-1: thing>1-1, for new of thing",
+            ),
+            (
+                "libthing.so.2",
+                Some("new"),
+                "app 2-1: thing>1-1, for libthing.so.2",
+            ),
+            (
+                "libthing.so.2",
+                None,
+                "app 1-1: thing<2-1, for libthing.so.1",
+            ),
+        ] {
+            let mut bench = Bench::new();
+            let private = bench.library("libbackend-1.so", &[("", "backend")]);
+            let proxy = bench.linking("libproxy.so.1", "backend", &private);
+            let old = bench.library("libthing.so.1", &[("", "old")]);
+            let new = bench.library(soname, &[("", "old"), ("", "new")]);
+            let before = bench.program([("caller", &proxy), ("old", &old)]);
+            let files = [("usr/lib/libproxy.so.1", proxy.clone()), (PRIVATE, private)];
+            bench.install("proxy", "1-1", false, &files);
+            bench.install("thing", "1-1", function.is_some(), &[(LIBRARY, old)]);
+            bench.install("app", "1-1", function.is_none(), &[("usr/bin/app", before)]);
+            if let Some(function) = function {
+                let program = bench.program([("caller", &proxy), (function, &new)]);
+                bench.installing("app", "2-1", &[("usr/bin/app", program)]);
+            } else {
+                bench.installing("thing", "2-1", &[("usr/lib/libthing.so.2", new)]);
+            }
+
+            assert_eq!(bench.found(), [needs]);
+        }
+    }
+
+    /// One that only its own package could find, or none.
+    #[test]
+    fn a_library_missing_already_hides_nothing_and_is_let_be() {
+        for (function, needs) in [
+            ("old", &[][..]),
+            ("new", &["app 2-1: thing>1-1, for new of thing"]),
+        ] {
+            let mut bench = Bench::new();
+            let nowhere = bench.library("libnowhere.so.1", &[("", "nowhere")]);
+            let proxy = bench.linking("libproxy.so.1", "nowhere", &nowhere);
+            let old = bench.library("libthing.so.1", &[("", "old")]);
+            let new = bench.library("libthing.so.1", &[("", "old"), ("", "new")]);
+            let before = bench.program([("caller", &proxy), ("old", &old)]);
+            let program = bench.program([("caller", &proxy), (function, &new)]);
+            bench.install("proxy", "1-1", false, &[("usr/lib/libproxy.so.1", proxy)]);
+            bench.install("thing", "1-1", true, &[(LIBRARY, old)]);
+            bench.install("app", "1-1", false, &[("usr/bin/app", before)]);
+            bench.installing("app", "2-1", &[("usr/bin/app", program)]);
+            bench.installing[0].depends = vec!["thing".to_owned()];
+
+            assert_eq!(bench.found(), needs);
+        }
+    }
+
+    /// As libpulse, whose private library is named for its version.
+    #[test]
+    fn a_private_library_that_changes_its_name_is_not_missing() {
+        let mut bench = Bench::new();
+        let files = |version: u32| {
+            let name = format!("libcommon-{version}.so");
+            let private = bench.library(&name, &[("", "common")]);
+            let pulse = bench.linking("libpulse.so.0", "common", &private);
+            (format!("usr/lib/pulse/{name}"), private, pulse)
+        };
+        let (old_path, old, before) = files(17);
+        let (new_path, new, after) = files(18);
+        let program = bench.caller("caller", &before, LAX);
+        let path = "usr/lib/libpulse.so.0";
+        bench.install("pulse", "17-1", false, &[(path, before), (&old_path, old)]);
+        bench.install("thing", "1-1", true, &[]);
+        bench.install("app", "1-1", false, &[("usr/bin/app", program.clone())]);
+        bench.installing("pulse", "18-1", &[(path, after), (&new_path, new)]);
+        bench.installing("app", "2-1", &[("usr/bin/app", program)]);
+        bench.installing[1].depends = vec!["thing".to_owned()];
+
+        assert_eq!(bench.found(), [""; 0]);
+    }
+
+    #[test]
+    fn a_library_missing_beneath_a_new_one_is_found() {
+        let mut bench = Bench::new();
+        let extra = bench.library("libextra.so.1", &[("", "extra")]);
+        let old = bench.library("libcore.so.1", &[("", "caller")]);
+        let new = bench.linking("libcore.so.2", "extra", &extra);
+        let before = bench.caller("caller", &old, &[]);
+        let program = bench.caller("caller", &new, LAX);
+        bench.install("thing", "1-1", true, &[]);
+        bench.install("core", "1-1", false, &[("usr/lib/libcore.so.1", old)]);
+        bench.install("app", "1-1", false, &[("usr/bin/app", before)]);
+        bench.installing("core", "2-1", &[("usr/lib/libcore.so.2", new)]);
+        bench.installing("app", "2-1", &[("usr/bin/app", program)]);
+        bench.installing[0].depends = vec!["thing".to_owned()];
+        bench.installing[1].depends = vec!["core".to_owned()];
+
+        assert_eq!(bench.found(), ["app 2-1: thing>1-1, for libextra.so.1"]);
+    }
+
+    #[test]
+    fn the_build_held_back_is_the_one_to_have_a_newer_library() {
+        for (kept, held) in [("a-old", "thing"), ("z-old", "thing")] {
+            let mut bench = Bench::new();
+            let new = bench.library("libthing.so.3", &[("", "new")]);
+            let program = bench.caller("new", &new, &[]);
+            bench.install(kept, "1-1", false, &[(LIBRARY, Vec::new())]);
+            bench.install(held, "1-1", true, &[("usr/lib/libthing.so.2", Vec::new())]);
+            bench.installing("app", "2-1", &[("usr/bin/app", program)]);
+
+            assert_eq!(bench.found(), ["app 2-1: thing>1-1, for libthing.so.3"]);
         }
     }
 

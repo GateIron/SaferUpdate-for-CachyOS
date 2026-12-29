@@ -10,7 +10,9 @@
 use crate::atomic;
 use crate::plan::ForeignUpdate;
 use crate::planner::Pending;
+use alpm::vercmp;
 use serde::{Deserialize, Serialize};
+use std::cmp::Ordering;
 use std::collections::BTreeSet;
 use std::io;
 use std::path::Path;
@@ -26,7 +28,7 @@ pub struct LearnedNeed {
     pub dependency: String,
 }
 
-/// Everything learned of the builds installed or offered.
+/// Everything learned of the builds installed or that may install.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct Learned {
@@ -79,13 +81,25 @@ impl Learned {
     }
 
     /// Has each build in `pending` and `updates` depend on what was learned
-    /// of it, and forgets what was learned of builds neither offered nor
-    /// installed any more.
+    /// of it, and forgets what was learned of builds that are neither
+    /// installed nor may install any more.
     pub(crate) fn apply(&mut self, pending: &mut Pending, updates: &mut [ForeignUpdate]) {
         self.needs.retain(|need| {
             let is_of = |name: &str, version: &str| name == need.package && version == need.version;
             let mut found = false;
+            // What an update adds to the machine is among none of these.
+            let mut new = true;
             for offer in &mut pending.offers {
+                if offer.package.name == need.package {
+                    new = false;
+                    // The archive may have it, from before the one offered.
+                    found |= offer.installed.as_ref().is_some_and(|installed| {
+                        vercmp(need.version.as_str(), installed.version.as_str())
+                            == Ordering::Greater
+                            && vercmp(need.version.as_str(), offer.package.version.as_str())
+                                == Ordering::Less
+                    });
+                }
                 if is_of(&offer.package.name, &offer.package.version) {
                     offer.relations.depends.push(need.dependency.clone());
                     found = true;
@@ -98,18 +112,20 @@ impl Learned {
                 }
             }
             for kept in &mut pending.kept {
+                new &= kept.name != need.package;
                 if is_of(&kept.name, &kept.build.version) {
                     kept.build.depends.push(need.dependency.clone());
                     found = true;
                 }
             }
             for update in &mut *updates {
+                new &= update.name != need.package;
                 if is_of(&update.name, &update.version) {
                     update.depends.push(need.dependency.clone());
                     found = true;
                 }
             }
-            found
+            found || new
         });
     }
 }

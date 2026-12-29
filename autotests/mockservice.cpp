@@ -109,6 +109,7 @@ void MockService::reset()
     m_countdownEnds = 0;
     m_restartNeeded = false;
     m_updatesItself = false;
+    m_asks = false;
     m_settingsProblem.clear();
     propertiesChanged({{u"CountdownEnds"_s, m_countdownEnds}, {u"RestartNeeded"_s, m_restartNeeded}, {u"SettingsProblem"_s, m_settingsProblem}});
 }
@@ -203,6 +204,16 @@ void MockService::finish(const QString &error)
     setState(u"idle"_s);
 }
 
+void MockService::setAsks(bool asks)
+{
+    m_asks = asks;
+}
+
+void MockService::answer()
+{
+    m_bus.send(m_asking.createReply());
+}
+
 void MockService::refuseNext(const QString &errorName)
 {
     m_refusal = errorName;
@@ -248,7 +259,13 @@ void MockService::InstallSetAside(const QString &shown)
 
 void MockService::Install(const QString &picked)
 {
-    if (admit(u"Install(%1)"_s.arg(named(picked)))) {
+    if (!admit(u"Install(%1)"_s.arg(named(picked)))) {
+        return;
+    }
+    if (m_asks) {
+        setDelayedReply(true);
+        m_asking = message();
+    } else {
         begin(u"updating"_s);
     }
 }

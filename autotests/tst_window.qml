@@ -249,16 +249,26 @@ TestCase {
         compare(kwin.checkState, Qt.Unchecked);
     }
 
+    function isIn(item, root) {
+        while (item && item !== root) {
+            item = item.parent;
+        }
+        return item === root;
+    }
+
     function test_theListFollowsTheKeyboard() {
         waitForPlan("many-held.plan.json");
         const flickable = window.pageStack.currentItem.flickable;
         scrollTo(item("allBox")).forceActiveFocus(Qt.TabFocusReason);
         const inSight = () => {
             const focused = window.activeFocusItem;
+            if (!isIn(focused, flickable.contentItem)) {
+                return true;
+            }
             const top = focused.mapToItem(flickable, 0, 0).y;
             return top >= 0 && top + focused.height <= flickable.height;
         };
-        for (const key of [Qt.Key_Tab, Qt.Key_Backtab]) {
+        for (const key of [Qt.Key_Tab, Qt.Key_Backtab, Qt.Key_Backtab]) {
             for (let press = 0; press < 40; ++press) {
                 keyClick(key, key === Qt.Key_Backtab ? Qt.ShiftModifier : Qt.NoModifier);
                 verify(inSight(), press + ": " + window.activeFocusItem);

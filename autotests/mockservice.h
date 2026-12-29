@@ -70,6 +70,9 @@ public:
     Q_INVOKABLE void finish(const QString &error = {});
     // Whether UpdateItself finds a newer release, and so runs until finish().
     Q_INVOKABLE void setUpdatesItself(bool updates);
+    // Whether Install waits for a password, until answer().
+    Q_INVOKABLE void setAsks(bool asks);
+    Q_INVOKABLE void answer();
     // The next call fails with this D-Bus error.
     Q_INVOKABLE void refuseNext(const QString &errorName);
 
@@ -118,8 +121,10 @@ private:
     qulonglong m_countdownEnds = 0;
     bool m_restartNeeded = false;
     bool m_updatesItself = false;
+    bool m_asks = false;
     QString m_settingsProblem;
     QStringList m_calls;
     QString m_refusal;
     QDBusMessage m_running;
+    QDBusMessage m_asking;
 };

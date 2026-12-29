@@ -69,6 +69,26 @@ private Q_SLOTS:
         QTRY_COMPARE_WITH_TIMEOUT(ranWith(), u"[]"_s, 1500);
     }
 
+    void anInstallThatAsksForAPasswordIsNotCutOff()
+    {
+        QVERIFY(QFile::remove(installed()));
+        QVERIFY(QFile::copy(QStringLiteral(INSTALLING_TRAY), installed()));
+        m_mock->setUpdatesItself(true);
+        m_mock->setAsks(true);
+        start({});
+        QTRY_COMPARE_WITH_TIMEOUT(m_mock->calls(), (QStringList{u"UpdateItself"_s, u"Install()"_s}), 15000);
+        replace();
+
+        m_mock->finish();
+
+        QTest::qWait(2500);
+        QCOMPARE(ranWith(), QString());
+
+        m_mock->answer();
+
+        QTRY_COMPARE(ranWith(), u"[]"_s);
+    }
+
     void aBuildInstalledWithTheWindowClosedRunsInTheTray()
     {
         start({u"--tray"_s});

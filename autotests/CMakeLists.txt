@@ -45,5 +45,10 @@ ecm_add_test(relaunchtest.cpp
     TEST_NAME relaunchtest
     LINK_LIBRARIES mockservice Qt::Test
 )
-target_compile_definitions(relaunchtest PRIVATE TRAY="$<TARGET_FILE:saferupdate-tray>")
-add_dependencies(relaunchtest saferupdate-tray)
+add_executable(installingtray installingtray.cpp)
+target_link_libraries(installingtray PRIVATE SaferUpdateTrayDesktop)
+target_compile_definitions(relaunchtest PRIVATE
+    TRAY="$<TARGET_FILE:saferupdate-tray>"
+    INSTALLING_TRAY="$<TARGET_FILE:installingtray>"
+)
+add_dependencies(relaunchtest saferupdate-tray installingtray)

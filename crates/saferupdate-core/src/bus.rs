@@ -87,6 +87,11 @@ mod client {
         #[zbus(allow_interactive_auth)]
         fn install_set_aside(&self, shown: &str) -> zbus::Result<()>;
 
+        /// Installs now the updates a person `picked`, and no other, as a
+        /// JSON list of them as the plan gave them.
+        #[zbus(allow_interactive_auth)]
+        fn install(&self, picked: &str) -> zbus::Result<()>;
+
         /// What runs.
         #[zbus(property)]
         fn state(&self) -> zbus::Result<String>;

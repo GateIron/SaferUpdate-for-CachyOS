@@ -13,7 +13,7 @@ use alpm_utils::depends::{satisfies_dep, satisfies_provide};
 use jiff::Timestamp;
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 use std::{fmt, io};
@@ -55,6 +55,11 @@ pub struct Plan {
     /// before these were listed has none.
     #[serde(default)]
     foreign: Vec<ForeignEntry>,
+    /// The updates that install together or not at all, or are released
+    /// together, in order of their first package's name. A plan from before
+    /// these were listed has none.
+    #[serde(default)]
+    sets: Vec<Set>,
     /// The news items that ask for manual steps and have not been
     /// acknowledged: until they are, everything waits. A plan from before
     /// these were listed has none.
@@ -98,9 +103,34 @@ impl Plan {
             archived,
             removals,
             foreign,
+            sets: Vec::new(),
             news,
             warnings: Vec::new(),
         }
+    }
+
+    /// This plan, with what picking each update by hand comes with, by its
+    /// name, and the `sets` they are in.
+    pub(crate) fn with_picking(
+        mut self,
+        mut picking: BTreeMap<String, Picking>,
+        sets: Vec<Set>,
+    ) -> Self {
+        let packages = self
+            .packages
+            .iter_mut()
+            .map(|entry| (&entry.package.name, &mut entry.picking));
+        let foreign = self
+            .foreign
+            .iter_mut()
+            .map(|entry| (&entry.update.name, &mut entry.picking));
+        for (name, entry) in packages.chain(foreign) {
+            if let Some(picking) = picking.remove(name) {
+                *entry = picking;
+            }
+        }
+        self.sets = sets;
+        self
     }
 
     /// Every package the upgrade would change, by name.
@@ -156,6 +186,13 @@ impl Plan {
     pub fn gateiron_installs(&self) -> impl Iterator<Item = &ForeignUpdate> {
         self.foreign_installs()
             .filter(|update| update.origin == Origin::GateIron)
+    }
+
+    /// The updates that install together or not at all, or are released
+    /// together.
+    #[must_use]
+    pub fn sets(&self) -> &[Set] {
+        &self.sets
     }
 
     /// The news items that ask for manual steps and have not been
@@ -243,6 +280,42 @@ impl Plan {
             .collect()
     }
 
+    /// Every reason only a person's approval lifts, with the update it holds:
+    /// also of those that wait for something else first.
+    #[must_use]
+    pub fn approvable(&self) -> Vec<Held> {
+        let packages = self.packages.iter().map(|entry| {
+            let package = &entry.package;
+            (
+                &package.name,
+                &package.version,
+                &entry.status,
+                &entry.picking,
+            )
+        });
+        let foreign = self.foreign.iter().map(|entry| {
+            let update = &entry.update;
+            (&update.name, &update.version, &entry.status, &entry.picking)
+        });
+        packages
+            .chain(foreign)
+            .flat_map(|(name, version, status, picking)| {
+                let main = match status {
+                    Status::Hold { reason } => Some(reason),
+                    Status::Install => None,
+                };
+                main.into_iter()
+                    .chain(&picking.also)
+                    .filter(|reason| reason.may_be_approved())
+                    .map(|reason| Held {
+                        name: name.clone(),
+                        version: version.clone(),
+                        reason: reason.clone(),
+                    })
+            })
+            .collect()
+    }
+
     /// Writes the plan to `path`, whole or not at all.
     ///
     /// # Errors
@@ -264,6 +337,34 @@ pub struct PlanEntry {
     /// Whether it installs.
     #[serde(flatten)]
     pub status: Status,
+    /// What picking it by hand comes with.
+    #[serde(flatten)]
+    pub picking: Picking,
+}
+
+/// What picking an update by hand comes with.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Picking {
+    /// Whether a person may pick it though it waits. A plan from before this
+    /// was listed lets none be.
+    #[serde(default)]
+    pub may_be_picked: bool,
+    /// The other updates it needs, by name, each of which installs with it.
+    #[serde(default)]
+    pub needs: BTreeSet<String>,
+    /// Why else it waits, besides its `reason`.
+    #[serde(default)]
+    pub also: Vec<HoldReason>,
+}
+
+/// Updates that install together or not at all, or are released together.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Set {
+    /// What they are all built from, or the group they are released in, when
+    /// that is one.
+    pub name: Option<String>,
+    /// Their names, in order: two at least.
+    pub packages: Vec<String>,
 }
 
 /// One package that a full upgrade would install.
@@ -669,9 +770,32 @@ pub enum HoldReason {
         /// What is wrong.
         problem: Unsigned,
     },
+    /// A person picked what installs, and not this, which waits for nothing
+    /// else.
+    NotPicked,
 }
 
 impl HoldReason {
+    /// Whether it waits only because another package does.
+    #[must_use]
+    pub fn follows(&self) -> bool {
+        self.waits_for().is_some() || matches!(self, Self::HeldDependency { .. })
+    }
+
+    /// The package it waits for, when it waits only because that one does.
+    #[must_use]
+    pub fn waits_for(&self) -> Option<&str> {
+        match self {
+            Self::SameSource { waits_for }
+            | Self::SameGroup { waits_for, .. }
+            | Self::DependsOnHeld { waits_for, .. }
+            | Self::NeededByHeld { waits_for, .. }
+            | Self::EverythingWaits { waits_for }
+            | Self::BuildNeedsHeld { waits_for, .. } => Some(waits_for),
+            _ => None,
+        }
+    }
+
     /// Whether a person may install it though it waits: what the AUR has
     /// that waits until it can be trusted, and what would remove a package
     /// the machine may have a use for.
@@ -936,6 +1060,7 @@ impl fmt::Display for HoldReason {
                 write!(f, "building it needs {missing}, which is missing")
             }
             Self::UnsignedRelease { problem } => write!(f, "{problem}"),
+            Self::NotPicked => write!(f, "it was not selected"),
         }
     }
 }
@@ -1191,4 +1316,7 @@ pub struct ForeignEntry {
     /// Whether it installs.
     #[serde(flatten)]
     pub status: Status,
+    /// What picking it by hand comes with.
+    #[serde(flatten)]
+    pub picking: Picking,
 }

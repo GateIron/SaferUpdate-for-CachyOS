@@ -28,11 +28,12 @@ use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use jiff::{Timestamp, ToSpan};
 use saferupdate_core::Error;
+use saferupdate_core::offered::FirstOffered;
 use saferupdate_core::plan::{
     ArchivedBuild, Change, HoldReason, Need, PendingUpgrade, Plan, Status,
 };
 use saferupdate_core::planner::{
-    self, Attempt, InstalledBuild, Kept, Local, Offer, PackageManager, Pending, Relations,
+    self, Attempt, InstalledBuild, Kept, Local, Offer, PackageManager, Pending, Pick, Relations,
     Replacement, Satisfiers, Standing,
 };
 use saferupdate_core::rules::Rules;
@@ -48,6 +49,7 @@ pub struct Night {
     pub at: Timestamp,
     pub plan: Plan,
     pub installed: BTreeMap<String, String>,
+    pub first_offered: FirstOffered,
 }
 
 impl Night {
@@ -116,6 +118,7 @@ pub fn replay(corpus: &Corpus, rules: &Rules, nights: &[Timestamp]) -> Vec<Night
             Night {
                 at,
                 plan,
+                first_offered: local.first_offered.clone(),
                 installed: installed
                     .iter()
                     .map(|(name, build)| ((*name).to_owned(), build.version.clone()))
@@ -123,6 +126,45 @@ pub fn replay(corpus: &Corpus, rules: &Rules, nights: &[Timestamp]) -> Vec<Night
             }
         })
         .collect()
+}
+
+/// The plan on `night`, one of `year` under `rules`, when a person picks
+/// `picks`.
+pub fn picked(corpus: &Corpus, rules: &Rules, year: &[Night], at: usize, picks: Vec<Pick>) -> Plan {
+    let everything_else = everything_else(&year.iter().map(|night| night.at).collect::<Vec<_>>());
+    let packages: Vec<&Package> = corpus
+        .packages
+        .iter()
+        .chain(std::iter::once(&everything_else))
+        .collect();
+    let night = &year[at];
+    let before: BTreeMap<&str, &Build> = packages
+        .iter()
+        .filter_map(|package| {
+            let version = match at.checked_sub(1) {
+                Some(before) => year[before].installed.get(&package.name)?,
+                None => &newest(package, night.at)?.version,
+            };
+            let build = package.builds.iter().find(|b| b.version == *version)?;
+            Some((package.name.as_str(), build))
+        })
+        .collect();
+    let mut local = Local {
+        picks: Some(picks),
+        first_offered: night.first_offered.clone(),
+        ..Local::default()
+    };
+    plan(
+        rules,
+        pending(&packages, &before, night.at),
+        Recorded {
+            corpus,
+            at: night.at,
+        },
+        &mut Nothing,
+        &mut local,
+        night.at,
+    )
 }
 
 /// The name and version of each build `plan` installs, from the

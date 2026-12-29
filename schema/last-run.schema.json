@@ -824,6 +824,19 @@
             "kind",
             "problem"
           ]
+        },
+        {
+          "description": "A person picked what installs, and not this, which waits for nothing else.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "not_picked"
+            }
+          },
+          "required": [
+            "kind"
+          ]
         }
       ]
     },

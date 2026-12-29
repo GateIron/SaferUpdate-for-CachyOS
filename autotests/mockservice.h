@@ -83,6 +83,7 @@ public Q_SLOTS:
     void TestMirrors();
     void AcknowledgeNews(const QStringList &ids);
     void InstallSetAside(const QString &shown);
+    void Install(const QString &picked);
     QString Finish();
     bool Discard();
     void RevertSettings();

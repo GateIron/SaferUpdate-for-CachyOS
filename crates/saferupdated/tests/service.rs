@@ -334,6 +334,8 @@ fn every_method_asks_polkit_for_its_own_action_about_the_caller() {
     assert_eq!(error_name(service.test_mirrors()), denied);
     assert_eq!(error_name(service.acknowledge_news(&["id"])), denied);
     assert_eq!(error_name(service.install_set_aside("[]")), denied);
+    let picks = r#"[{"name": "editor", "version": "2-1"}]"#;
+    assert_eq!(error_name(service.install(picks)), denied);
 
     let asked = running.system.asked();
     let actions: Vec<&str> = asked.iter().map(|asked| asked.action.as_str()).collect();
@@ -350,6 +352,7 @@ fn every_method_asks_polkit_for_its_own_action_about_the_caller() {
             "com.gateiron.saferupdate.test-mirrors",
             "com.gateiron.saferupdate.acknowledge-news",
             "com.gateiron.saferupdate.install-set-aside",
+            "com.gateiron.saferupdate.update",
         ]
     );
     let me = running.client.unique_name().unwrap().as_str().to_owned();
@@ -973,6 +976,80 @@ fn assert_in_throwaway_container() {
         container && rustix::process::geteuid().is_root(),
         "this test installs packages, as root in a throwaway container only"
     );
+}
+
+/// One picked update of the plan kept for `sandbox`, as the window sends it.
+fn picked(sandbox: &Sandbox, name: &str) -> serde_json::Value {
+    let plan = Plan::read(&sandbox.target.plan()).unwrap();
+    let held = plan.approvable().into_iter().find(|held| held.name == name);
+    let held = held.unwrap_or_else(|| panic!("{name} waits for approval"));
+    serde_json::json!({"name": held.name, "version": held.version, "reasons": [held.reason]})
+}
+
+#[test]
+fn picking_asks_for_approval_only_when_something_needs_it() {
+    let sandbox = editor_sandbox();
+    keep_plan(&sandbox, "held.plan.json", now());
+    let running = Running::idle(Policy::Deny);
+    let ordinary = serde_json::json!({"name": "editor", "version": "2-1"});
+    let waits = picked(&sandbox, "example-helper");
+
+    for picks in [vec![ordinary.clone()], vec![ordinary, waits]] {
+        let picks = serde_json::Value::from(picks).to_string();
+        assert!(running.service().install(&picks).is_err());
+    }
+    assert!(running.service().install("[]").is_err());
+
+    let asked = running.system.asked();
+    let asked: Vec<&str> = asked.iter().map(|asked| asked.action.as_str()).collect();
+    assert_eq!(
+        asked,
+        [
+            "com.gateiron.saferupdate.update",
+            "com.gateiron.saferupdate.install-set-aside",
+        ]
+    );
+}
+
+#[test]
+fn a_pick_approved_as_it_no_longer_waits_installs_nothing() {
+    let sandbox = editor_sandbox();
+    let running = Running::updating(&sandbox, 30, &[]);
+    keep_plan(&sandbox, "held.plan.json", now());
+    let mut pick = picked(&sandbox, "example-helper");
+    pick["version"] = "0-1".into();
+
+    let installs = running
+        .service()
+        .install(&serde_json::json!([pick]).to_string());
+
+    match installs {
+        Err(zbus::Error::MethodError(name, Some(message), _)) => {
+            assert_eq!(name.as_str(), "org.freedesktop.DBus.Error.InvalidArgs");
+            assert_eq!(message, "this changed since you saw it: example-helper");
+        }
+        other => panic!("refused as changed, but gave {other:?}"),
+    }
+}
+
+#[test]
+#[ignore = "installs packages: root in a throwaway container only"]
+fn only_what_was_picked_installs() {
+    assert_in_throwaway_container();
+    let sandbox = editor_sandbox();
+    let running = Running::updating(&sandbox, 60, &[]);
+    let service = running.service();
+    service.check().unwrap();
+    let install = |name: &str, version: &str| {
+        let picks = serde_json::json!([{"name": name, "version": version}]);
+        service.install(&picks.to_string()).unwrap();
+        serde_json::from_str::<LastRun>(&service.last_run().unwrap()).unwrap()
+    };
+
+    assert_eq!(install("other", "1-1").outcome, Outcome::NothingToInstall);
+    assert_eq!(sandbox.installed("editor").as_deref(), Some("1-1"));
+    assert_eq!(install("editor", "2-1").outcome, Outcome::Installed);
+    assert_eq!(sandbox.installed("editor").as_deref(), Some("2-1"));
 }
 
 /// The window's held plan sets two aside; approving them runs an update,

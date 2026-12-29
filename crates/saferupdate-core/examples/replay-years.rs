@@ -615,7 +615,10 @@ impl Findings {
             println!("{day} removes: {name}: {because}");
         }
         let mut stays = BTreeMap::new();
-        for PlanEntry { package, status } in plan.packages() {
+        for PlanEntry {
+            package, status, ..
+        } in plan.packages()
+        {
             let Status::Hold { reason } = status else {
                 continue;
             };

@@ -59,6 +59,14 @@
         "$ref": "#/$defs/Removal"
       }
     },
+    "sets": {
+      "description": "The updates that install together or not at all, or are released together, in order of their first package's name. A plan from before these were listed has none.",
+      "type": "array",
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/Set"
+      }
+    },
     "warnings": {
       "description": "What could not be checked or honoured while planning, for a person to read. A plan from before these were listed has none.",
       "type": "array",
@@ -148,6 +156,14 @@
       "description": "An update to a foreign package, and what is decided for it.",
       "type": "object",
       "properties": {
+        "also": {
+          "description": "Why else it waits, besides its `reason`.",
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/HoldReason"
+          }
+        },
         "base": {
           "description": "The source package it is built from, which names its repository in the AUR.",
           "type": "string",
@@ -180,9 +196,23 @@
           ],
           "default": null
         },
+        "may_be_picked": {
+          "description": "Whether a person may pick it though it waits. A plan from before this was listed lets none be.",
+          "type": "boolean",
+          "default": false
+        },
         "name": {
           "description": "The package's name.",
           "type": "string"
+        },
+        "needs": {
+          "description": "The other updates it needs, by name, each of which installs with it.",
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "uniqueItems": true
         },
         "origin": {
           "description": "Where the update comes from.",
@@ -975,6 +1005,19 @@
             "kind",
             "problem"
           ]
+        },
+        {
+          "description": "A person picked what installs, and not this, which waits for nothing else.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "not_picked"
+            }
+          },
+          "required": [
+            "kind"
+          ]
         }
       ]
     },
@@ -1190,6 +1233,14 @@
       "description": "One package the upgrade would change, and what is decided for it.",
       "type": "object",
       "properties": {
+        "also": {
+          "description": "Why else it waits, besides its `reason`.",
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/HoldReason"
+          }
+        },
         "build_date": {
           "description": "When that version was built, in seconds since the Unix epoch.",
           "type": "integer",
@@ -1201,9 +1252,23 @@
           "format": "uint64",
           "minimum": 0
         },
+        "may_be_picked": {
+          "description": "Whether a person may pick it though it waits. A plan from before this was listed lets none be.",
+          "type": "boolean",
+          "default": false
+        },
         "name": {
           "description": "The package's name.",
           "type": "string"
+        },
+        "needs": {
+          "description": "The other updates it needs, by name, each of which installs with it.",
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "uniqueItems": true
         },
         "replaces": {
           "description": "The installed packages it replaces, which are removed when it installs.",
@@ -1416,6 +1481,29 @@
         "name",
         "version",
         "because"
+      ]
+    },
+    "Set": {
+      "description": "Updates that install together or not at all, or are released together.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "description": "What they are all built from, or the group they are released in, when that is one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "packages": {
+          "description": "Their names, in order: two at least.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "packages"
       ]
     },
     "Unsigned": {

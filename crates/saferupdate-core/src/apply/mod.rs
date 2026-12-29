@@ -47,7 +47,7 @@ use crate::plan::{
     Change, ForeignChange, ForeignUpdate, HoldReason, Missing, Need, Plan, PlanEntry, Rebuild,
     Status,
 };
-use crate::planner::{self, Local};
+use crate::planner::{self, Local, Pick};
 use crate::record::{self, Changes, Held, LastRun, Outcome, Removed, Review};
 use crate::rules::Rules;
 use crate::sources::{Acknowledged, Aur, AurPackage, Maintainers, Seen, Sources};
@@ -364,6 +364,7 @@ pub struct Update<'a> {
     cancel: Cancel,
     reporter: Reporter,
     approved: Vec<Held>,
+    picks: Option<Vec<Pick>>,
 }
 
 impl<'a> Update<'a> {
@@ -376,6 +377,7 @@ impl<'a> Update<'a> {
             cancel: Cancel::new(),
             reporter: Reporter::default(),
             approved: Vec::new(),
+            picks: None,
         }
     }
 
@@ -384,6 +386,13 @@ impl<'a> Update<'a> {
     #[must_use]
     pub fn with_approved(mut self, approved: Vec<Held>) -> Self {
         self.approved = approved;
+        self
+    }
+
+    /// Installs what a person `picked`, and nothing else.
+    #[must_use]
+    pub fn with_picks(mut self, picked: Vec<Pick>) -> Self {
+        self.picks = Some(picked);
         self
     }
 
@@ -602,6 +611,7 @@ struct Run<'u> {
     cancel: &'u Cancel,
     reporter: &'u Reporter,
     approved: &'u [Held],
+    picks: Option<&'u [Pick]>,
     shared: Arc<Mutex<Shared>>,
     /// The plan, once made.
     plan: Option<Plan>,
@@ -629,6 +639,7 @@ impl<'u> Run<'u> {
             cancel: &update.cancel,
             reporter: &update.reporter,
             approved: &update.approved,
+            picks: update.picks.as_deref(),
             shared: Shared::new(update.reporter.clone()),
             plan: None,
             log: None,
@@ -725,6 +736,7 @@ impl<'u> Run<'u> {
                 .err()
                 .map(|&missing| HoldReason::NoBuilder { missing }),
             approved: self.approved.to_vec(),
+            picks: self.picks.map(<[Pick]>::to_vec),
         };
         let mut plan = planner::plan(&mut pacman, rules, sources, &mut local, SystemTime::now())?;
         if let Err(error) = local.maintainers.save(&target.maintainers()) {

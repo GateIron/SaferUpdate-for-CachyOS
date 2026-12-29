@@ -5,7 +5,8 @@ SPDX-License-Identifier: GPL-3.0-or-later
 -->
 <!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
  "https://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
-<!-- One action for each method of com.gateiron.SaferUpdate1. Root is always
+<!-- One action for each method of com.gateiron.SaferUpdate1, but for Install,
+     which asks for update or install-set-aside. Root is always
      allowed, which is how the timers run them. Whoever may start an
      operation may cancel it without being asked again. -->
 <policyconfig>

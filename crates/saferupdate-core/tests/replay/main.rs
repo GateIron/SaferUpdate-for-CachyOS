@@ -26,7 +26,8 @@ use jiff::Timestamp;
 use jiff::civil::{Date, date};
 use machine::{EVERYTHING_ELSE, Night, nights, replay};
 use recorded::ARCHIVED_BUILDS;
-use saferupdate_core::plan::{HoldReason, Status};
+use saferupdate_core::plan::{HoldReason, Plan, Status};
+use saferupdate_core::planner::Pick;
 use saferupdate_core::rules::Rules;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
@@ -115,6 +116,71 @@ fn decisions(year: &[Night]) -> String {
         waiting = now;
     }
     text
+}
+
+/// With what it needs and the rest of its set, and nothing else.
+#[test]
+fn what_can_be_picked_installs_the_first_night_it_waits() {
+    let mut seen = BTreeSet::new();
+    let mut tried = 0;
+    for (at, night) in YEAR.iter().enumerate() {
+        for entry in night.plan.packages() {
+            let package = &entry.package;
+            let waits = entry.status != Status::Install;
+            if !waits || !seen.insert((&package.name, &package.version)) {
+                continue;
+            }
+            let together = with_what_it_needs(&night.plan, &package.name);
+            let picks = together
+                .iter()
+                .map(|name| Pick {
+                    name: (*name).to_owned(),
+                    version: night.plan.package(name).unwrap().package.version.clone(),
+                })
+                .collect();
+            let plan = machine::picked(&CORPUS, &Rules::default(), &YEAR, at, picks);
+            let installs = |name: &str| plan.package(name).unwrap().status == Status::Install;
+            let case = format!(
+                "{}: {} {}, picked with {together:?}",
+                night.date(),
+                package.name,
+                package.version
+            );
+            assert_eq!(
+                installs(&package.name),
+                entry.picking.may_be_picked,
+                "{case}"
+            );
+            for other in plan.packages().iter().map(|entry| &*entry.package.name) {
+                let expected = together.contains(other);
+                let installs = installs(other);
+                assert!(!installs || expected, "{other} installs on {case}");
+                assert!(
+                    installs || !expected || !entry.picking.may_be_picked,
+                    "{other} waits on {case}"
+                );
+            }
+            tried += 1;
+        }
+    }
+    assert!(tried > 500, "only {tried} were tried");
+}
+
+/// `name` with the updates `plan` says must install with it.
+fn with_what_it_needs<'p>(plan: &'p Plan, name: &'p str) -> BTreeSet<&'p str> {
+    let mut together = BTreeSet::new();
+    let mut queue = vec![name];
+    while let Some(name) = queue.pop() {
+        if !together.insert(name) {
+            continue;
+        }
+        let entry = plan.package(name).unwrap();
+        queue.extend(entry.picking.needs.iter().map(String::as_str));
+        let sets = plan.sets().iter().map(|set| &set.packages);
+        let set = sets.filter(|set| set.iter().any(|member| member == name));
+        queue.extend(set.flatten().map(String::as_str));
+    }
+    together
 }
 
 /// pacman offers a package only in a newer build than the one installed,

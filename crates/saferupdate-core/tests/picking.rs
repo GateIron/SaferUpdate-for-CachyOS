@@ -1,0 +1,551 @@
+// SPDX-FileCopyrightText: 2026 GateIron, LLC
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! What a person can pick, and what installs when they do, on small made-up
+//! machines, through the real libalpm.
+
+mod support;
+
+use saferupdate_core::plan::{HoldReason, Missing, Picking, Plan, Status};
+use saferupdate_core::planner::{Local, Pick};
+use saferupdate_core::record::Held;
+use saferupdate_core::rules::Rules;
+use saferupdate_core::sources::{Maintainers, Seen};
+use std::collections::BTreeSet;
+use support::{
+    CREATED, MAINTAINER, Machine, Pkg, Recorded, days_ago, foreign, holds, installs, names, pkg,
+};
+
+const DAY: i64 = 86_400;
+
+fn pick(name: &str, version: &str) -> Pick {
+    Pick {
+        name: name.to_owned(),
+        version: version.to_owned(),
+    }
+}
+
+/// The plan for `machine` when a person picked `picks`, by name and version.
+fn picked_from(machine: &Machine, sources: &mut Recorded, picks: &[(&str, &str)]) -> Plan {
+    let mut local = Local {
+        picks: Some(picks.iter().map(|(name, at)| pick(name, at)).collect()),
+        ..Local::default()
+    };
+    machine.plan_settled(&Rules::default(), sources, &mut local)
+}
+
+fn picked(machine: &Machine, picks: &[(&str, &str)]) -> Plan {
+    picked_from(machine, &mut Recorded::new(), picks)
+}
+
+/// What a plan says of picking `name`.
+fn picking<'p>(plan: &'p Plan, name: &str) -> &'p Picking {
+    &plan.package(name).expect("it is in the plan").picking
+}
+
+/// What `name` needs of the other updates.
+fn needs(plan: &Plan, name: &str) -> Vec<String> {
+    picking(plan, name).needs.iter().cloned().collect()
+}
+
+/// The names of the updates in each set, after the set's own.
+fn sets(plan: &Plan) -> Vec<(Option<&str>, Vec<&str>)> {
+    plan.sets()
+        .iter()
+        .map(|set| {
+            let packages = set.packages.iter().map(String::as_str).collect();
+            (set.name.as_deref(), packages)
+        })
+        .collect()
+}
+
+fn upgraded(from: &[Pkg], to: impl IntoIterator<Item = Pkg>) -> Machine {
+    Machine::new()
+        .installed(from.iter().cloned())
+        .repo("extra", to)
+}
+
+#[test]
+fn only_what_was_picked_installs() {
+    let machine = upgraded(
+        &[pkg("editor", "1-1"), pkg("shell", "1-1")],
+        [pkg("editor", "2-1"), pkg("shell", "2-1")],
+    );
+
+    let plan = picked(&machine, &[("editor", "2-1")]);
+
+    installs(&plan, "editor");
+    assert_eq!(holds(&plan, "shell"), &HoldReason::NotPicked);
+}
+
+/// systemd begins a new series, and an app names it.
+fn new_systemd() -> Machine {
+    upgraded(
+        &[
+            pkg("systemd", "262-1"),
+            pkg("systemd-libs", "262-1").base("systemd"),
+            pkg("app", "1-1"),
+        ],
+        [
+            pkg("systemd", "263-1")
+                .depends("systemd-libs=263")
+                .built(days_ago(2)),
+            pkg("systemd-libs", "263-1")
+                .base("systemd")
+                .provides("systemd-libs=263")
+                .built(days_ago(2)),
+            pkg("app", "2-1").depends("systemd"),
+        ],
+    )
+}
+
+#[test]
+fn a_wait_ends_for_the_build_picked() {
+    let recommended = new_systemd().plan();
+    assert!(matches!(
+        holds(&recommended, "systemd"),
+        HoldReason::NewSeries { .. }
+    ));
+    assert!(picking(&recommended, "systemd").may_be_picked);
+
+    let picks = [("systemd", "263-1"), ("systemd-libs", "263-1")];
+    let plan = picked(&new_systemd(), &picks);
+
+    installs(&plan, "systemd");
+    installs(&plan, "systemd-libs");
+    assert_eq!(holds(&plan, "app"), &HoldReason::NotPicked);
+}
+
+#[test]
+fn a_build_newer_than_the_one_picked_waits_as_it_would_have() {
+    let picks = [("systemd", "262.9-1"), ("systemd-libs", "262.9-1")];
+
+    let plan = picked(&new_systemd(), &picks);
+
+    assert!(matches!(
+        holds(&plan, "systemd"),
+        HoldReason::NewSeries { .. }
+    ));
+}
+
+#[test]
+fn a_newer_build_of_one_that_was_ready_installs() {
+    let machine = upgraded(&[pkg("editor", "1-1")], [pkg("editor", "3-1")]);
+
+    installs(&picked(&machine, &[("editor", "2-1")]), "editor");
+}
+
+/// By itself it waits with what it is built on, as any build of it might
+/// use what only that has.
+#[test]
+fn an_app_installs_without_what_it_is_built_on_when_the_installed_build_does() {
+    assert!(matches!(
+        holds(&new_systemd().plan(), "app"),
+        HoldReason::DependsOnHeld { .. }
+    ));
+
+    let plan = picked(&new_systemd(), &[("app", "2-1")]);
+
+    installs(&plan, "app");
+    assert!(matches!(
+        holds(&plan, "systemd"),
+        HoldReason::NewSeries { .. }
+    ));
+}
+
+#[test]
+fn what_holds_everything_back_holds_no_one_who_picks() {
+    let machine = upgraded(
+        &[pkg("glibc", "2.43-1"), pkg("editor", "1-1")],
+        [
+            pkg("glibc", "2.44-1").built(days_ago(1)),
+            pkg("editor", "2-1").depends("glibc"),
+        ],
+    );
+    let recommended = machine.plan();
+    assert!(matches!(
+        holds(&recommended, "editor"),
+        HoldReason::EverythingWaits { .. }
+    ));
+    assert!(picking(&recommended, "editor").may_be_picked);
+
+    installs(&picked(&machine, &[("editor", "2-1")]), "editor");
+}
+
+/// Each is shown with the other, so neither says it waits for it.
+#[test]
+fn the_rest_of_its_set_is_no_reason_an_update_waits() {
+    let machine = upgraded(
+        &[
+            pkg("driver", "1-1"),
+            pkg("driver-utils", "1-1").base("driver"),
+        ],
+        [
+            pkg("driver", "2-1").depends("driver-utils=2"),
+            pkg("driver-utils", "2-1")
+                .base("driver")
+                .depends("driver>=2"),
+        ],
+    )
+    .ignoring("driver")
+    .ignoring("driver-utils");
+
+    let plan = machine.plan();
+
+    assert_eq!(
+        sets(&plan),
+        [(Some("driver"), vec!["driver", "driver-utils"])]
+    );
+    assert_eq!(picking(&plan, "driver").also, []);
+    assert_eq!(picking(&plan, "driver-utils").also, []);
+}
+
+fn kernel(version: &str) -> [Pkg; 2] {
+    [
+        pkg("linux-a", version).kernel(),
+        pkg("linux-a-headers", version)
+            .base("linux-a")
+            .depends("linux-a"),
+    ]
+}
+
+fn new_kernel() -> Machine {
+    Machine::new()
+        .installed(kernel("7.3.8-1"))
+        .installed([pkg("editor", "1-1")])
+        .repo(
+            "cachyos-v3",
+            kernel("7.4.0-3")
+                .map(|package| package.built(days_ago(1)))
+                .into_iter()
+                .chain([pkg("editor", "2-1")]),
+        )
+}
+
+const KERNEL: [(&str, &str); 2] = [("linux-a", "7.4.0-3"), ("linux-a-headers", "7.4.0-3")];
+
+#[test]
+fn a_kernel_reported_not_to_boot_cannot_be_picked() {
+    let mut reported = Recorded::new().issue(900, "linux-a 7.4.0-3 does not boot");
+    let recommended = new_kernel().plan_with(&Rules::default(), &mut reported);
+    let reason = holds(&recommended, "linux-a").clone();
+    assert!(matches!(reason, HoldReason::ReportedBootBuild { .. }));
+    assert!(!picking(&recommended, "linux-a").may_be_picked);
+    assert!(!picking(&recommended, "linux-a-headers").may_be_picked);
+
+    let plan = picked_from(&new_kernel(), &mut reported, &KERNEL);
+
+    assert_eq!(holds(&plan, "linux-a"), &reason);
+}
+
+/// By itself the tool needs only the kernel installed.
+#[test]
+fn what_is_built_on_a_locked_update_can_still_be_picked() {
+    let mut reported = Recorded::new().issue(900, "linux-a 7.4.0-3 does not boot");
+    let machine = new_kernel()
+        .installed([pkg("tool", "1-1")])
+        .repo("extra", [pkg("tool", "2-1").depends("linux-a")]);
+    let recommended = machine.plan_with(&Rules::default(), &mut reported);
+    assert!(matches!(
+        holds(&recommended, "tool"),
+        HoldReason::DependsOnHeld { .. }
+    ));
+    assert!(picking(&recommended, "tool").may_be_picked);
+
+    let plan = picked_from(&machine, &mut reported, &[("tool", "2-1")]);
+
+    installs(&plan, "tool");
+}
+
+#[test]
+fn an_archived_build_installs_only_when_picked() {
+    let archive = || {
+        Recorded::new()
+            .archived("cachyos-v3", "linux-a", "7.4.0-1", days_ago(16), &[])
+            .archived(
+                "cachyos-v3",
+                "linux-a-headers",
+                "7.4.0-1",
+                days_ago(16),
+                &["linux-a"],
+            )
+    };
+    let archived = |picks: &[(&str, &str)]| {
+        let plan = picked_from(&new_kernel(), &mut archive(), picks);
+        let waits = matches!(plan.package("linux-a").unwrap().status, Status::Hold { .. });
+        (plan.archived().len(), waits, plan.warnings().to_vec())
+    };
+    let older = [("linux-a", "7.4.0-1"), ("linux-a-headers", "7.4.0-1")];
+
+    assert_eq!(archived(&older), (2, true, Vec::new()));
+    assert_eq!(archived(&[("editor", "2-1")]), (0, true, Vec::new()));
+    assert_eq!(archived(&KERNEL), (0, false, Vec::new()));
+    let (count, _, warnings) = archived(&older[..1]);
+    assert_eq!(count, 0, "a kernel does not install without its headers");
+    assert_eq!(
+        warnings,
+        ["linux-a 7.4.0-1 does not fit what else was selected, and was left out"]
+    );
+}
+
+#[test]
+fn updates_that_need_one_another_are_a_set() {
+    let machine = upgraded(
+        &[
+            pkg("library", "1-1").provides("liblibrary.so=1-64"),
+            pkg("app", "1-1").depends("liblibrary.so=1-64"),
+            pkg("tool", "1-1").depends("library"),
+        ],
+        [
+            pkg("library", "2-1").provides("liblibrary.so=2-64"),
+            pkg("app", "1-2").depends("liblibrary.so=2-64"),
+            pkg("tool", "2-1").depends("library"),
+        ],
+    );
+
+    let plan = machine.plan();
+
+    assert_eq!(needs(&plan, "library"), ["app"]);
+    assert_eq!(needs(&plan, "app"), ["library"]);
+    assert_eq!(needs(&plan, "tool"), names(&[]));
+    assert_eq!(sets(&plan), [(None, vec!["app", "library"])]);
+}
+
+#[test]
+fn an_update_that_needs_a_newer_build_than_installed_says_so() {
+    let machine = upgraded(
+        &[pkg("library", "1-1"), pkg("app", "1-1")],
+        [
+            pkg("library", "2-1"),
+            pkg("app", "2-1").depends("library>=2"),
+        ],
+    );
+
+    let plan = machine.plan();
+
+    assert_eq!(needs(&plan, "app"), ["library"]);
+    assert_eq!(needs(&plan, "library"), names(&[]));
+    assert_eq!(sets(&plan), []);
+    let alone = picked(&machine, &[("app", "2-1")]);
+    assert!(matches!(
+        holds(&alone, "app"),
+        HoldReason::DependsOnHeld { waits_for, .. } if waits_for == "library"
+    ));
+}
+
+#[test]
+fn a_set_is_named_for_its_source_or_the_group_it_is_released_in() {
+    let framework = |name: &str, version: &str| pkg(name, version).group("kf6");
+    let machine = upgraded(
+        &[
+            pkg("jpeg", "1-1"),
+            pkg("lib32-jpeg", "1-1"),
+            pkg("jpeg-docs", "1-1").base("jpeg"),
+            framework("kio", "6.32.0-1"),
+            framework("ki18n", "6.32.0-1"),
+        ],
+        [
+            pkg("jpeg", "2-1")
+                .depends("jpeg-docs=2")
+                .provides("jpeg-any=2"),
+            pkg("jpeg-docs", "2-1")
+                .base("jpeg")
+                .depends("lib32-jpeg>=2"),
+            pkg("lib32-jpeg", "2-1").depends("jpeg-any=2"),
+            framework("kio", "6.33.0-1"),
+            framework("ki18n", "6.33.0-1"),
+        ],
+    );
+
+    assert_eq!(
+        sets(&machine.plan()),
+        [
+            (Some("jpeg"), vec!["jpeg", "jpeg-docs", "lib32-jpeg"]),
+            (Some("kf6"), vec!["ki18n", "kio"]),
+        ]
+    );
+}
+
+/// `tool`, from the AUR and built elsewhere, on probation there, and built
+/// on a library that begins a new series.
+fn tool_waiting_twice() -> (Machine, Recorded, Local) {
+    let machine = Machine::new()
+        .installed([
+            pkg("tool", "1-1"),
+            pkg("systemd", "262-1"),
+            pkg("editor", "1-1"),
+        ])
+        .repo(
+            "extra",
+            [
+                pkg("systemd", "263-1").built(days_ago(2)),
+                pkg("editor", "2-1"),
+            ],
+        );
+    let recorded = Recorded::new()
+        .in_aur("tool", "2-1", &["systemd"], &[])
+        .pushed("tool", CREATED - DAY);
+    let seen = Seen {
+        maintainer: Some(MAINTAINER.to_owned()),
+        comaintainers: BTreeSet::new(),
+        version: "1-1".to_owned(),
+        rebuilt: None,
+        changed: None,
+        probation: Some(CREATED - 30 * DAY),
+        record_lost: None,
+    };
+    let local = Local {
+        maintainers: Maintainers {
+            packages: [("tool".to_owned(), seen)].into(),
+            ..Maintainers::default()
+        },
+        ..Local::default()
+    };
+    (machine, recorded, local)
+}
+
+#[test]
+fn every_reason_an_update_waits_is_given() {
+    let (machine, mut recorded, mut local) = tool_waiting_twice();
+
+    let plan = machine.plan_settled(&Rules::default(), &mut recorded, &mut local);
+
+    let tool = foreign(&plan, "tool");
+    assert!(matches!(
+        tool.status,
+        Status::Hold {
+            reason: HoldReason::OnProbation { .. }
+        }
+    ));
+    assert_eq!(
+        tool.picking.also,
+        [HoldReason::DependsOnHeld {
+            waits_for: "systemd".to_owned(),
+            dependency: "systemd".to_owned(),
+        }]
+    );
+    assert!(tool.picking.may_be_picked);
+}
+
+/// Approving it lifted only one of its two reasons once.
+#[test]
+fn an_update_that_waits_twice_installs_when_picked_and_approved() {
+    let (machine, mut recorded, mut local) = tool_waiting_twice();
+    let plan = machine.plan_settled(&Rules::default(), &mut recorded, &mut local);
+    let Status::Hold { reason } = foreign(&plan, "tool").status.clone() else {
+        panic!("it waits");
+    };
+    local.picks = Some(vec![pick("tool", "2-1")]);
+
+    let unapproved = machine.plan_settled(&Rules::default(), &mut recorded, &mut local);
+    local.approved = vec![Held {
+        name: "tool".to_owned(),
+        version: "2-1".to_owned(),
+        reason: reason.clone(),
+    }];
+    let approved = machine.plan_settled(&Rules::default(), &mut recorded, &mut local);
+
+    assert_eq!(foreign(&unapproved, "tool").status, Status::Hold { reason });
+    assert_eq!(foreign(&approved, "tool").status, Status::Install);
+    assert_eq!(holds(&approved, "editor"), &HoldReason::NotPicked);
+}
+
+#[test]
+fn what_cannot_be_built_here_cannot_be_picked() {
+    let (machine, mut recorded, mut local) = tool_waiting_twice();
+    local.unbuildable = Some(HoldReason::NoBuilder {
+        missing: Missing::Account,
+    });
+
+    let plan = machine.plan_settled(&Rules::default(), &mut recorded, &mut local);
+
+    assert!(!foreign(&plan, "tool").picking.may_be_picked);
+}
+
+#[test]
+fn a_library_brings_the_build_again_of_what_needs_it() {
+    let machine = Machine::new()
+        .installed([
+            pkg("systemd", "262-1").provides("libudev.so=1-64"),
+            pkg("gcc", "15-1"),
+            pkg("app", "1-1").depends("libudev.so=1-64"),
+        ])
+        .repo(
+            "extra",
+            [
+                pkg("systemd", "263-1")
+                    .provides("libudev.so=2-64")
+                    .built(days_ago(2)),
+                pkg("gcc", "15-1"),
+            ],
+        );
+    let aur = || Recorded::new().in_aur("app", "1-1", &["libudev.so"], &["gcc"]);
+    let recommended = machine.plan_with(&Rules::default(), &mut aur());
+    assert_eq!(recommended.foreign(), [], "it is not built again yet");
+    assert_eq!(needs(&recommended, "systemd"), names(&[]));
+
+    let plan = picked_from(&machine, &mut aur(), &[("systemd", "263-1")]);
+
+    installs(&plan, "systemd");
+    assert_eq!(foreign(&plan, "app").status, Status::Install);
+}
+
+/// The player's upgrade removes `codec`, which was installed for itself.
+fn player_changes_codec() -> Machine {
+    Machine::new()
+        .installed([pkg("player", "1-1").depends("codec"), pkg("codec", "1-1")])
+        .repo(
+            "extra",
+            [
+                pkg("player", "2-1").depends("codec-ng"),
+                pkg("codec-ng", "1-1").conflicts("codec"),
+                pkg("codec", "1-1"),
+            ],
+        )
+}
+
+#[test]
+fn what_would_remove_a_package_installs_when_picked_and_approved() {
+    let plan = player_changes_codec().plan();
+    let reason = holds(&plan, "player").clone();
+    assert!(matches!(reason, HoldReason::InTheWay { .. }));
+    assert!(picking(&plan, "player").may_be_picked);
+    let mut local = Local {
+        picks: Some(vec![pick("player", "2-1")]),
+        ..Local::default()
+    };
+    let settle = |local: &mut Local| {
+        player_changes_codec().plan_settled(&Rules::default(), &mut Recorded::new(), local)
+    };
+
+    assert_eq!(holds(&settle(&mut local), "player"), &reason);
+    local.approved = vec![Held {
+        name: "player".to_owned(),
+        version: "2-1".to_owned(),
+        reason,
+    }];
+    let approved = settle(&mut local);
+
+    installs(&approved, "player");
+    assert_eq!(approved.removals().len(), 1);
+}
+
+#[test]
+fn what_no_choice_would_install_says_why() {
+    let machine = upgraded(
+        &[pkg("glibc", "2.43-1"), pkg("app", "1-1")],
+        [
+            pkg("glibc", "2.44-1").built(days_ago(1)),
+            pkg("app", "2-1").depends("gone"),
+        ],
+    );
+
+    let plan = machine.plan();
+
+    let app = picking(&plan, "app");
+    assert!(!app.may_be_picked);
+    assert!(matches!(
+        app.also[..],
+        [HoldReason::MissingDependency { .. }]
+    ));
+}

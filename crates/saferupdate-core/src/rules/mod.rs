@@ -20,6 +20,7 @@
 mod boot;
 mod foreign;
 mod graph;
+mod needs;
 mod news;
 mod nvidia;
 mod release;
@@ -27,7 +28,8 @@ mod values;
 mod walkback;
 
 pub(crate) use foreign::foreign;
-pub(crate) use graph::Graph;
+pub(crate) use graph::{Graph, Ties};
+pub(crate) use needs::{needs, sets};
 
 use crate::Error;
 use crate::offered::FirstOffered;
@@ -165,6 +167,26 @@ struct Schedule {
     countdown_seconds: u32,
     /// Days since the last update before a night missed is made up.
     catch_up_days: u32,
+}
+
+/// Who says what installs.
+#[derive(Clone, Copy)]
+pub(crate) enum Deciding<'p> {
+    /// The rules.
+    Rules,
+    /// A person, who picked it, these archived builds, by name and version,
+    /// included. What holds everything back holds only itself then, and
+    /// what needs it.
+    Person(&'p BTreeSet<(String, String)>),
+}
+
+impl Deciding<'_> {
+    pub(crate) fn ties(self) -> Ties {
+        match self {
+            Self::Rules => Ties::BuiltOn,
+            Self::Person(_) => Ties::Needing,
+        }
+    }
 }
 
 /// What the rules decide for an upgrade.
@@ -448,6 +470,7 @@ impl Rules {
     /// since the Unix epoch, besides those `held` already, with each release
     /// out since when `offered` says.
     /// While an item of `news` is unread, everything waits.
+    #[expect(clippy::too_many_arguments, reason = "each is read from elsewhere")]
     pub(crate) fn decide(
         &self,
         graph: &Graph<'_>,
@@ -456,6 +479,7 @@ impl Rules {
         now: i64,
         held: &BTreeMap<String, HoldReason>,
         news: &[NewsItem],
+        deciding: Deciding<'_>,
     ) -> Decisions {
         let now = self.counted_to(now);
         let mut holds = held.clone();
@@ -490,7 +514,7 @@ impl Rules {
             .keys()
             .find(|name| self.releases.holds_everything(name))
             .cloned();
-        if let Some(foundation) = foundation {
+        if let (Deciding::Rules, Some(foundation)) = (deciding, foundation) {
             graph.hold_all(&mut holds, |_| HoldReason::EverythingWaits {
                 waits_for: foundation.clone(),
             });
@@ -501,7 +525,7 @@ impl Rules {
             };
         }
         let expand = |holds: &mut BTreeMap<String, HoldReason>, keeps: &Keeps<'_>| {
-            graph.expand(holds, keeps, |group| self.releases.is_release_group(group));
+            self.expand(graph, holds, keeps, deciding.ties());
         };
         let Some(Ok(issues)) = &issues else {
             // Without the tracker, no build can be shown to have no report.
@@ -523,9 +547,62 @@ impl Rules {
                     issues,
                     offered,
                     now,
+                    picked: match deciding {
+                        Deciding::Rules => None,
+                        Deciding::Person(picked) => Some(picked),
+                    },
                 },
             )
         }
+    }
+
+    /// Adds to `holds` what waits with each package in it, as `ties` says.
+    fn expand(
+        &self,
+        graph: &Graph<'_>,
+        holds: &mut BTreeMap<String, HoldReason>,
+        keeps: &Keeps<'_>,
+        ties: Ties,
+    ) {
+        graph.expand(holds, keeps, ties, |group| self.is_release_group(group));
+    }
+
+    /// Whether the packages of `group` are released together.
+    pub(crate) fn is_release_group(&self, group: &str) -> bool {
+        self.releases.is_release_group(group)
+    }
+
+    /// Every reason each package in `graph` waits on its own account as of
+    /// `now`, whatever waits besides.
+    pub(crate) fn reasons(
+        &self,
+        graph: &Graph<'_>,
+        sources: &mut Sources<'_>,
+        offered: &FirstOffered,
+        now: i64,
+    ) -> Vec<BTreeMap<String, HoldReason>> {
+        let now = self.counted_to(now);
+        let issues = self.boot.read_tracker(graph, sources.tracker);
+        let mut by_rule = vec![BTreeMap::new(); 3];
+        self.nvidia
+            .nominate(graph, sources.hardware, &mut by_rule[0], &mut Vec::new());
+        self.boot
+            .nominate(graph, issues.as_ref(), offered, now, &mut by_rule[1]);
+        self.releases.nominate(graph, offered, now, &mut by_rule[2]);
+        by_rule
+    }
+
+    /// Why `package` would wait with one of `others`, which wait on their own
+    /// account.
+    pub(crate) fn follows(
+        &self,
+        graph: &Graph<'_>,
+        others: &BTreeMap<String, HoldReason>,
+        package: &str,
+    ) -> Option<HoldReason> {
+        let mut holds = others.clone();
+        self.expand(graph, &mut holds, &Keeps::new(), Ties::BuiltOn);
+        holds.remove(package)
     }
 }
 

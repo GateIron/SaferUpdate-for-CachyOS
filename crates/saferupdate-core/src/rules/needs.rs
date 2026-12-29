@@ -1,0 +1,258 @@
+// SPDX-FileCopyrightText: 2026 GateIron, LLC
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! What has to install with each update for it to install at all, which a
+//! person who picks some of them cannot leave out: what its new build needs
+//! that no installed one does for, and what installed would no longer have
+//! what it needs once it installs.
+
+use super::Rules;
+use super::graph::{Build, Graph};
+use crate::plan::{ForeignUpdate, Set};
+use alpm::{Dep, Depend};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+
+/// The other updates each needs, by name.
+pub(crate) type Needs = BTreeMap<String, BTreeSet<String>>;
+
+/// An installed build, and the one offered in its place.
+struct Installed<'g> {
+    name: &'g str,
+    build: &'g Build,
+    offered: Option<&'g Build>,
+}
+
+/// What answers a dependency, installed or offered.
+struct Answers<'g> {
+    graph: &'g Graph<'g>,
+    updates: &'g [ForeignUpdate],
+    /// The installed builds that answer to each name.
+    installed: HashMap<&'g str, Vec<Installed<'g>>>,
+}
+
+impl<'g> Answers<'g> {
+    fn new(graph: &'g Graph<'g>, updates: &'g [ForeignUpdate]) -> Self {
+        let upgraded = graph
+            .nodes()
+            .filter_map(|node| Some((node.name(), node.installed()?, Some(node.offered()))));
+        let kept = graph.kept().map(|(name, build)| (name, build, None));
+        let mut installed: HashMap<&str, Vec<Installed<'g>>> = HashMap::new();
+        for (name, build, offered) in upgraded.chain(kept) {
+            for answers_to in build.names(name) {
+                installed.entry(answers_to).or_default().push(Installed {
+                    name,
+                    build,
+                    offered,
+                });
+            }
+        }
+        Self {
+            graph,
+            updates,
+            installed,
+        }
+    }
+
+    fn installed(&self, dependency: &Dep) -> impl Iterator<Item = &Installed<'g>> {
+        self.installed
+            .get(dependency.name())
+            .into_iter()
+            .flatten()
+            .filter(|installed| installed.build.satisfies(installed.name, dependency))
+    }
+
+    /// The update that has what `dependency` asks for.
+    fn offered(&self, dependency: &Dep) -> Option<&'g str> {
+        self.graph.offered_for(dependency).or_else(|| {
+            let mut answering = self.updates.iter().filter(|u| u.answers(dependency));
+            answering.next().map(|update| update.name.as_str())
+        })
+    }
+
+    /// The update that `dependency` needs: none when what is installed does
+    /// for it, or no update has it.
+    fn needed(&self, dependency: &Dep) -> Option<&'g str> {
+        match self.installed(dependency).next() {
+            Some(_) => None,
+            None => self.offered(dependency),
+        }
+    }
+
+    /// The updates that leave an installed build without `dependency`,
+    /// which it has now.
+    fn breaking(&self, dependency: &Dep) -> Vec<&'g str> {
+        let mut breaking = Vec::new();
+        for installed in self.installed(dependency) {
+            match installed.offered {
+                Some(offered) if !offered.satisfies(installed.name, dependency) => {
+                    breaking.push(installed.name);
+                }
+                _ => return Vec::new(),
+            }
+        }
+        if self.offered(dependency).is_some() {
+            return Vec::new();
+        }
+        breaking
+    }
+}
+
+/// What each update in `graph`, or among the foreign `updates`, needs of
+/// the others.
+pub(crate) fn needs(graph: &Graph<'_>, updates: &[ForeignUpdate]) -> Needs {
+    let answers = Answers::new(graph, updates);
+    let mut needs = Needs::new();
+    let mut add = |update: &str, needed: &str| {
+        if update != needed {
+            let needs = needs.entry(update.to_owned()).or_default();
+            needs.insert(needed.to_owned());
+        }
+    };
+    for node in graph.nodes() {
+        for dependency in node.offered().depends() {
+            if node.offered().satisfies(node.name(), dependency) {
+                continue;
+            }
+            if let Some(needed) = answers.needed(dependency) {
+                add(node.name(), needed);
+            }
+        }
+    }
+    let foreign: HashSet<&str> = updates.iter().map(|update| update.name.as_str()).collect();
+    let upgraded = graph
+        .nodes()
+        .filter_map(|node| Some((node.name(), node.installed()?)))
+        .chain(graph.kept().filter(|(name, _)| foreign.contains(name)));
+    for (name, build) in upgraded {
+        for dependency in build.depends() {
+            for breaks in answers.breaking(dependency) {
+                add(breaks, name);
+            }
+        }
+    }
+    for update in updates {
+        for need in update.needs() {
+            let dependency = Depend::new(need.as_str());
+            if let Some(needed) = answers.needed(&dependency) {
+                add(&update.name, needed);
+            }
+        }
+        let built_for = update.rebuild.as_ref().and_then(|r| r.built_for());
+        if let Some(package) = built_for.filter(|package| graph.offers(package)) {
+            add(package, &update.name);
+            if update.installed() == Some(&update.version) {
+                add(&update.name, package);
+            }
+        }
+    }
+    needs
+}
+
+/// The updates that install together or not at all: those that need one
+/// another, by `needs`, and those built from the same source or released
+/// together.
+pub(crate) fn sets(
+    graph: &Graph<'_>,
+    updates: &[ForeignUpdate],
+    rules: &Rules,
+    needs: &Needs,
+) -> Vec<Set> {
+    let sources: BTreeMap<&str, &str> = graph
+        .nodes()
+        .map(|node| (node.name(), node.base()))
+        .chain(updates.iter().map(|u| (u.name.as_str(), u.base.as_str())))
+        .collect();
+    let groups: BTreeMap<&str, Vec<&str>> = graph
+        .nodes()
+        .map(|node| {
+            let groups = node.offer().relations.groups.iter().map(String::as_str);
+            let released = groups.filter(|group| rules.is_release_group(group));
+            (node.name(), released.collect())
+        })
+        .collect();
+    let mut together = needs.clone();
+    let mut tie = |key: String, name: &str, first: &mut HashMap<String, String>| {
+        let first = first.entry(key).or_insert_with(|| name.to_owned());
+        if first != name {
+            together
+                .entry(name.to_owned())
+                .or_default()
+                .insert(first.clone());
+            together
+                .entry(first.clone())
+                .or_default()
+                .insert(name.to_owned());
+        }
+    };
+    let mut first = HashMap::new();
+    for node in graph.nodes() {
+        tie(format!("source {}", node.base()), node.name(), &mut first);
+        for group in &groups[node.name()] {
+            tie(format!("group {group}"), node.name(), &mut first);
+        }
+    }
+    let reached: BTreeMap<&str, BTreeSet<&str>> = together
+        .keys()
+        .map(|name| (name.as_str(), reached_from(name, &together)))
+        .collect();
+    let mut sets = Vec::new();
+    let mut placed: BTreeSet<&str> = BTreeSet::new();
+    for (&name, reaches) in &reached {
+        if placed.contains(name) {
+            continue;
+        }
+        let set: Vec<&str> = reaches
+            .iter()
+            .copied()
+            .filter(|other| reached.get(other).is_some_and(|back| back.contains(name)))
+            .collect();
+        placed.extend(&set);
+        if set.len() > 1 {
+            sets.push(Set {
+                name: common_name(&set, &sources, &groups),
+                packages: set.into_iter().map(str::to_owned).collect(),
+            });
+        }
+    }
+    sets
+}
+
+/// `start` and everything it needs, and that needs, in `needs`.
+fn reached_from<'n>(start: &'n str, needs: &'n Needs) -> BTreeSet<&'n str> {
+    let mut reached = BTreeSet::from([start]);
+    let mut queue = vec![start];
+    while let Some(name) = queue.pop() {
+        for needed in needs.get(name).into_iter().flatten() {
+            if reached.insert(needed) {
+                queue.push(needed);
+            }
+        }
+    }
+    reached
+}
+
+/// What the packages of `set` are all built from, a 32-bit build of it
+/// counting as the same, or the group they are all released in.
+fn common_name(
+    set: &[&str],
+    sources: &BTreeMap<&str, &str>,
+    groups: &BTreeMap<&str, Vec<&str>>,
+) -> Option<String> {
+    let source = |name: &str| {
+        let source = sources.get(name).copied()?;
+        Some(source.strip_prefix("lib32-").unwrap_or(source))
+    };
+    let first = source(set[0])?;
+    if set.iter().all(|name| source(name) == Some(first)) {
+        return Some(first.to_owned());
+    }
+    let released_in = |group: &&&str| {
+        set.iter().all(|name| {
+            groups
+                .get(name)
+                .is_some_and(|groups| groups.contains(group))
+        })
+    };
+    let group = groups.get(set[0])?.iter().find(released_in)?;
+    Some((*group).to_owned())
+}

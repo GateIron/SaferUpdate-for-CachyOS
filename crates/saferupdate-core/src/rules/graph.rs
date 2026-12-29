@@ -36,6 +36,15 @@ pub(super) struct Node<'a> {
     installed: Option<Build>,
 }
 
+/// What waits with a package that waits, of what depends on it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Ties {
+    /// What is built on it, as [`Graph::ties`] tells.
+    BuiltOn,
+    /// Only what says it needs the new build.
+    Needing,
+}
+
 /// The builds packages that wait keep in place of their installed ones, by
 /// name: older builds from the archive.
 pub(super) type Keeps<'b> = HashMap<&'b str, &'b Build>;
@@ -116,11 +125,12 @@ impl<'a> Graph<'a> {
     /// the same release group), every package whose new build is built on
     /// it, and every package whose upgrade the build it keeps, from `keeps`
     /// or else the installed one, would no longer fit. Each names the
-    /// package it waits for.
+    /// package it waits for. `ties` says which count as built on it.
     pub(super) fn expand(
         &self,
         holds: &mut BTreeMap<String, HoldReason>,
         keeps: &Keeps<'_>,
+        ties: Ties,
         is_release_group: impl Fn(&str) -> bool,
     ) {
         let mut by_base: HashMap<&str, Vec<&Node<'a>>> = HashMap::new();
@@ -173,7 +183,10 @@ impl<'a> Graph<'a> {
                 .names(held.name())
                 .filter_map(|name| dependents.get(name))
                 .flatten()
-                .filter(|(_, dependency)| self.ties(held, dependency, holds, keeps))
+                .filter(|(_, dependency)| match ties {
+                    Ties::BuiltOn => self.ties(held, dependency, holds, keeps),
+                    Ties::Needing => self.needs_new_build(held, dependency, holds, keeps),
+                })
                 .map(|&(node, dependency)| {
                     let reason = HoldReason::DependsOnHeld {
                         waits_for: waits_for(),
@@ -235,26 +248,24 @@ impl<'a> Graph<'a> {
         let by_name = dependency.name() == held.name();
         let modifier = dependency.depmodver();
         let pinned = by_name && matches!(modifier, DepModVer::Eq(_));
-        let kept_satisfies = || match keeps.get(held.name()) {
-            Some(kept) => kept.satisfies(held.name(), dependency),
-            None => held.installed_satisfies(dependency),
-        };
         (by_name || !matches!(modifier, DepModVer::Any))
             && held.offered_satisfies(dependency)
-            && !(pinned && kept_satisfies())
+            && !(pinned && held.kept_satisfies(dependency, keeps))
             && !self.satisfied_without(held, dependency, holds)
     }
 
-    /// Whether `dependency` needs `held`'s new build: neither the build
-    /// installed nor anything else that stays satisfies it.
+    /// Whether `dependency` needs `held`'s new build: neither the build it
+    /// keeps, from `keeps` or else the installed one, nor anything else that
+    /// stays satisfies it.
     pub(super) fn needs_new_build(
         &self,
         held: &Node<'a>,
         dependency: &Dep,
         holds: &BTreeMap<String, HoldReason>,
+        keeps: &Keeps<'_>,
     ) -> bool {
         held.offered_satisfies(dependency)
-            && !held.installed_satisfies(dependency)
+            && !held.kept_satisfies(dependency, keeps)
             && !self.satisfied_without(held, dependency, holds)
     }
 
@@ -284,6 +295,34 @@ impl<'a> Graph<'a> {
             || self.nodes.iter().any(|node| {
                 node.offered_satisfies(dependency) || node.installed_satisfies(dependency)
             })
+    }
+
+    /// Whether the upgrade offers `package`.
+    pub(super) fn offers(&self, package: &str) -> bool {
+        self.nodes
+            .binary_search_by(|node| node.name().cmp(package))
+            .is_ok()
+    }
+
+    /// The package offered whose new build satisfies `dependency`: the one
+    /// of that name before one that provides it.
+    pub(super) fn offered_for(&self, dependency: &Dep) -> Option<&'a str> {
+        let mut answering = self
+            .providers
+            .get(dependency.name())?
+            .iter()
+            .filter_map(|&provider| match provider {
+                Provider::Offered(index) => Some(&self.nodes[index]),
+                Provider::Kept(_) => None,
+            })
+            .filter(|node| node.offered_satisfies(dependency))
+            .map(Node::name);
+        let first = answering.next()?;
+        if first == dependency.name() {
+            return Some(first);
+        }
+        let named = answering.find(|name| *name == dependency.name());
+        Some(named.unwrap_or(first))
     }
 
     /// Whether a package other than `held` satisfies `dependency` with what
@@ -381,6 +420,15 @@ impl<'a> Node<'a> {
 
     fn offered_satisfies(&self, dependency: &Dep) -> bool {
         self.offered.satisfies(self.name(), dependency)
+    }
+
+    /// Whether the build that stays while this one waits, from `keeps` or
+    /// else the installed one, satisfies `dependency`.
+    fn kept_satisfies(&self, dependency: &Dep, keeps: &Keeps<'_>) -> bool {
+        match keeps.get(self.name()) {
+            Some(kept) => kept.satisfies(self.name(), dependency),
+            None => self.installed_satisfies(dependency),
+        }
     }
 
     fn installed_satisfies(&self, dependency: &Dep) -> bool {

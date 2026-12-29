@@ -8,7 +8,8 @@ mod support;
 
 use saferupdate_core::learned::{Learned, LearnedNeed};
 use saferupdate_core::plan::{
-    Change, HoldReason, KeptFor, Need, PendingUpgrade, Plan, PlanEntry, Status, WouldRemove,
+    Change, HoldReason, KeptFor, Need, PendingUpgrade, Picking, Plan, PlanEntry, Status,
+    WouldRemove,
 };
 use saferupdate_core::planner::Local;
 use saferupdate_core::rules::Rules;
@@ -48,6 +49,10 @@ fn a_plain_upgrade_installs() {
                 replaces: Vec::new(),
             },
             status: Status::Install,
+            picking: Picking {
+                may_be_picked: true,
+                ..Picking::default()
+            },
         }]
     );
     let json = serde_json::to_value(&plan).unwrap();

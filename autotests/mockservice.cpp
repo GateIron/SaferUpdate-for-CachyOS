@@ -17,6 +17,16 @@ namespace
 {
 const QString serviceName = u"com.gateiron.SaferUpdate1"_s;
 const QString objectPath = u"/com/gateiron/SaferUpdate1"_s;
+
+// The updates of a JSON list of them, each by its name and version.
+QString named(const QString &updates)
+{
+    QStringList names;
+    for (const QJsonValue &update : QJsonDocument::fromJson(updates.toUtf8()).array()) {
+        names << update[u"name"].toString() + u' ' + update[u"version"].toString();
+    }
+    return names.join(u", ");
+}
 }
 
 MockService::MockService(const QString &address, const QString &dataDir, QObject *parent)
@@ -229,11 +239,14 @@ void MockService::AcknowledgeNews(const QStringList &ids)
 
 void MockService::InstallSetAside(const QString &shown)
 {
-    QStringList names;
-    for (const QJsonValue &held : QJsonDocument::fromJson(shown.toUtf8()).array()) {
-        names << held[u"name"].toString() + u' ' + held[u"version"].toString();
+    if (admit(u"InstallSetAside(%1)"_s.arg(named(shown)))) {
+        begin(u"updating"_s);
     }
-    if (admit(u"InstallSetAside(%1)"_s.arg(names.join(u", ")))) {
+}
+
+void MockService::Install(const QString &picked)
+{
+    if (admit(u"Install(%1)"_s.arg(named(picked)))) {
         begin(u"updating"_s);
     }
 }

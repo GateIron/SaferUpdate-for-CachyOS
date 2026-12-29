@@ -1600,6 +1600,7 @@ pub fn installs<'p>(plan: &'p Plan, name: &str) -> &'p PendingUpgrade {
         Some(PlanEntry {
             package,
             status: Status::Install,
+            ..
         }) => package,
         other => panic!("{name} should install, but the plan has {other:?}"),
     }

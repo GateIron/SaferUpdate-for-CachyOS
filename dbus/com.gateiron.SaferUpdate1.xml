@@ -13,7 +13,7 @@ One operation runs at a time: a method that starts one while another runs
 fails with Error.Busy. An operation's method replies when it ends, so a
 client calls it with no timeout, and follows it meanwhile by the signals.
 Each method is a polkit action, com.gateiron.saferupdate.<method in
-kebab-case>; a call that would need a password and does not allow
+kebab-case>, but for Install, which names its own; a call that would need a password and does not allow
 interactive authorization fails with
 org.freedesktop.DBus.Error.InteractiveAuthorizationRequired, and a refused
 one with org.freedesktop.DBus.Error.AccessDenied.
@@ -91,6 +91,21 @@ Cancel. Both changes come with PropertiesChanged.
          longer waits as shown: what a person approved is what they saw. -->
     <method name="InstallSetAside">
       <arg name="shown" type="s" direction="in"/>
+    </method>
+
+    <!-- Installs now the updates a person picked, and no other, and keeps the
+         record in LastRun. They are given as a JSON list of objects, each
+         the name and version the plan kept gives, and reasons, every one it
+         gives for the update to wait: its own reason, then those in also.
+         None waits for a time. One picked that the plan locks (may_be_picked
+         false), whose version changed since, or that does not fit the rest
+         stays, with a warning in the record. Asks for the action
+         install-set-aside when any reason needs a person's approval, or else
+         update. Fails with org.freedesktop.DBus.Error.InvalidArgs, installing
+         nothing, when the list is empty, or when one approved no longer waits
+         as shown. -->
+    <method name="Install">
+      <arg name="picked" type="s" direction="in"/>
     </method>
 
     <!-- Finishes an update cut short while it installed, by a power cut or

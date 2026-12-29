@@ -30,7 +30,7 @@ use crate::planner::Replacement;
 use crate::sources::{Archive, Issue};
 use alpm::{Dep, vercmp};
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// A boot package that waits, first, with the packages built from the same
 /// source, and what they could install, in order of preference.
@@ -46,6 +46,9 @@ pub(super) struct Known<'k> {
     /// Since when each build offered here has been out.
     pub(super) offered: &'k FirstOffered,
     pub(super) now: i64,
+    /// The archived builds that may install, by name and version, when a
+    /// person picked them.
+    pub(super) picked: Option<&'k BTreeSet<(String, String)>>,
 }
 
 /// An archived build to install in place of the one `node` offers.
@@ -193,7 +196,12 @@ impl BootRules {
             .into_iter()
             .filter(|builds| {
                 let listed = builds[0].published;
-                qualifies(&builds[0].version, listed, listed)
+                let picked = known.picked.is_none_or(|picked| {
+                    builds
+                        .iter()
+                        .all(|build| picked.contains(&(build.name.clone(), build.version.clone())))
+                });
+                picked && qualifies(&builds[0].version, listed, listed)
             });
         choices.extend(qualifying.map(Choice::Archived));
         choices.push(Choice::Stay);

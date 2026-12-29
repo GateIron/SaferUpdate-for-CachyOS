@@ -15,11 +15,14 @@ use futures_lite::future;
 use jiff::ZonedDateTime;
 use jiff::tz::TimeZone;
 use saferupdate_core::apply::{Progress, Step, Target, Update};
-use saferupdate_core::plan::Plan;
+use saferupdate_core::plan::{HoldReason, Plan};
+use saferupdate_core::planner::Pick;
 use saferupdate_core::record::{Held, LastRun, Outcome};
 use saferupdate_core::rules::Rules;
 use saferupdate_core::sources::Acknowledged;
 use saferupdate_core::web::Web;
+use serde::Deserialize;
+use std::collections::BTreeSet;
 use std::fs;
 use std::io;
 use std::path::PathBuf;
@@ -86,7 +89,7 @@ impl Service {
             rules
         };
         let operation = self.begin(State::Updating, &emitter).await?;
-        let installed = self.install(&operation, &emitter, rules, Vec::new()).await;
+        let installed = self.run(&operation, &emitter, rules, |update| update).await;
         self.end(operation, &emitter).await;
         self.check_again(&emitter).await;
         installed.map(drop)
@@ -249,20 +252,41 @@ impl Service {
                 "nothing was named to install".to_owned(),
             ));
         }
-        let rules = self.rules(&emitter).await?;
-        let operation = self.begin(State::Updating, &emitter).await?;
-        // Read once the operation is running, so that no check changes
-        // what waits between this and the update.
-        let target = self.settings.target.clone();
-        let set_aside = blocking::unblock(move || set_aside(&target)).await;
-        let installed = match set_aside.map(|now| changed_since_shown(&approved, &now)) {
-            Ok(None) => self.install(&operation, &emitter, rules, approved).await,
-            Ok(Some(changed)) => Err(changed),
-            Err(error) => Err(error),
+        self.install_shown(&emitter, approved.clone(), |update| {
+            update.with_approved(approved)
+        })
+        .await
+    }
+
+    async fn install(
+        &self,
+        picked: String,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] connection: &Connection,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+    ) -> Result<(), Error> {
+        let picked: Vec<Picked> = serde_json::from_str(&picked).map_err(|error| {
+            Error::InvalidArgs(format!("what was picked cannot be read: {error}"))
+        })?;
+        if picked.is_empty() {
+            return Err(Error::InvalidArgs(
+                "nothing was named to install".to_owned(),
+            ));
+        }
+        let approved: Vec<Held> = picked.iter().flat_map(Picked::approved).collect();
+        // What waits for approval installs only for the reasons named here,
+        // so a caller that leaves one out gains nothing by it.
+        let action = if approved.is_empty() {
+            Action::Update
+        } else {
+            Action::InstallSetAside
         };
-        self.end(operation, &emitter).await;
-        self.check_again(&emitter).await;
-        installed.map(drop)
+        let _call = self.admit(connection, &header, action).await?;
+        let picks = picked.into_iter().map(|picked| picked.pick).collect();
+        self.install_shown(&emitter, approved.clone(), |update| {
+            update.with_approved(approved).with_picks(picks)
+        })
+        .await
     }
 
     #[zbus(out_args("outcome"))]
@@ -579,19 +603,49 @@ impl Service {
         Ok(plan)
     }
 
-    /// Plans and installs by `rules`, with what waited for approval and was
-    /// `approved`, and keeps the record for the `LastRun` property. The plan
-    /// kept before no longer holds once anything installed.
-    async fn install(
+    /// Installs what a person chose, as `choosing` tells the update, unless
+    /// any of what they `approved` no longer waits as it was shown to them.
+    async fn install_shown<C>(
+        &self,
+        emitter: &SignalEmitter<'_>,
+        approved: Vec<Held>,
+        choosing: C,
+    ) -> Result<(), Error>
+    where
+        C: FnOnce(Update<'_>) -> Update<'_> + Send + 'static,
+    {
+        let rules = self.rules(emitter).await?;
+        let operation = self.begin(State::Updating, emitter).await?;
+        // Read once the operation is running, so that no check changes
+        // what waits between this and the update.
+        let target = self.settings.target.clone();
+        let changed =
+            blocking::unblock(move || changed_since_shown(&approved, &set_aside(&target)?)).await;
+        let installed = match changed {
+            Ok(()) => self.run(&operation, emitter, rules, choosing).await,
+            Err(error) => Err(error),
+        };
+        self.end(operation, emitter).await;
+        self.check_again(emitter).await;
+        installed.map(drop)
+    }
+
+    /// Plans and installs by `rules`, with what a person chose as `choosing`
+    /// tells the update, and keeps the record for the `LastRun` property.
+    /// The plan kept before no longer holds once anything installed.
+    async fn run<C>(
         &self,
         operation: &Operation,
         emitter: &SignalEmitter<'_>,
         rules: Rules,
-        approved: Vec<Held>,
-    ) -> Result<Outcome, Error> {
+        choosing: C,
+    ) -> Result<Outcome, Error>
+    where
+        C: FnOnce(Update<'_>) -> Update<'_> + Send + 'static,
+    {
         let record = self
             .work(operation, emitter, rules, |update, web| {
-                update.with_approved(approved).run(web.sources())
+                choosing(update).run(web.sources())
             })
             .await;
         self.recorded(record, emitter).await
@@ -671,7 +725,7 @@ impl Service {
         }
         self.moved_on(operation, State::Updating, emitter).await;
         Ok(
-            match self.install(operation, emitter, rules, Vec::new()).await? {
+            match self.run(operation, emitter, rules, |update| update).await? {
                 Outcome::Installed => "updated",
                 Outcome::Finished => "finished",
                 Outcome::Interrupted => "interrupted",
@@ -746,21 +800,47 @@ fn last_update(target: &Target) -> Option<i64> {
     .flatten()
 }
 
-/// Why what was `shown` cannot be approved, should any of it no longer wait
-/// as shown in what is `now` set aside: an approval holds only for what a
+/// An update a person picked, as `Install` takes it: with why it waits, if
+/// it does.
+#[derive(Deserialize)]
+struct Picked {
+    #[serde(flatten)]
+    pick: Pick,
+    #[serde(default)]
+    reasons: Vec<HoldReason>,
+}
+
+impl Picked {
+    /// What of why it waits only a person's approval lifts.
+    fn approved(&self) -> impl Iterator<Item = Held> {
+        let reasons = self.reasons.iter();
+        reasons
+            .filter(|reason| reason.may_be_approved())
+            .map(|reason| Held {
+                name: self.pick.name.clone(),
+                version: self.pick.version.clone(),
+                reason: reason.clone(),
+            })
+    }
+}
+
+/// Refuses what was `shown` and approved, should any of it no longer wait as
+/// shown in what is `now` set aside: an approval holds only for what a
 /// person saw.
-fn changed_since_shown(shown: &[Held], now: &[Held]) -> Option<Error> {
-    let changed: Vec<&str> = shown
+fn changed_since_shown(shown: &[Held], now: &[Held]) -> Result<(), Error> {
+    let changed: BTreeSet<&str> = shown
         .iter()
         .filter(|held| !now.contains(held))
         .map(|held| held.name.as_str())
         .collect();
-    (!changed.is_empty()).then(|| {
-        Error::InvalidArgs(format!(
-            "this changed since you saw it: {}",
-            changed.join(", ")
-        ))
-    })
+    if changed.is_empty() {
+        return Ok(());
+    }
+    let changed: Vec<&str> = changed.into_iter().collect();
+    Err(Error::InvalidArgs(format!(
+        "this changed since you saw it: {}",
+        changed.join(", ")
+    )))
 }
 
 /// What waits for approval as a client shows it: from the plan, while one
@@ -769,7 +849,7 @@ fn set_aside(target: &Target) -> Result<Vec<Held>, Error> {
     let unreadable = |error: io::Error| Error::failed("cannot read what was set aside", error);
     let missing = |error: &io::Error| error.kind() == io::ErrorKind::NotFound;
     match Plan::read(&target.plan()) {
-        Ok(plan) => return Ok(plan.set_aside()),
+        Ok(plan) => return Ok(plan.approvable()),
         Err(error) if !missing(&error) => return Err(unreadable(error)),
         Err(_) => {}
     }

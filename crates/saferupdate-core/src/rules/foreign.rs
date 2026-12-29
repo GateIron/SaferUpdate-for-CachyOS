@@ -5,17 +5,16 @@
 //! upgrade is settled.
 
 use super::graph::{Graph, Keeps};
-use crate::plan::{Built, ForeignEntry, ForeignUpdate, HoldReason, Status};
+use crate::plan::{Built, ForeignEntry, ForeignUpdate, HoldReason, Origin, Status};
 use crate::sources::NewsItem;
 use alpm::{Dep, Depend};
 use alpm_utils::depends::satisfies_dep;
 use std::collections::BTreeMap;
 
 /// Whether each foreign update installs, given what waits: `holds` names
-/// repository packages, and foreign updates that wait already. One built
-/// here waits when building it needs the new build of one that waits; one
-/// built elsewhere waits when it is built on one that waits. An unread
-/// item of `news` holds them all.
+/// repository packages, and foreign updates that wait already. Each waits
+/// with what it needs that waits, as [`needs`] says it is tied to it. An
+/// unread item of `news` holds them all.
 pub(crate) fn foreign(
     graph: &Graph<'_>,
     holds: &BTreeMap<String, HoldReason>,
@@ -37,27 +36,15 @@ pub(crate) fn foreign(
                 })
                 .or_else(|| holds.get(&update.name).cloned())
                 .or_else(|| {
-                    needs(&update).find_map(|(need, ties)| {
+                    needs(&update).find_map(|(need, tie)| {
                         let dependency = Depend::new(need.as_str());
-                        held.iter().find_map(|node| {
-                            let waits_for = node.name().to_owned();
-                            let dependency_ = need.clone();
-                            if ties {
-                                graph
-                                    .ties(node, &dependency, holds, &Keeps::new())
-                                    .then_some(HoldReason::DependsOnHeld {
-                                        waits_for,
-                                        dependency: dependency_,
-                                    })
-                            } else {
-                                graph.needs_new_build(node, &dependency, holds).then_some(
-                                    HoldReason::BuildNeedsHeld {
-                                        waits_for,
-                                        dependency: dependency_,
-                                    },
-                                )
+                        let node = held.iter().find(|node| match tie {
+                            Tie::Built => graph.ties(node, &dependency, holds, &Keeps::new()),
+                            Tie::Needs | Tie::Builds => {
+                                graph.needs_new_build(node, &dependency, holds)
                             }
-                        })
+                        })?;
+                        Some(tie.reason(node.name(), need))
                     })
                 });
             ForeignEntry {
@@ -72,19 +59,54 @@ pub(crate) fn foreign(
     entries
 }
 
-/// What building `update` needs, each with whether what is built is tied to
-/// it: a build made elsewhere is tied to what it depends on, being built
-/// against whatever build that was, while one built here is built against
-/// the build installed, and so needs only what that build is.
-fn needs(update: &ForeignUpdate) -> impl Iterator<Item = (&String, bool)> {
-    let prebuilt = update.built == Built::Prebuilt;
-    let depends = update.depends.iter().map(move |depend| (depend, prebuilt));
-    depends.chain(update.make_depends.iter().map(|need| (need, false)))
+/// How an update is tied to something it needs that waits.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tie {
+    /// It was built elsewhere, against whatever build that was, so it needs
+    /// the new one.
+    Built,
+    /// It needs only what its dependency says.
+    Needs,
+    /// Building it here needs only what its dependency says, as it is built
+    /// against the build installed.
+    Builds,
+}
+
+impl Tie {
+    /// Why an update with `need` waits for `waits_for`.
+    fn reason(self, waits_for: &str, need: &str) -> HoldReason {
+        let waits_for = waits_for.to_owned();
+        let dependency = need.to_owned();
+        match self {
+            Self::Built | Self::Needs => HoldReason::DependsOnHeld {
+                waits_for,
+                dependency,
+            },
+            Self::Builds => HoldReason::BuildNeedsHeld {
+                waits_for,
+                dependency,
+            },
+        }
+    }
+}
+
+/// What installing `update` needs, building it here included, each with how
+/// it is tied to it. GateIron's own releases are read before they install,
+/// and what they need besides is learned then.
+fn needs(update: &ForeignUpdate) -> impl Iterator<Item = (&String, Tie)> {
+    let depends = match (update.built, update.origin) {
+        (Built::Here, _) => Tie::Builds,
+        (Built::Prebuilt, Origin::GateIron) => Tie::Needs,
+        (Built::Prebuilt, Origin::Aur) => Tie::Built,
+    };
+    let make_depends = update.make_depends.iter().map(|need| (need, Tie::Builds));
+    let depends = update.depends.iter().map(move |need| (need, depends));
+    depends.chain(make_depends)
 }
 
 /// A foreign update that installs and waits with another that waits, with
-/// the reason: one built elsewhere waits with any it depends on, one built
-/// here with one whose build installed, if there is one, does not do.
+/// the reason: one built against that one's new build waits with it, any
+/// other when its build installed, if there is one, does not do.
 fn waits_on_foreign(entries: &[ForeignEntry]) -> Option<(usize, HoldReason)> {
     let waiting: Vec<&ForeignUpdate> = entries
         .iter()
@@ -95,28 +117,16 @@ fn waits_on_foreign(entries: &[ForeignEntry]) -> Option<(usize, HoldReason)> {
         if entry.status != Status::Install {
             return None;
         }
-        needs(&entry.update).find_map(|(need, ties)| {
-            let here = !ties;
+        needs(&entry.update).find_map(|(need, tie)| {
             let dependency = Depend::new(need.as_str());
             let dependency: &Dep = &dependency;
-            let waits_for = waiting.iter().find(|held| {
+            let held = waiting.iter().find(|held| {
                 let installed_fits = held.installed().is_some_and(|installed| {
                     satisfies_dep(dependency, &held.name, alpm::Version::new(installed))
                 });
-                held.goes_by(dependency.name()) && !(here && installed_fits)
+                held.goes_by(dependency.name()) && (tie == Tie::Built || !installed_fits)
             })?;
-            let reason = if here {
-                HoldReason::BuildNeedsHeld {
-                    waits_for: waits_for.name.clone(),
-                    dependency: need.clone(),
-                }
-            } else {
-                HoldReason::DependsOnHeld {
-                    waits_for: waits_for.name.clone(),
-                    dependency: need.clone(),
-                }
-            };
-            Some((index, reason))
+            Some((index, tie.reason(&held.name, need)))
         })
     })
 }

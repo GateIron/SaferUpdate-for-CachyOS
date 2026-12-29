@@ -105,6 +105,16 @@ fn a_release_waits_when_it_depends_on_a_held_package() {
 }
 
 #[test]
+fn a_release_the_installed_build_of_a_held_package_does_for_installs() {
+    let signer = Signer::new();
+    let package = lsp().depends("qt6-base");
+
+    let plan = machine().plan_with(&signer.rules(), &mut signed(&package, &signer));
+
+    assert_eq!(status(&plan), &Status::Install);
+}
+
+#[test]
 fn a_release_no_newer_than_the_package_is_not_downloaded() {
     let signer = Signer::new();
     let mut recorded = signed(&lsp(), &signer);

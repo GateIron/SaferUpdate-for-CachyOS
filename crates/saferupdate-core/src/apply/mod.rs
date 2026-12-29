@@ -23,23 +23,24 @@ mod cancel;
 mod handle;
 mod inhibit;
 mod interrupted;
+mod links;
 mod mirrors;
 mod preflight;
 mod progress;
-mod qt;
 mod restart;
 mod snapshots;
 mod sync;
 mod verify;
 
 pub use cancel::Cancel;
+pub use links::Unprovided;
 pub use mirrors::SpeedHistory;
 pub use progress::{Downloaded, MirrorReport, Progress, Step};
-pub use qt::QtMismatch;
 pub use snapshots::Snapshot;
 pub use verify::Difference;
 
 use crate::Error;
+use crate::learned::Learned;
 use crate::offered::FirstOffered;
 use crate::pacman::{Pacman, cache_servers, configured_alpm, link_local_db};
 use crate::plan::{
@@ -152,6 +153,12 @@ impl Target {
         self.state_dir.join("first-offered.json")
     }
 
+    /// Where what packages need and do not say is kept.
+    #[must_use]
+    pub fn learned(&self) -> PathBuf {
+        self.state_dir.join("learned.json")
+    }
+
     /// Where what the last run's builds said is kept.
     #[must_use]
     pub fn build_log(&self) -> PathBuf {
@@ -219,8 +226,9 @@ pub enum Refusal {
     /// libalpm would not do exactly what the plan does: the mirrors moved
     /// since it was made.
     PlanMoved(Vec<Difference>),
-    /// Programs that install need a newer Qt than would be installed.
-    Qt(Vec<QtMismatch>),
+    /// Programs would not start once the update is done, and no part of it
+    /// could be found to hold back for them.
+    Unprovided(Vec<Unprovided>),
     /// pacman's database is locked, by this lock file: another package
     /// manager is running, or one stopped without removing it.
     Locked(PathBuf),
@@ -280,7 +288,7 @@ impl fmt::Display for Refusal {
                 write!(f, "libalpm would not do exactly what the plan does: ")?;
                 join(f, differences)
             }
-            Self::Qt(mismatches) => join(f, mismatches),
+            Self::Unprovided(lacked) => join(f, lacked),
             Self::Locked(lock) => write!(
                 f,
                 "pacman's database is locked: another package manager is running, or one \
@@ -566,6 +574,10 @@ impl<'a> Update<'a> {
     }
 }
 
+/// The most plans one run makes. Each after the first is made for something
+/// learned of a package it would have installed or left.
+const MAX_PLANS: usize = 10;
+
 /// CachyOS's ranking of the mirror lists.
 const RANKER: &str = "/usr/bin/cachyos-rate-mirrors";
 
@@ -701,7 +713,9 @@ impl<'u> Run<'u> {
             target.sandbox,
             self.cancel.clone(),
         );
+        let learned = Learned::load(&target.learned());
         let mut local = Local {
+            learned: learned.clone(),
             maintainers: Maintainers::load(&target.maintainers()),
             first_offered: FirstOffered::load(&target.first_offered()),
             acknowledged: Acknowledged::load(&target.acknowledged()).ids(),
@@ -724,6 +738,14 @@ impl<'u> Run<'u> {
                 "since when a new release has been out cannot be kept in {} ({error}): until \
                  that is put right, each new build of it starts its wait again",
                 target.first_offered().display()
+            ));
+        }
+        if local.learned != learned
+            && let Err(error) = local.learned.save(&target.learned())
+        {
+            plan.warn(format!(
+                "cannot keep what packages need and do not say in {}: {error}",
+                target.learned().display()
             ));
         }
         for (repository, server) in cache_servers(&target.pacman_conf) {
@@ -768,21 +790,12 @@ impl<'u> Run<'u> {
             return Ok(outcome);
         }
         self.preflight(&config).map_err(Error::Refused)?;
-        let plan = self.plan(&config, sources.reborrow())?;
-        let expected = Expected::of(&plan);
+        let (plan, expected) = self.plan_what_starts(&config, &mut sources)?;
         let builds: Vec<String> = plan.builds().map(|update| update.name.clone()).collect();
         if expected.is_empty() && builds.is_empty() {
             return Ok(Outcome::NothingToInstall);
         }
         if !expected.is_empty() {
-            let downloads = self.download(&config, &plan, &expected)?;
-            self.stop_if_asked()?;
-            self.report(Progress::Step(Step::Checking));
-            let mismatches = qt::check(&downloads, Path::new(&config.root_dir))?;
-            if !mismatches.is_empty() {
-                return Err(Error::Refused(Refusal::Qt(mismatches)));
-            }
-            self.stop_if_asked()?;
             self.install(&config, &plan, expected)?;
         }
         // Once packages have installed, the builds start whatever was asked
@@ -793,6 +806,76 @@ impl<'u> Run<'u> {
             self.build_all(&config, &plan, sources.aur)?;
         }
         Ok(Outcome::Installed)
+    }
+
+    /// Plans, and downloads what the plan installs, until all of it, and
+    /// what it leaves, would find its libraries once installed: what a
+    /// package needs and does not say is found from its files, and the next
+    /// plan knows.
+    fn plan_what_starts(
+        &mut self,
+        config: &Config,
+        sources: &mut Sources<'_>,
+    ) -> Result<(Plan, Expected), Error> {
+        let path = self.target.learned();
+        let mut lacked = Vec::new();
+        for _ in 0..MAX_PLANS {
+            let plan = self.plan(config, sources.reborrow())?;
+            let expected = Expected::of(&plan);
+            if expected.is_empty() {
+                return Ok((plan, expected));
+            }
+            let downloads = self.download(config, &plan, &expected)?;
+            self.stop_if_asked()?;
+            self.report(Progress::Step(Step::Checking));
+            lacked = self.lacked(config, &plan, &downloads)?;
+            self.stop_if_asked()?;
+            if lacked.is_empty() {
+                return Ok((plan, expected));
+            }
+            let mut learned = Learned::load(&path);
+            if !learned.add(lacked.iter().map(|lacked| lacked.learned.clone())) {
+                break;
+            }
+            learned.save(&path).map_err(|source| Error::State {
+                path: path.clone(),
+                source,
+            })?;
+        }
+        Err(Error::Refused(Refusal::Unprovided(lacked)))
+    }
+
+    /// What the packages in `downloads`, and those `plan` holds back, would
+    /// lack once installed.
+    fn lacked(
+        &self,
+        config: &Config,
+        plan: &Plan,
+        downloads: &[links::Installing],
+    ) -> Result<Vec<Unprovided>, Error> {
+        let held: BTreeSet<&str> = plan
+            .packages()
+            .iter()
+            .filter(|entry| entry.status != Status::Install)
+            .map(|entry| entry.package.name.as_str())
+            // An older build of one may install in its place.
+            .filter(|name| !downloads.iter().any(|package| package.name == *name))
+            .collect();
+        let replaced = plan
+            .packages()
+            .iter()
+            .filter(|entry| entry.status == Status::Install)
+            .flat_map(|entry| &entry.package.replaces);
+        let removed: BTreeSet<&str> = plan
+            .removals()
+            .iter()
+            .map(|removal| &removal.name)
+            .chain(replaced)
+            .map(String::as_str)
+            .collect();
+        let handle = self.open_handle(config)?;
+        let installed = links::Installed::read(handle.alpm(), &held);
+        links::check(downloads, &removed, &installed)
     }
 
     /// Builds and installs the plan's updates from the AUR, each after those
@@ -1077,13 +1160,13 @@ impl<'u> Run<'u> {
     }
 
     /// Downloads what the plan installs into the cache, with libalpm on the
-    /// private copy, and returns what the Qt check reads.
+    /// private copy, and returns what the library check reads.
     fn download(
         &self,
         config: &Config,
         plan: &Plan,
         expected: &Expected,
-    ) -> Result<Vec<qt::Downloaded>, Error> {
+    ) -> Result<Vec<links::Installing>, Error> {
         let mut handle = self.open_handle(config)?;
         self.report(Progress::Step(Step::Downloading));
         let archived = self.fetch_archived(&handle, plan)?;
@@ -1125,9 +1208,12 @@ impl<'u> Run<'u> {
                     }
                     return Ok(handle::located(&transaction, &added)
                         .into_iter()
-                        .filter(|(added, _)| qt::may_link_qt(&added.name, &added.depends))
-                        .map(|(added, path)| qt::Downloaded {
+                        .map(|(added, path)| links::Installing {
+                            built_elsewhere: plan
+                                .gateiron_installs()
+                                .any(|update| update.name == added.name),
                             name: added.name,
+                            version: added.version,
                             path,
                         })
                         .collect());

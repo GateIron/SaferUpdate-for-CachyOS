@@ -14,6 +14,7 @@
 //! the rules' days, and then installs by itself, unless a person installs
 //! it sooner.
 
+use crate::language::{self, LANGUAGES, Language};
 use crate::plan::{Built, ForeignChange, ForeignUpdate, HoldReason, Need, Origin, Rebuild};
 use crate::planner::{Kept, Local, Offer, PackageManager, Pending};
 use crate::rules::Rules;
@@ -632,34 +633,6 @@ struct Checks<'p, M> {
     languages: Vec<(&'static Language, String)>,
 }
 
-/// A language whose packages install into a directory named by its version.
-struct Language {
-    package: &'static str,
-    /// Where its versions' directories are, up to the version.
-    root: &'static str,
-    /// What follows the language's version in their names.
-    suffix: &'static str,
-}
-
-/// The languages rebuild-detector watches, as Arch installs them.
-const LANGUAGES: [Language; 3] = [
-    Language {
-        package: "python",
-        root: "usr/lib/python",
-        suffix: "",
-    },
-    Language {
-        package: "perl",
-        root: "usr/lib/perl5/",
-        suffix: "",
-    },
-    Language {
-        package: "ruby",
-        root: "usr/lib/ruby/gems/",
-        suffix: ".0",
-    },
-];
-
 impl<'p, M: PackageManager> Checks<'p, M> {
     fn new(pending: &'p Pending, manager: &'p M) -> Self {
         let mut libraries = manager.libraries();
@@ -684,7 +657,7 @@ impl<'p, M: PackageManager> Checks<'p, M> {
         };
         let languages = LANGUAGES
             .iter()
-            .filter_map(|language| Some((language, series(&version(language.package)?)?)))
+            .filter_map(|language| Some((language, language::series(&version(language.package)?)?)))
             .collect();
         Self {
             manager,
@@ -722,28 +695,17 @@ impl<'p, M: PackageManager> Checks<'p, M> {
     fn language(&self, kept: &Kept) -> Option<Rebuild> {
         let files = self.manager.files(&kept.name);
         self.languages.iter().find_map(|(language, to)| {
-            let wanted = format!("{to}{}", language.suffix);
-            files.iter().find_map(|file| {
-                let rest = file.strip_prefix(language.root)?;
-                let (directory, _) = rest.split_once('/')?;
-                let from = directory.strip_suffix(language.suffix)?;
-                let versioned =
-                    !from.is_empty() && from.chars().all(|c| c.is_ascii_digit() || c == '.');
-                (versioned && directory != wanted).then(|| Rebuild::Language {
-                    package: language.package.to_owned(),
-                    from: from.to_owned(),
-                    to: to.clone(),
-                })
+            let from = files
+                .iter()
+                .filter_map(|file| language.version_of(file))
+                .find(|from| from != to)?;
+            Some(Rebuild::Language {
+                package: language.package.to_owned(),
+                from: from.to_owned(),
+                to: to.clone(),
             })
         })
     }
-}
-
-/// A version's series, its first two numbers: `3.13` for `3.13.5-1`.
-fn series(version: &str) -> Option<String> {
-    let version = version.split_once(':').map_or(version, |(_, rest)| rest);
-    let mut numbers = version.split(['.', '-']);
-    Some(format!("{}.{}", numbers.next()?, numbers.next()?))
 }
 
 /// The sonames the libraries offered drop.
@@ -837,14 +799,7 @@ fn soname_file(provide: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{series, soname_file};
-
-    #[test]
-    fn a_series_is_the_first_two_numbers() {
-        assert_eq!(series("3.13.5-1").as_deref(), Some("3.13"));
-        assert_eq!(series("4:5.42.0-1").as_deref(), Some("5.42"));
-        assert_eq!(series("7").as_deref(), None);
-    }
+    use super::soname_file;
 
     #[test]
     fn a_soname_provide_names_the_file_programs_link() {

@@ -6,10 +6,13 @@
 
 mod support;
 
+use saferupdate_core::learned::{Learned, LearnedNeed};
 use saferupdate_core::plan::{
     Change, HoldReason, KeptFor, Need, PendingUpgrade, Plan, PlanEntry, Status, WouldRemove,
 };
-use support::{BUILD_DATE, CREATED, DOWNLOAD_SIZE, Machine, holds, installs, names, pkg};
+use saferupdate_core::planner::Local;
+use saferupdate_core::rules::Rules;
+use support::{BUILD_DATE, CREATED, DOWNLOAD_SIZE, Machine, Recorded, holds, installs, names, pkg};
 
 fn need(dependency: &str, needed_by: &str) -> Need {
     Need {
@@ -381,4 +384,84 @@ fn a_fresh_copy_comes_from_the_mirrors_and_leaves_the_machine_alone() {
     assert_eq!(installs(&fresh.plan, "editor").version, "1.1-1");
     assert!(fresh.system_sync_unchanged);
     assert_eq!(fresh.locks_left, Vec::<std::path::PathBuf>::new());
+}
+
+/// The plan for `machine` once each of `needs`, a package with its version
+/// and what it needs and does not say, is learned, and what is left of them.
+fn plan_having_learned(machine: &Machine, needs: &[[&str; 3]]) -> (Plan, Learned) {
+    let mut local = Local::default();
+    local.learned.add(
+        needs
+            .iter()
+            .map(|[package, version, dependency]| LearnedNeed {
+                package: (*package).to_owned(),
+                version: (*version).to_owned(),
+                dependency: (*dependency).to_owned(),
+            }),
+    );
+    let plan = machine.plan_settled(&Rules::default(), &mut Recorded::new(), &mut local);
+    (plan, local.learned)
+}
+
+fn viewer_and_library() -> Machine {
+    Machine::new()
+        .installed([pkg("library", "1-1"), pkg("viewer", "1-1")])
+        .repo("extra", [pkg("library", "2-1"), pkg("viewer", "2-1")])
+}
+
+#[test]
+fn an_upgrade_learned_to_need_a_newer_build_than_stays_waits_with_it() {
+    let machine = viewer_and_library().ignoring("library");
+
+    let (plan, _) = plan_having_learned(&machine, &[["viewer", "2-1", "library>1-1"]]);
+
+    assert_eq!(
+        holds(&plan, "viewer"),
+        &HoldReason::DependsOnHeld {
+            waits_for: "library".to_owned(),
+            dependency: "library>1-1".to_owned(),
+        }
+    );
+}
+
+#[test]
+fn an_upgrade_learned_to_need_a_build_no_one_offers_waits() {
+    let (plan, _) = plan_having_learned(&viewer_and_library(), &[["viewer", "2-1", "library>2-1"]]);
+
+    installs(&plan, "library");
+    assert_eq!(
+        holds(&plan, "viewer"),
+        &HoldReason::MissingDependency(need("library>2-1", "viewer"))
+    );
+}
+
+#[test]
+fn what_stays_keeps_the_library_it_was_learned_to_need() {
+    let machine = viewer_and_library().ignoring("viewer");
+
+    let (plan, _) = plan_having_learned(&machine, &[["viewer", "1-1", "library<2-1"]]);
+
+    assert_eq!(
+        holds(&plan, "library"),
+        &HoldReason::NeededByHeld {
+            waits_for: "viewer".to_owned(),
+            dependency: "library<2-1".to_owned(),
+        }
+    );
+}
+
+#[test]
+fn what_was_learned_of_a_build_no_longer_there_is_forgotten() {
+    let gone = ["viewer", "0-1", "library<1-1"];
+    let there = ["viewer", "2-1", "library>1-1"];
+
+    let (_, learned) = plan_having_learned(&viewer_and_library(), &[gone, there]);
+
+    let left = serde_json::to_value(&learned).unwrap();
+    assert_eq!(
+        left,
+        serde_json::json!([
+            {"package": "viewer", "version": "2-1", "dependency": "library>1-1"},
+        ])
+    );
 }

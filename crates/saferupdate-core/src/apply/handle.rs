@@ -231,7 +231,7 @@ pub(super) struct Sizes {
 #[derive(Clone, Debug)]
 pub(super) struct Added {
     pub(super) name: String,
-    pub(super) depends: Vec<String>,
+    pub(super) version: String,
     /// The file's path when loaded from one, else its name in the cache.
     pub(super) file: String,
     pub(super) repository: Option<String>,
@@ -542,7 +542,7 @@ impl Transaction<'_> {
             .iter()
             .map(|package| Added {
                 name: package.name().to_owned(),
-                depends: package.depends().iter().map(ToString::to_string).collect(),
+                version: package.version().to_string(),
                 file: package.filename().unwrap_or_default().to_owned(),
                 repository: repository(package),
                 download_size: u64::try_from(package.download_size()).unwrap_or(0),

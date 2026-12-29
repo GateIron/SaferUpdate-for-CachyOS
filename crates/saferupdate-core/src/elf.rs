@@ -1,18 +1,20 @@
 // SPDX-FileCopyrightText: 2026 GateIron, LLC
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The shared libraries an installed program needs, read from its ELF
+//! What programs and libraries need of one another, read from their ELF
 //! headers. Avoid `ldd` in favour of this: it can run the program.
 
-use object::Endianness;
 use object::elf::{
-    DT_NEEDED, ELFCLASS32, ELFCLASS64, FileClass, FileHeader32, FileHeader64, PT_DYNAMIC,
+    DT_NEEDED, DT_SONAME, ELFCLASS32, ELFCLASS64, EM_386, EM_X86_64, FileClass, FileHeader32,
+    FileHeader64, PT_DYNAMIC, PT_INTERP, SHT_DYNSYM, VER_FLG_WEAK,
 };
-use object::read::elf::{Dyn, FileHeader, ProgramHeader};
+use object::read::elf::{Dyn, FileHeader, ProgramHeader, Sym};
 use object::read::{ReadCache, ReadRef, StringTable};
-use std::collections::BTreeSet;
+use object::{Endianness, SymbolIndex};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::error::Error;
 use std::fs::File;
+use std::hash::{DefaultHasher, Hasher};
 use std::io::{self, Read};
 use std::path::Path;
 
@@ -89,9 +91,123 @@ fn needed_in<'d, Elf: FileHeader<Endian = Endianness>, R: ReadRef<'d>>(
     Ok(sonames)
 }
 
+/// What an ELF file takes from the libraries it links, and what it has for
+/// others.
+#[derive(Debug, Default)]
+pub(crate) struct Object {
+    pub(crate) is_64: bool,
+    /// Whether it is a program, which must find every symbol it uses.
+    pub(crate) program: bool,
+    pub(crate) soname: Option<String>,
+    /// The libraries it links, as its `DT_NEEDED` entries name them.
+    pub(crate) links: Vec<String>,
+    /// The version nodes it cannot start without, by library.
+    pub(crate) needs: BTreeMap<String, BTreeSet<String>>,
+    /// The symbols it uses and does not have, each with the library it
+    /// names for it, if it does. Those it can do without are left out.
+    pub(crate) uses: BTreeMap<String, Option<String>>,
+    /// The version nodes it has.
+    pub(crate) nodes: BTreeSet<String>,
+    /// The symbols it has, by their hashes: a large library has a hundred
+    /// thousand.
+    defines: HashSet<u64>,
+}
+
+impl Object {
+    /// Reads the ELF file `data`, or none when it is not one that can be
+    /// read.
+    pub(crate) fn read(data: &[u8]) -> Option<Self> {
+        match FileClass(*data.get(4)?) {
+            ELFCLASS64 => Self::read_as::<FileHeader64<Endianness>>(data, true),
+            ELFCLASS32 => Self::read_as::<FileHeader32<Endianness>>(data, false),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn defines(&self, symbol: &str) -> bool {
+        self.defines.contains(&hash(symbol.as_bytes()))
+    }
+
+    fn read_as<Elf: FileHeader<Endian = Endianness>>(data: &[u8], is_64: bool) -> Option<Self> {
+        let header = Elf::parse(data).ok()?;
+        let endian = header.endian().ok()?;
+        // Those of other machines, as firmware and cross compilers have, are
+        // not loaded with the libraries here.
+        if ![EM_X86_64, EM_386].contains(&header.e_machine(endian)) {
+            return None;
+        }
+        let sections = header.sections(endian, data).ok()?;
+        let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+        let mut object = Self {
+            is_64,
+            program: header
+                .program_headers(endian, data)
+                .ok()?
+                .iter()
+                .any(|segment| segment.p_type(endian) == PT_INTERP),
+            ..Self::default()
+        };
+
+        if let Some((dynamic, link)) = sections.dynamic(endian, data).ok()? {
+            let strings = sections.strings(endian, data, link).ok()?;
+            for entry in dynamic {
+                if entry.tag(endian) == DT_SONAME {
+                    object.soname = Some(text(entry.string(endian, strings).ok()?));
+                } else if entry.tag(endian) == DT_NEEDED {
+                    object.links.push(text(entry.string(endian, strings).ok()?));
+                }
+            }
+        }
+        if let Some((mut definitions, link)) = sections.gnu_verdef(endian, data).ok()? {
+            let strings = sections.strings(endian, data, link).ok()?;
+            while let Some((_, mut names)) = definitions.next().ok()? {
+                if let Some(name) = names.next().ok()? {
+                    object.nodes.insert(text(name.name(endian, strings).ok()?));
+                }
+            }
+        }
+        if let Some((mut needs, link)) = sections.gnu_verneed(endian, data).ok()? {
+            let strings = sections.strings(endian, data, link).ok()?;
+            while let Some((need, mut nodes)) = needs.next().ok()? {
+                let library = text(need.file(endian, strings).ok()?);
+                let needed = object.needs.entry(library).or_default();
+                while let Some(node) = nodes.next().ok()? {
+                    if node.vna_flags.get(endian).0 & VER_FLG_WEAK.0 == 0 {
+                        needed.insert(text(node.name(endian, strings).ok()?));
+                    }
+                }
+            }
+        }
+        let symbols = sections.symbols(endian, data, SHT_DYNSYM).ok()?;
+        let versions = sections.versions(endian, data).ok()?;
+        for (index, symbol) in symbols.enumerate() {
+            let name = symbol.name(endian, symbols.strings()).ok()?;
+            if name.is_empty() || symbol.is_local() {
+                continue;
+            }
+            if !symbol.is_undefined(endian) {
+                object.defines.insert(hash(name));
+            } else if !symbol.is_weak() {
+                let library = versions.as_ref().and_then(|versions| {
+                    let version = versions.version_index(endian, SymbolIndex(index.0));
+                    versions.version(version.index()).ok()??.file().map(text)
+                });
+                object.uses.insert(text(name), library);
+            }
+        }
+        Some(object)
+    }
+}
+
+fn hash(symbol: &[u8]) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    hasher.write(symbol);
+    hasher.finish()
+}
+
 #[cfg(test)]
 mod tests {
-    use super::needed;
+    use super::{Object, needed};
     use std::path::Path;
 
     #[test]
@@ -101,6 +217,19 @@ mod tests {
 
         assert!(needed.sonames.contains("libc.so.6"), "{needed:?}");
         assert!(needed.is_64);
+    }
+
+    #[test]
+    fn a_program_finds_every_symbol_it_uses_in_its_library() {
+        let read = |path: &str| Object::read(&std::fs::read(path).unwrap()).unwrap();
+        let program = read("/usr/bin/true");
+        let libc = read("/usr/lib/libc.so.6");
+
+        assert!(program.program && !program.uses.is_empty());
+        assert!(program.links.contains(&"libc.so.6".to_owned()));
+        assert!(program.needs["libc.so.6"].is_subset(&libc.nodes));
+        assert!(program.uses.keys().all(|symbol| libc.defines(symbol)));
+        assert!(!libc.defines("no_library_has_this"));
     }
 
     #[test]

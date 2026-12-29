@@ -871,15 +871,20 @@ fn sign(sandbox: &Sandbox, file: &Path) {
 
 #[test]
 #[ignore = "installs packages: root in a throwaway container only"]
-fn a_program_built_on_a_newer_qt_than_installs_is_refused() {
+fn a_program_built_on_a_newer_library_than_stays_waits_and_the_rest_installs() {
     let _serial = installing();
     let built = tempfile::tempdir().unwrap();
     let (old_qt, new_qt, viewer) = build_qt(built.path());
     let sandbox = Machine::new()
-        .installed([pkg("qt6-base", "1-1"), pkg("viewer", "1-1")])
+        .installed([
+            pkg("editor", "1-1"),
+            pkg("qt6-base", "1-1").file("usr/lib/libQt6Core.so.6", old_qt.clone()),
+            pkg("viewer", "1-1"),
+        ])
         .mirror(
             "core",
             [
+                pkg("editor", "2-1"),
                 pkg("qt6-base", "2-1").file("usr/lib/libQt6Core.so.6", new_qt),
                 pkg("viewer", "2-1")
                     .depends("qt6-base")
@@ -893,9 +898,17 @@ fn a_program_built_on_a_newer_qt_than_installs_is_refused() {
 
     let record = run(&sandbox, &mut Recorded::new());
 
-    assert_eq!(record.outcome, Outcome::Refused, "{record:#?}");
-    assert!(record.errors[0].contains("Qt_6.9"), "{:?}", record.errors);
+    assert_eq!(record.outcome, Outcome::Installed, "{record:#?}");
+    assert_eq!(sandbox.installed("editor").as_deref(), Some("2-1"));
     assert_eq!(sandbox.installed("viewer").as_deref(), Some("1-1"));
+    let waits = record.held.iter().find(|held| held.name == "viewer");
+    assert_eq!(
+        waits.map(|held| &held.reason),
+        Some(&HoldReason::DependsOnHeld {
+            waits_for: "qt6-base".to_owned(),
+            dependency: "qt6-base>1-1".to_owned(),
+        })
+    );
 }
 
 /// Builds a Qt library as installed, the newer one it waits for, and a

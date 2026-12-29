@@ -22,6 +22,7 @@
 use crate::Error;
 use crate::foreign;
 use crate::gateiron;
+use crate::learned::Learned;
 use crate::offered::FirstOffered;
 use crate::plan::{
     ArchivedBuild, ArchivedEntry, ForeignEntry, ForeignUpdate, HoldReason, InTheWay, KeptFor, Need,
@@ -30,7 +31,8 @@ use crate::plan::{
 use crate::record::Held;
 use crate::rules::{self, Decisions, Graph, Rules};
 use crate::sources::{Maintainers, NewsItem, Sources};
-use alpm::{Dep, Depend};
+use alpm::{Dep, Depend, Version};
+use alpm_utils::depends::satisfies_dep;
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -249,6 +251,9 @@ pub struct Local {
     /// Since when each release that may have to wait has been out, which
     /// planning brings up to date.
     pub first_offered: FirstOffered,
+    /// What packages need and do not say, of which planning keeps what is
+    /// about the builds there are now.
+    pub learned: Learned,
     /// What a person approved of what waited for that, as it was
     /// shown to them.
     pub approved: Vec<Held>,
@@ -288,7 +293,7 @@ pub fn plan(
     local: &mut Local,
     created: SystemTime,
 ) -> Result<Plan, Error> {
-    let pending = manager.pending()?;
+    let mut pending = manager.pending()?;
     let now = created
         .duration_since(UNIX_EPOCH)
         .map_or(0, |since| since.as_secs().try_into().unwrap_or(i64::MAX));
@@ -306,6 +311,7 @@ pub fn plan(
     warnings.extend(released.warnings);
     let (news, unread) = unread_news(rules, &mut sources, now, local, &pending, &updates);
     warnings.extend(unread);
+    local.learned.apply(&mut pending, &mut updates);
     let Pending { offers, kept } = pending;
     let graph = Graph::new(&offers, &kept);
     // A soname a rebuilt package declares is taken as installed while the
@@ -341,9 +347,10 @@ pub fn plan(
                 if resolution.hold_for_approval(local) {
                     continue;
                 }
+                let unmet = resolution.unmet(&local.learned, &offers, &kept, &installs);
                 let foreign = rules::foreign(&graph, &resolution.holds, updates.clone(), &news);
                 let unbuilt = unbuilt(&foreign, &resolution.holds);
-                if unbuilt.is_none() && !resolution.may_unfit(&decisions) {
+                if unmet.is_empty() && unbuilt.is_none() && !resolution.may_unfit(&decisions) {
                     // What only a foreign update that waits needed is not
                     // added.
                     if resolution.hold_foreign(&foreign) {
@@ -351,9 +358,8 @@ pub fn plan(
                     }
                     let foreign = without_needless_rebuilds(foreign, &resolution.holds);
                     let archived = resolution.archived(decisions.archived);
-                    let pending = offers.iter().map(|offer| offer.package.clone()).collect();
                     let removals = resolution.removals();
-                    let packages = resolution.into_entries(pending, installs)?;
+                    let packages = resolution.into_entries(&offers, installs)?;
                     let mut plan = Plan::new(packages, archived, removals, foreign, news, created);
                     for warning in warnings.into_iter().chain(decisions.warnings) {
                         plan.warn(warning);
@@ -361,6 +367,7 @@ pub fn plan(
                     return Ok(plan);
                 }
                 held.clone_from(&resolution.holds);
+                held.extend(unmet);
                 if let Some((library, soname, waits_for)) = unbuilt {
                     assumed.remove(soname);
                     held.insert(
@@ -690,6 +697,86 @@ impl Resolution {
         found
     }
 
+    /// What has to wait besides, and why, for what was `learned` of the
+    /// packages in `installs`, or of those that wait, which the package
+    /// manager is not told.
+    fn unmet(
+        &self,
+        learned: &Learned,
+        offers: &[Offer],
+        kept: &[Kept],
+        installs: &[PendingUpgrade],
+    ) -> BTreeMap<String, HoldReason> {
+        let now: BTreeMap<&str, &str> = offers
+            .iter()
+            .filter_map(|offer| {
+                let installed = offer.installed.as_ref()?;
+                Some((offer.package.name.as_str(), installed.version.as_str()))
+            })
+            .chain(
+                kept.iter()
+                    .map(|kept| (kept.name.as_str(), kept.build.version.as_str())),
+            )
+            .collect();
+        let mut after = now.clone();
+        after.extend(
+            installs
+                .iter()
+                .map(|install| (install.name.as_str(), install.version.as_str())),
+        );
+        let has = |versions: &BTreeMap<&str, &str>, dependency: &Depend| {
+            versions.get(dependency.name()).is_some_and(|version| {
+                satisfies_dep(dependency, dependency.name(), Version::new(*version))
+            })
+        };
+        let mut unmet = BTreeMap::new();
+        for install in installs {
+            for need in learned.of(&install.name, &install.version) {
+                let dependency = Depend::new(need);
+                if has(&after, &dependency) {
+                    continue;
+                }
+                let name = dependency.name();
+                let offered = self.versions.get(name).is_some_and(|version| {
+                    self.holds.contains_key(name)
+                        && satisfies_dep(&dependency, name, Version::new(version.as_str()))
+                });
+                let reason = if offered {
+                    HoldReason::DependsOnHeld {
+                        waits_for: name.to_owned(),
+                        dependency: need.to_owned(),
+                    }
+                } else {
+                    HoldReason::MissingDependency(Need {
+                        dependency: need.to_owned(),
+                        needed_by: install.name.clone(),
+                    })
+                };
+                let causes = self.causes(&BTreeSet::from([install.name.clone()]));
+                unmet.extend(causes.into_iter().map(|cause| (cause, reason.clone())));
+            }
+        }
+        for name in self.holds.keys() {
+            let Some(version) = now.get(name.as_str()) else {
+                continue;
+            };
+            for need in learned.of(name, version) {
+                let dependency = Depend::new(need);
+                if self.pending.contains(dependency.name())
+                    && has(&now, &dependency)
+                    && !has(&after, &dependency)
+                {
+                    let reason = HoldReason::NeededByHeld {
+                        waits_for: name.clone(),
+                        dependency: need.to_owned(),
+                    };
+                    unmet.insert(dependency.name().to_owned(), reason);
+                }
+            }
+        }
+        unmet
+    }
+
     fn added(&self) -> BTreeMap<String, Need> {
         self.additions
             .iter()
@@ -932,15 +1019,15 @@ impl Resolution {
     /// that come in with them.
     fn into_entries(
         mut self,
-        pending: Vec<PendingUpgrade>,
+        offers: &[Offer],
         installs: Vec<PendingUpgrade>,
     ) -> Result<Vec<PlanEntry>, Error> {
         let mut installs: BTreeMap<String, PendingUpgrade> = installs
             .into_iter()
             .map(|install| (install.name.clone(), install))
             .collect();
-        let mut entries = Vec::with_capacity(pending.len() + installs.len());
-        for upgrade in pending {
+        let mut entries = Vec::with_capacity(offers.len() + installs.len());
+        for upgrade in offers.iter().map(|offer| offer.package.clone()) {
             if self.removals.contains_key(&upgrade.name) {
                 continue;
             }

@@ -80,6 +80,14 @@ tried again at the next start, and no update runs meanwhile; once the
 system is set right by other means, `saferupdate finish --discard` lets
 them run.
 
+A repository's packages are built against one another, and one can need a
+newer library than an update leaves installed without saying so. So
+before anything installs, the programs and libraries downloaded are read,
+and those of the packages that wait: when one would lack a library, a
+symbol or the version of a language it is for, it waits with what it
+needs, or that library waits with it, and the rest installs. What was
+found is kept, so that the next plan knows it.
+
 An installed package can be in the way of an upgrade: what installs
 conflicts with it, and does not say it replaces it. pacman asks what to
 do; SaferUpdate removes it, saying so in the plan and in the last run,

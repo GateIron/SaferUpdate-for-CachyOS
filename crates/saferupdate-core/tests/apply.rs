@@ -649,8 +649,12 @@ fn a_download_stopped_midway_leaves_the_system_as_it_was() {
 /// A kernel installed at 1-1 and offered at 3-1, built yesterday, with 2-1
 /// in the archive since twenty days ago.
 fn walkback(options: &[&str]) -> (Sandbox, Recorded) {
-    let archived = pkg("linux-test", "2-1").kernel();
-    let sandbox = Machine::new()
+    walkback_to(&pkg("linux-test", "2-1").kernel(), Machine::new(), options)
+}
+
+/// The same with `archived` in the archive, on a machine that has more.
+fn walkback_to(archived: &support::Pkg, machine: Machine, options: &[&str]) -> (Sandbox, Recorded) {
+    let sandbox = machine
         .installed([pkg("linux-test", "1-1").kernel()])
         .repo("cachyos-v3", [pkg("linux-test", "1-1").kernel()])
         .mirror(
@@ -661,14 +665,14 @@ fn walkback(options: &[&str]) -> (Sandbox, Recorded) {
     write_repo(
         &sandbox.path("mirror/archive"),
         "archive",
-        std::slice::from_ref(&archived),
+        std::slice::from_ref(archived),
     );
     let url = format!(
         "{}/archive/{}",
         sandbox.servers[0].url(),
         archived.file_name()
     );
-    let recorded = Recorded::new().archived_at(&url, "cachyos-v3", &archived, days_ago(20));
+    let recorded = Recorded::new().archived_at(&url, "cachyos-v3", archived, days_ago(20));
     (sandbox, recorded)
 }
 
@@ -692,6 +696,31 @@ fn an_archived_build_installs_in_place_of_one_that_waits() {
         HoldReason::NewBootBuild { .. }
     ));
     assert_eq!(sandbox.installed("linux-test").as_deref(), Some("2-1"));
+}
+
+/// Nothing else waits, and the library installs without what its tool needs.
+#[test]
+#[ignore = "installs packages: root in a throwaway container only"]
+fn an_archived_build_that_would_lack_a_library_is_left_out_and_the_rest_installs() {
+    const LIBRARY: &str = "usr/lib/libQt6Core.so.6";
+    let _serial = installing();
+    let built = tempfile::tempdir().unwrap();
+    let (without, with, tool) = build_qt(built.path());
+    let machine = Machine::new()
+        .installed([pkg("qt6-base", "1-1").file(LIBRARY, with.clone())])
+        .mirror("core", [pkg("qt6-base", "2-1").file(LIBRARY, without)]);
+    let archived = pkg("linux-test", "2-1")
+        .kernel()
+        .file("usr/lib/modules/2/build/tool", tool);
+    let (sandbox, mut recorded) = walkback_to(&archived, machine, &[]);
+    fs::create_dir_all(sandbox.root().join("usr/lib")).unwrap();
+    fs::write(sandbox.root().join(LIBRARY), with).unwrap();
+
+    let record = run(&sandbox, &mut recorded);
+
+    assert_eq!(record.outcome, Outcome::Installed, "{record:#?}");
+    assert_eq!(sandbox.installed("qt6-base").as_deref(), Some("2-1"));
+    assert_eq!(sandbox.installed("linux-test").as_deref(), Some("1-1"));
 }
 
 /// The signature level for files from elsewhere falls back to the one for

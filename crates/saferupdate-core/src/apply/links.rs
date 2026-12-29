@@ -73,6 +73,16 @@ pub(super) struct Installing {
     /// Whether it was built elsewhere than the repositories, against
     /// libraries that may be newer than any they have.
     pub(super) built_elsewhere: bool,
+    /// Whether it is an older build than the one offered, which the rest of
+    /// what is offered may have moved past.
+    pub(super) archived: bool,
+}
+
+impl Installing {
+    /// Whether it is no part of what the repositories offer together.
+    fn stands_apart(&self) -> bool {
+        self.built_elsewhere || self.archived
+    }
 }
 
 /// What is installed before the update, as far as the check reads it.
@@ -565,7 +575,7 @@ pub(super) fn check(
     removed: &BTreeSet<&str>,
     installed: &Installed,
 ) -> Result<Vec<Unprovided>, Error> {
-    if installed.held.is_empty() && !packages.iter().any(|package| package.built_elsewhere) {
+    if installed.held.is_empty() && !packages.iter().any(Installing::stands_apart) {
         return Ok(Vec::new());
     }
     let installing = read_each(packages, |package| {
@@ -595,7 +605,7 @@ pub(super) fn check(
     };
     let mut found = Vec::new();
     for (package, contents) in packages.iter().zip(&installing) {
-        if !installed.held.is_empty() || package.built_elsewhere {
+        if !installed.held.is_empty() || package.stands_apart() {
             found.extend(lacked_by_installing(&world, package, contents));
         }
     }
@@ -800,7 +810,7 @@ fn unresolved(
         .filter_map(|library| library.owner.as_ref())
         .filter(|owner| world.is_held(owner))
         .collect();
-    if held.is_empty() && !package.built_elsewhere {
+    if held.is_empty() && !package.stands_apart() {
         return None;
     }
     let (symbol, library) = object
@@ -1078,6 +1088,7 @@ mod tests {
                 path,
                 depends: Vec::new(),
                 built_elsewhere: false,
+                archived: false,
             });
         }
 
@@ -1471,6 +1482,21 @@ mod tests {
         bench.installing("app", "2-1", &[(path, program)]);
 
         assert_eq!(bench.found(), [""; 0]);
+    }
+
+    /// Beside it everything else installs, `thing` too.
+    #[test]
+    fn an_archived_build_needs_the_symbols_the_rest_moved_past() {
+        let mut bench = Bench::new();
+        let old = bench.library("libthing.so.1", &[("", "old")]);
+        let new = bench.library("libthing.so.1", &[("", "new")]);
+        let tool = bench.caller("old", &old, &[]);
+        bench.install("thing", "1-1", false, &[(LIBRARY, old)]);
+        bench.installing("thing", "2-1", &[(LIBRARY, new)]);
+        bench.installing("linux", "2-1", &[("usr/lib/modules/2/build/tool", tool)]);
+        bench.installing[1].archived = true;
+
+        assert_eq!(bench.found(), ["linux 2-1: thing>2-1, for old of thing"]);
     }
 
     #[test]

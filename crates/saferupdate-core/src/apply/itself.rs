@@ -132,6 +132,7 @@ impl Run<'_> {
                 path: file.clone(),
                 depends: Vec::new(),
                 built_elsewhere: true,
+                archived: false,
             })
             .collect();
         let installed = links::Installed::read(handle.alpm(), &BTreeSet::new());

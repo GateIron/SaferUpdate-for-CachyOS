@@ -587,7 +587,7 @@ impl<'a> Update<'a> {
 
 /// The most plans one run makes. Each after the first is made for something
 /// learned of a package it would have installed or left.
-const MAX_PLANS: usize = 10;
+const MAX_PLANS: usize = 30;
 
 /// CachyOS's ranking of the mirror lists.
 const RANKER: &str = "/usr/bin/cachyos-rate-mirrors";
@@ -1235,6 +1235,10 @@ impl<'u> Run<'u> {
                             built_elsewhere: plan
                                 .gateiron_installs()
                                 .any(|update| update.name == added.name),
+                            archived: plan
+                                .archived()
+                                .iter()
+                                .any(|entry| entry.build.name == added.name),
                             name: added.name,
                             version: added.version,
                             path,

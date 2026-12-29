@@ -80,7 +80,7 @@ url = "https://archive.cachyos.org/archive/"
 repositories = ["cachyos", "cachyos-v3", "cachyos-v4"]
 
 # Releases that are tested only as a whole, the bootloaders, and the
-# foundation everything is built on. A new series of one of these packages
+# foundation of the system. A new series of one of these packages
 # waits series_wait_days, and any new build build_wait_days, from when it
 # reached the repository it comes from, as that repository's database dates
 # it: days in a testing repository, which few run, do not count.
@@ -110,8 +110,8 @@ grub = { series = 3 }
 limine = { series = 2 }
 refind = { series = 2 }
 glibc = { series = 2, holds = "everything" }
-systemd = { series = 1, holds = "everything" }
-mkinitcpio = { series = 1, holds = "everything" }
+systemd = { series = 1 }
+mkinitcpio = { series = 1 }
 
 # NVIDIA drops older cards from new driver series, and chwd lists the cards
 # each older series was the last to support. A new series of a driver

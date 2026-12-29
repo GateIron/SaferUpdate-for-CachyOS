@@ -21,37 +21,15 @@
 2025-12-13 waits konsole 25.12.0-1: it needs kcoreaddons, and kcoreaddons waits
 2025-12-13 waits kwin 6.5.4-3: this build is new; it may install from 2025-12-13 15:31 UTC
 2025-12-13 waits okular 25.12.0-1: it needs kcoreaddons, and kcoreaddons waits
-2025-12-14 waits dolphin 25.12.0-1: everything is built on systemd, which waits
-2025-12-14 waits kate 25.12.0-1: everything is built on systemd, which waits
-2025-12-14 waits kconfig 6.21.0-1: everything is built on systemd, which waits
-2025-12-14 waits ki18n 6.21.0-1: everything is built on systemd, which waits
-2025-12-14 waits kio 6.21.0-1: everything is built on systemd, which waits
-2025-12-14 waits kirigami 6.21.0-1: everything is built on systemd, which waits
-2025-12-14 waits knotifications 6.21.0-1: everything is built on systemd, which waits
-2025-12-14 waits konsole 25.12.0-1: everything is built on systemd, which waits
-2025-12-14 waits kwin 6.5.4-3: everything is built on systemd, which waits
-2025-12-14 waits lib32-nvidia-utils 580.119.02-2: everything is built on systemd, which waits
+2025-12-14 installs everything-else 20251214-1
+2025-12-14 waits kwin 6.5.4-3: it needs kcoreaddons, and kcoreaddons waits
 2025-12-14 waits linux-cachyos 6.18.1-1: it starts the machine, and this build is new; it may install from 2025-12-27 10:47 UTC
 2025-12-14 waits linux-cachyos-lts 6.12.62-1: it starts the machine, and this build is new; it may install from 2025-12-27 10:47 UTC
-2025-12-14 waits linux-cachyos-lts-nvidia-open 6.12.62-1: everything is built on systemd, which waits
-2025-12-14 waits linux-cachyos-nvidia-open 6.18.1-1: everything is built on systemd, which waits
-2025-12-14 waits okular 25.12.0-1: everything is built on systemd, which waits
+2025-12-14 waits linux-cachyos-lts-nvidia-open 6.12.62-1: it is built from the same source as linux-cachyos-lts, which waits
+2025-12-14 waits linux-cachyos-nvidia-open 6.18.1-1: it is built from the same source as linux-cachyos, which waits
 2025-12-14 waits systemd 258.3-1: this build is new; it may install from 2025-12-15 00:00 UTC
-2025-12-14 waits systemd-libs 258.3-1: everything is built on systemd, which waits
+2025-12-14 waits systemd-libs 258.3-1: it is built from the same source as systemd, which waits
 2025-12-15 installs everything-else 20251215-1, networkmanager 1.54.3-1, systemd 258.3-1, systemd-libs 258.3-1
-2025-12-15 waits dolphin 25.12.0-1: it needs kcoreaddons, and kcoreaddons waits
-2025-12-15 waits kate 25.12.0-1: it needs kcoreaddons, and kcoreaddons waits
-2025-12-15 waits kconfig 6.21.0-1: it is released in kf6 with kcoreaddons, which waits
-2025-12-15 waits ki18n 6.21.0-1: it is released in kf6 with kcoreaddons, which waits
-2025-12-15 waits kio 6.21.0-1: it is released in kf6 with kcoreaddons, which waits
-2025-12-15 waits kirigami 6.21.0-1: it is released in kf6 with kcoreaddons, which waits
-2025-12-15 waits knotifications 6.21.0-1: it is released in kf6 with kcoreaddons, which waits
-2025-12-15 waits konsole 25.12.0-1: it needs kcoreaddons, and kcoreaddons waits
-2025-12-15 waits kwin 6.5.4-3: it needs kcoreaddons, and kcoreaddons waits
-2025-12-15 waits lib32-nvidia-utils 580.119.02-2: it needs nvidia-utils=580.119.02, and nvidia-utils waits
-2025-12-15 waits linux-cachyos-lts-nvidia-open 6.12.62-1: it is built from the same source as linux-cachyos-lts, which waits
-2025-12-15 waits linux-cachyos-nvidia-open 6.18.1-1: it is built from the same source as linux-cachyos, which waits
-2025-12-15 waits okular 25.12.0-1: it needs kcoreaddons, and kcoreaddons waits
 2025-12-16 installs everything-else 20251216-1
 2025-12-16 waits kirigami 6.21.0-2: it is released in kf6 with kcoreaddons, which waits
 2025-12-17 installs everything-else 20251217-1
@@ -66,92 +44,27 @@
 2025-12-19 waits nvidia-utils 590.48.01-2: it starts the machine, and this build is new; it may install from 2026-01-01 16:48 UTC
 2025-12-19 waits vulkan-intel 1:25.3.2-1: it is built from the same source as mesa, which waits
 2025-12-19 waits vulkan-radeon 1:25.3.2-1: it is built from the same source as mesa, which waits
-2025-12-20 waits dolphin 25.12.0-1: everything is built on mkinitcpio, which waits
-2025-12-20 waits fwupd 2.0.19-1: everything is built on mkinitcpio, which waits
-2025-12-20 waits kate 25.12.0-1: everything is built on mkinitcpio, which waits
-2025-12-20 waits kconfig 6.21.0-1: everything is built on mkinitcpio, which waits
-2025-12-20 waits kcoreaddons 6.21.0-1: everything is built on mkinitcpio, which waits
-2025-12-20 waits ki18n 6.21.0-1: everything is built on mkinitcpio, which waits
-2025-12-20 waits kio 6.21.0-1: everything is built on mkinitcpio, which waits
-2025-12-20 waits kirigami 6.21.0-2: everything is built on mkinitcpio, which waits
-2025-12-20 waits knotifications 6.21.0-1: everything is built on mkinitcpio, which waits
-2025-12-20 waits konsole 25.12.0-1: everything is built on mkinitcpio, which waits
-2025-12-20 waits kwin 6.5.4-3: everything is built on mkinitcpio, which waits
-2025-12-20 waits lib32-nvidia-utils 590.48.01-2: everything is built on mkinitcpio, which waits
-2025-12-20 waits linux-cachyos-lts-nvidia-open 6.12.63-1: everything is built on mkinitcpio, which waits
-2025-12-20 waits linux-cachyos-nvidia-open 6.18.2-1: everything is built on mkinitcpio, which waits
-2025-12-20 waits mesa 1:25.3.2-1: everything is built on mkinitcpio, which waits
+2025-12-20 installs everything-else 20251220-1
+2025-12-20 waits fwupd 2.0.19-1: it needs systemd-libs, and systemd-libs waits
+2025-12-20 waits kcoreaddons 6.21.0-1: it needs systemd-libs, and systemd-libs waits
+2025-12-20 waits kwin 6.5.4-3: it needs systemd-libs, and systemd-libs waits
+2025-12-20 waits mesa 1:25.3.2-1: it is built from the same source as vulkan-intel, which waits
 2025-12-20 waits mkinitcpio 40-3: this build is new; it may install from 2025-12-21 00:00 UTC
-2025-12-20 waits okular 25.12.0-1: everything is built on mkinitcpio, which waits
 2025-12-20 waits systemd 259-1: 259 is a new series; it may install from 2025-12-27 00:00 UTC
-2025-12-20 waits systemd-libs 259-1: everything is built on mkinitcpio, which waits
-2025-12-20 waits vulkan-intel 1:25.3.2-1: everything is built on mkinitcpio, which waits
-2025-12-20 waits vulkan-radeon 1:25.3.2-1: everything is built on mkinitcpio, which waits
-2025-12-21 waits dolphin 25.12.0-1: everything is built on systemd, which waits
-2025-12-21 waits fwupd 2.0.19-1: everything is built on systemd, which waits
-2025-12-21 waits kate 25.12.0-1: everything is built on systemd, which waits
-2025-12-21 waits kconfig 6.21.0-1: everything is built on systemd, which waits
-2025-12-21 waits kcoreaddons 6.21.0-1: everything is built on systemd, which waits
-2025-12-21 waits ki18n 6.21.0-1: everything is built on systemd, which waits
-2025-12-21 waits kio 6.21.0-1: everything is built on systemd, which waits
-2025-12-21 waits kirigami 6.21.0-2: everything is built on systemd, which waits
-2025-12-21 waits knotifications 6.21.0-1: everything is built on systemd, which waits
-2025-12-21 waits konsole 25.12.0-1: everything is built on systemd, which waits
-2025-12-21 waits kwin 6.5.4-3: everything is built on systemd, which waits
-2025-12-21 waits lib32-nvidia-utils 590.48.01-2: everything is built on systemd, which waits
-2025-12-21 waits linux-cachyos-lts-nvidia-open 6.12.63-1: everything is built on systemd, which waits
-2025-12-21 waits linux-cachyos-nvidia-open 6.18.2-1: everything is built on systemd, which waits
-2025-12-21 waits mesa 1:25.3.2-1: everything is built on systemd, which waits
-2025-12-21 waits mkinitcpio 40-3: everything is built on systemd, which waits
+2025-12-20 waits systemd-libs 259-1: it is built from the same source as systemd, which waits
+2025-12-20 waits vulkan-intel 1:25.3.2-1: it needs systemd-libs, and systemd-libs waits
+2025-12-20 waits vulkan-radeon 1:25.3.2-1: it needs systemd-libs, and systemd-libs waits
+2025-12-21 installs everything-else 20251221-1
+2025-12-21 waits mkinitcpio 40-3: it needs systemd, and systemd waits
 2025-12-21 waits nvidia-utils 590.48.01-3: it starts the machine, and this build is new; it may install from 2026-01-03 17:35 UTC
-2025-12-21 waits okular 25.12.0-1: everything is built on systemd, which waits
-2025-12-21 waits systemd-libs 259-1: everything is built on systemd, which waits
-2025-12-21 waits vulkan-intel 1:25.3.2-1: everything is built on systemd, which waits
-2025-12-21 waits vulkan-radeon 1:25.3.2-1: everything is built on systemd, which waits
-2025-12-23 waits dolphin 25.12.0-1: everything is built on mkinitcpio, which waits
-2025-12-23 waits fwupd 2.0.19-1: everything is built on mkinitcpio, which waits
-2025-12-23 waits kate 25.12.0-1: everything is built on mkinitcpio, which waits
-2025-12-23 waits kconfig 6.21.0-1: everything is built on mkinitcpio, which waits
-2025-12-23 waits kcoreaddons 6.21.0-1: everything is built on mkinitcpio, which waits
-2025-12-23 waits ki18n 6.21.0-1: everything is built on mkinitcpio, which waits
-2025-12-23 waits kio 6.21.0-1: everything is built on mkinitcpio, which waits
-2025-12-23 waits kirigami 6.21.0-2: everything is built on mkinitcpio, which waits
-2025-12-23 waits knotifications 6.21.0-1: everything is built on mkinitcpio, which waits
-2025-12-23 waits konsole 25.12.0-1: everything is built on mkinitcpio, which waits
-2025-12-23 waits kwin 6.5.4-3: everything is built on mkinitcpio, which waits
-2025-12-23 waits lib32-nvidia-utils 590.48.01-2: everything is built on mkinitcpio, which waits
-2025-12-23 waits linux-cachyos-lts-nvidia-open 6.12.63-1: everything is built on mkinitcpio, which waits
-2025-12-23 waits linux-cachyos-nvidia-open 6.18.2-1: everything is built on mkinitcpio, which waits
-2025-12-23 waits mesa 1:25.3.2-1: everything is built on mkinitcpio, which waits
+2025-12-22 installs everything-else 20251222-1
+2025-12-23 installs everything-else 20251223-1
 2025-12-23 waits mkinitcpio 40-4: this build is new; it may install from 2025-12-23 20:49 UTC
-2025-12-23 waits okular 25.12.0-1: everything is built on mkinitcpio, which waits
-2025-12-23 waits systemd-libs 259-1: everything is built on mkinitcpio, which waits
-2025-12-23 waits vulkan-intel 1:25.3.2-1: everything is built on mkinitcpio, which waits
-2025-12-23 waits vulkan-radeon 1:25.3.2-1: everything is built on mkinitcpio, which waits
-2025-12-24 waits dolphin 25.12.0-1: everything is built on systemd, which waits
-2025-12-24 waits fwupd 2.0.19-1: everything is built on systemd, which waits
-2025-12-24 waits kate 25.12.0-1: everything is built on systemd, which waits
-2025-12-24 waits kconfig 6.21.0-1: everything is built on systemd, which waits
-2025-12-24 waits kcoreaddons 6.21.0-1: everything is built on systemd, which waits
-2025-12-24 waits ki18n 6.21.0-1: everything is built on systemd, which waits
-2025-12-24 waits kio 6.21.0-1: everything is built on systemd, which waits
-2025-12-24 waits kirigami 6.21.0-2: everything is built on systemd, which waits
-2025-12-24 waits knotifications 6.21.0-1: everything is built on systemd, which waits
-2025-12-24 waits konsole 25.12.0-1: everything is built on systemd, which waits
-2025-12-24 waits kwin 6.5.4-3: everything is built on systemd, which waits
-2025-12-24 waits lib32-nvidia-utils 590.48.01-2: everything is built on systemd, which waits
-2025-12-24 waits linux-cachyos-lts-nvidia-open 6.12.63-1: everything is built on systemd, which waits
-2025-12-24 waits linux-cachyos-nvidia-open 6.18.2-1: everything is built on systemd, which waits
-2025-12-24 waits mesa 1:25.3.2-1: everything is built on systemd, which waits
-2025-12-24 waits mkinitcpio 40-4: everything is built on systemd, which waits
-2025-12-24 waits okular 25.12.0-1: everything is built on systemd, which waits
-2025-12-24 waits systemd-libs 259-1: everything is built on systemd, which waits
-2025-12-24 waits vulkan-intel 1:25.3.2-1: everything is built on systemd, which waits
-2025-12-24 waits vulkan-radeon 1:25.3.2-1: everything is built on systemd, which waits
+2025-12-24 installs everything-else 20251224-1
+2025-12-24 waits mkinitcpio 40-4: it needs systemd, and systemd waits
+2025-12-25 installs everything-else 20251225-1
+2025-12-26 installs everything-else 20251226-1
 2025-12-27 installs dolphin 25.12.0-1, everything-else 20251227-1, fwupd 2.0.19-1, kate 25.12.0-1, kconfig 6.21.0-1, kcoreaddons 6.21.0-1, ki18n 6.21.0-1, kio 6.21.0-1, kirigami 6.21.0-2, knotifications 6.21.0-1, konsole 25.12.0-1, kwin 6.5.4-3, mesa 1:25.3.2-1, mkinitcpio 40-4, okular 25.12.0-1, systemd 259-1, systemd-libs 259-1, vulkan-intel 1:25.3.2-1, vulkan-radeon 1:25.3.2-1
-2025-12-27 waits lib32-nvidia-utils 590.48.01-2: it needs nvidia-utils=590.48.01, and nvidia-utils waits
-2025-12-27 waits linux-cachyos-lts-nvidia-open 6.12.63-1: it is built from the same source as linux-cachyos-lts, which waits
-2025-12-27 waits linux-cachyos-nvidia-open 6.18.2-1: it is built from the same source as linux-cachyos, which waits
 2025-12-28 installs everything-else 20251228-1, nvidia-utils 580.119.02-2 from the archive, linux-cachyos 6.18.1-1 from the archive, linux-cachyos-nvidia-open 6.18.1-1 from the archive, linux-cachyos-lts 6.12.62-1 from the archive, linux-cachyos-lts-nvidia-open 6.12.62-1 from the archive, lib32-nvidia-utils 580.119.02-2 from the archive
 2025-12-29 installs everything-else 20251229-1
 2025-12-30 installs everything-else 20251230-1
@@ -169,11 +82,10 @@
 2026-01-05 installs everything-else 20260105-1, mesa 1:25.3.3-1, vulkan-intel 1:25.3.3-1, vulkan-radeon 1:25.3.3-1
 2026-01-06 installs everything-else 20260106-1
 2026-01-07 installs everything-else 20260107-1
-2026-01-08 waits linux-cachyos-nvidia-open 6.18.3-1: everything is built on systemd, which waits
+2026-01-08 installs everything-else 20260108-1
 2026-01-08 waits systemd 259-2: this build is new; it may install from 2026-01-09 00:00 UTC
-2026-01-08 waits systemd-libs 259-2: everything is built on systemd, which waits
+2026-01-08 waits systemd-libs 259-2: it is built from the same source as systemd, which waits
 2026-01-09 installs dolphin 25.12.1-1, everything-else 20260109-1, kate 25.12.1-1, konsole 25.12.1-1, okular 25.12.1-1, systemd 259-2, systemd-libs 259-2
-2026-01-09 waits linux-cachyos-nvidia-open 6.18.3-1: it is built from the same source as linux-cachyos, which waits
 2026-01-10 installs everything-else 20260110-1
 2026-01-10 waits linux-cachyos 6.18.4-1: it starts the machine, and this build is new; it may install from 2026-01-23 15:00 UTC
 2026-01-10 waits linux-cachyos-lts 6.12.64-1: it starts the machine, and this build is new; it may install from 2026-01-23 15:00 UTC
@@ -298,16 +210,14 @@
 2026-02-04 installs everything-else 20260204-1
 2026-02-05 installs everything-else 20260205-1, firefox 147.0.3-1
 2026-02-06 installs dolphin 25.12.2-1, everything-else 20260206-1, kate 25.12.2-1, konsole 25.12.2-1, libreoffice-fresh 26.2.0-1, okular 25.12.2-1
-2026-02-07 waits libreoffice-fresh 26.2.0-2: everything is built on systemd, which waits
+2026-02-07 installs everything-else 20260207-1, libreoffice-fresh 26.2.0-2, linux-cachyos 6.18.7-1 from the archive, linux-cachyos-nvidia-open 6.18.7-1 from the archive, linux-cachyos-lts 6.12.67-1 from the archive, linux-cachyos-lts-nvidia-open 6.12.67-1 from the archive
 2026-02-07 waits linux-cachyos 6.18.9-1: it starts the machine, and this build is new; it may install from 2026-02-20 17:54 UTC
 2026-02-07 waits linux-cachyos-lts 6.12.69-1: it starts the machine, and this build is new; it may install from 2026-02-20 17:54 UTC
-2026-02-07 waits linux-cachyos-lts-nvidia-open 6.12.69-1: everything is built on systemd, which waits
-2026-02-07 waits linux-cachyos-nvidia-open 6.18.9-1: everything is built on systemd, which waits
+2026-02-07 waits linux-cachyos-lts-nvidia-open 6.12.69-1: it is built from the same source as linux-cachyos-lts, which waits
+2026-02-07 waits linux-cachyos-nvidia-open 6.18.9-1: it is built from the same source as linux-cachyos, which waits
 2026-02-07 waits systemd 259.1-1: this build is new; it may install from 2026-02-07 18:07 UTC
-2026-02-07 waits systemd-libs 259.1-1: everything is built on systemd, which waits
-2026-02-08 installs everything-else 20260208-1, libreoffice-fresh 26.2.0-2, systemd 259.1-1, systemd-libs 259.1-1, linux-cachyos 6.18.7-1 from the archive, linux-cachyos-nvidia-open 6.18.7-1 from the archive, linux-cachyos-lts 6.12.67-1 from the archive, linux-cachyos-lts-nvidia-open 6.12.67-1 from the archive
-2026-02-08 waits linux-cachyos-lts-nvidia-open 6.12.69-1: it is built from the same source as linux-cachyos-lts, which waits
-2026-02-08 waits linux-cachyos-nvidia-open 6.18.9-1: it is built from the same source as linux-cachyos, which waits
+2026-02-07 waits systemd-libs 259.1-1: it is built from the same source as systemd, which waits
+2026-02-08 installs everything-else 20260208-1, systemd 259.1-1, systemd-libs 259.1-1
 2026-02-09 installs everything-else 20260209-1
 2026-02-09 waits mesa 1:25.3.5-1: this build is new; it may install from 2026-02-10 00:00 UTC
 2026-02-09 waits vulkan-intel 1:25.3.5-1: it is built from the same source as mesa, which waits
@@ -382,33 +292,18 @@
 2026-02-27 waits mesa 1:26.0.1-1: 26.0 is a new series; it may install from 2026-03-06 00:00 UTC
 2026-02-27 waits vulkan-intel 1:26.0.1-1: it is built from the same source as mesa, which waits
 2026-02-27 waits vulkan-radeon 1:26.0.1-1: it is built from the same source as mesa, which waits
-2026-02-28 waits breeze 6.6.1-1: everything is built on systemd, which waits
-2026-02-28 waits kwin 6.6.1-3: everything is built on systemd, which waits
+2026-02-28 installs everything-else 20260228-1
 2026-02-28 waits linux-cachyos 6.19.4-1: it starts the machine, and this build is new; it may install from 2026-03-13 10:59 UTC
 2026-02-28 waits linux-cachyos-lts 6.18.14-1: it starts the machine, and this build is new; it may install from 2026-03-13 10:59 UTC
-2026-02-28 waits linux-cachyos-lts-nvidia-open 6.18.14-1: everything is built on systemd, which waits
-2026-02-28 waits linux-cachyos-nvidia-open 6.19.4-1: everything is built on systemd, which waits
-2026-02-28 waits plasma-desktop 6.6.1-1: everything is built on systemd, which waits
-2026-02-28 waits plasma-login-manager 6.6.1-1: everything is built on systemd, which waits
-2026-02-28 waits plasma-workspace 6.6.1-1: everything is built on systemd, which waits
-2026-02-28 waits powerdevil 6.6.1-1: everything is built on systemd, which waits
+2026-02-28 waits linux-cachyos-lts-nvidia-open 6.18.14-1: it is built from the same source as linux-cachyos-lts, which waits
+2026-02-28 waits linux-cachyos-nvidia-open 6.19.4-1: it is built from the same source as linux-cachyos, which waits
 2026-02-28 waits systemd 259.2-1: this build is new; it may install from 2026-03-01 00:00 UTC
-2026-02-28 waits systemd-libs 259.2-1: everything is built on systemd, which waits
-2026-02-28 waits vulkan-intel 1:26.0.1-1: everything is built on systemd, which waits
-2026-02-28 waits vulkan-radeon 1:26.0.1-1: everything is built on systemd, which waits
+2026-02-28 waits systemd-libs 259.2-1: it is built from the same source as systemd, which waits
 2026-03-01 installs everything-else 20260301-1, systemd 259.2-1, systemd-libs 259.2-1
-2026-03-01 waits breeze 6.6.1-1: it is released in plasma with kwin, which waits
-2026-03-01 waits kwin 6.6.1-3: it needs mesa, and mesa waits
 2026-03-01 waits linux-cachyos 6.19.5-2: it starts the machine, and this build is new; it may install from 2026-03-14 10:42 UTC
 2026-03-01 waits linux-cachyos-lts 6.18.15-2: it starts the machine, and this build is new; it may install from 2026-03-14 10:42 UTC
 2026-03-01 waits linux-cachyos-lts-nvidia-open 6.18.15-2: it is built from the same source as linux-cachyos-lts, which waits
 2026-03-01 waits linux-cachyos-nvidia-open 6.19.5-2: it is built from the same source as linux-cachyos, which waits
-2026-03-01 waits plasma-desktop 6.6.1-1: it is released in plasma with kwin, which waits
-2026-03-01 waits plasma-login-manager 6.6.1-1: it is released in plasma with kwin, which waits
-2026-03-01 waits plasma-workspace 6.6.1-1: it is released in plasma with kwin, which waits
-2026-03-01 waits powerdevil 6.6.1-1: it is released in plasma with kwin, which waits
-2026-03-01 waits vulkan-intel 1:26.0.1-1: it is built from the same source as mesa, which waits
-2026-03-01 waits vulkan-radeon 1:26.0.1-1: it is built from the same source as mesa, which waits
 2026-03-02 installs everything-else 20260302-1
 2026-03-03 installs everything-else 20260303-1, kirigami 6.23.1-1
 2026-03-04 installs everything-else 20260304-1
@@ -418,51 +313,44 @@
 2026-03-04 waits plasma-login-manager 6.6.2-1: this build is new; it may install from 2026-03-04 22:11 UTC
 2026-03-04 waits plasma-workspace 6.6.2-1: this build is new; it may install from 2026-03-04 22:08 UTC
 2026-03-04 waits powerdevil 6.6.2-1: it is released in plasma with kwin, which waits
-2026-03-05 waits breeze 6.6.2-1: everything is built on systemd, which waits
-2026-03-05 waits kwin 6.6.2-1: everything is built on systemd, which waits
+2026-03-05 installs everything-else 20260305-1
+2026-03-05 waits kwin 6.6.2-1: it needs mesa, and mesa waits
 2026-03-05 waits linux-cachyos 6.19.6-1: it starts the machine, and this build is new; it may install from 2026-03-18 15:19 UTC
 2026-03-05 waits linux-cachyos-lts 6.18.16-1: it starts the machine, and this build is new; it may install from 2026-03-18 15:19 UTC
-2026-03-05 waits linux-cachyos-lts-nvidia-open 6.18.16-1: everything is built on systemd, which waits
-2026-03-05 waits linux-cachyos-nvidia-open 6.19.6-1: everything is built on systemd, which waits
-2026-03-05 waits plasma-desktop 6.6.2-1: everything is built on systemd, which waits
-2026-03-05 waits plasma-login-manager 6.6.2-1: everything is built on systemd, which waits
-2026-03-05 waits plasma-workspace 6.6.2-1: everything is built on systemd, which waits
-2026-03-05 waits powerdevil 6.6.2-1: everything is built on systemd, which waits
+2026-03-05 waits linux-cachyos-lts-nvidia-open 6.18.16-1: it is built from the same source as linux-cachyos-lts, which waits
+2026-03-05 waits linux-cachyos-nvidia-open 6.19.6-1: it is built from the same source as linux-cachyos, which waits
+2026-03-05 waits plasma-login-manager 6.6.2-1: it is released in plasma with kwin, which waits
+2026-03-05 waits plasma-workspace 6.6.2-1: it is released in plasma with kwin, which waits
 2026-03-05 waits systemd 259.3-1: this build is new; it may install from 2026-03-05 14:38 UTC
-2026-03-05 waits systemd-libs 259.3-1: everything is built on systemd, which waits
-2026-03-05 waits vulkan-intel 1:26.0.1-1: everything is built on systemd, which waits
-2026-03-05 waits vulkan-radeon 1:26.0.1-1: everything is built on systemd, which waits
+2026-03-05 waits systemd-libs 259.3-1: it is built from the same source as systemd, which waits
 2026-03-06 installs breeze 6.6.2-1, dolphin 25.12.3-1, everything-else 20260306-1, kate 25.12.3-1, konsole 25.12.3-1, kwin 6.6.2-1, mesa 1:26.0.1-1, networkmanager 1.56.0-1, okular 25.12.3-1, pipewire 1:1.6.0-1, plasma-desktop 6.6.2-1, plasma-login-manager 6.6.2-1, plasma-workspace 6.6.2-1, powerdevil 6.6.2-1, systemd 259.3-1, systemd-libs 259.3-1, vulkan-intel 1:26.0.1-1, vulkan-radeon 1:26.0.1-1
-2026-03-06 waits linux-cachyos-lts-nvidia-open 6.18.16-1: it is built from the same source as linux-cachyos-lts, which waits
-2026-03-06 waits linux-cachyos-nvidia-open 6.19.6-1: it is built from the same source as linux-cachyos, which waits
 2026-03-07 installs everything-else 20260307-1, pipewire 1:1.6.0-2
 2026-03-08 installs everything-else 20260308-1
 2026-03-09 installs everything-else 20260309-1
 2026-03-10 installs everything-else 20260310-1
 2026-03-11 installs everything-else 20260311-1, firefox 148.0.2-1, linux-firmware 20260309-1, pipewire 1:1.6.1-1
 2026-03-12 installs everything-else 20260312-1
-2026-03-13 waits fwupd 2.1.1-1: everything is built on systemd, which waits
-2026-03-13 waits lib32-nvidia-utils 595.45.04-2: everything is built on systemd, which waits
+2026-03-13 installs everything-else 20260313-1
+2026-03-13 waits fwupd 2.1.1-1: it needs systemd-libs, and systemd-libs waits
+2026-03-13 waits lib32-nvidia-utils 595.45.04-2: it needs nvidia-utils=595.45.04, and nvidia-utils waits
 2026-03-13 waits linux-cachyos 6.19.7-1: it starts the machine, and this build is new; it may install from 2026-03-26 16:33 UTC
 2026-03-13 waits linux-cachyos-lts 6.18.17-1: it starts the machine, and this build is new; it may install from 2026-03-26 16:33 UTC
-2026-03-13 waits linux-cachyos-lts-nvidia-open 6.18.17-1: everything is built on systemd, which waits
-2026-03-13 waits linux-cachyos-nvidia-open 6.19.7-1: everything is built on systemd, which waits
+2026-03-13 waits linux-cachyos-lts-nvidia-open 6.18.17-1: it is built from the same source as linux-cachyos-lts, which waits
+2026-03-13 waits linux-cachyos-nvidia-open 6.19.7-1: it is built from the same source as linux-cachyos, which waits
 2026-03-13 waits nvidia-utils 595.45.04-2: it starts the machine, and this build is new; it may install from 2026-03-26 16:05 UTC
 2026-03-13 waits systemd 259.4-1: this build is new; it may install from 2026-03-13 17:28 UTC
-2026-03-13 waits systemd-libs 259.4-1: everything is built on systemd, which waits
+2026-03-13 waits systemd-libs 259.4-1: it is built from the same source as systemd, which waits
+2026-03-14 installs everything-else 20260314-1
 2026-03-14 waits linux-cachyos 6.19.8-1: it starts the machine, and this build is new; it may install from 2026-03-27 18:14 UTC
 2026-03-14 waits linux-cachyos-lts 6.18.18-1: it starts the machine, and this build is new; it may install from 2026-03-27 18:14 UTC
-2026-03-14 waits linux-cachyos-lts-nvidia-open 6.18.18-1: everything is built on systemd, which waits
-2026-03-14 waits linux-cachyos-nvidia-open 6.19.8-1: everything is built on systemd, which waits
+2026-03-14 waits linux-cachyos-lts-nvidia-open 6.18.18-1: it is built from the same source as linux-cachyos-lts, which waits
+2026-03-14 waits linux-cachyos-nvidia-open 6.19.8-1: it is built from the same source as linux-cachyos, which waits
 2026-03-14 waits mesa 1:26.0.2-1: this build is new; it may install from 2026-03-15 00:00 UTC
 2026-03-14 waits systemd 259.5-1: this build is new; it may install from 2026-03-14 16:59 UTC
-2026-03-14 waits systemd-libs 259.5-1: everything is built on systemd, which waits
-2026-03-14 waits vulkan-intel 1:26.0.2-1: everything is built on systemd, which waits
-2026-03-14 waits vulkan-radeon 1:26.0.2-1: everything is built on systemd, which waits
+2026-03-14 waits systemd-libs 259.5-1: it is built from the same source as systemd, which waits
+2026-03-14 waits vulkan-intel 1:26.0.2-1: it is built from the same source as mesa, which waits
+2026-03-14 waits vulkan-radeon 1:26.0.2-1: it is built from the same source as mesa, which waits
 2026-03-15 installs everything-else 20260315-1, fwupd 2.1.1-1, libreoffice-fresh 26.2.1-2, mesa 1:26.0.2-1, obs-studio 32.1.0-1, systemd 259.5-1, systemd-libs 259.5-1, vulkan-intel 1:26.0.2-1, vulkan-radeon 1:26.0.2-1, linux-cachyos 6.19.5-2 from the archive, linux-cachyos-nvidia-open 6.19.5-2 from the archive, linux-cachyos-lts 6.18.15-2 from the archive, linux-cachyos-lts-nvidia-open 6.18.15-2 from the archive
-2026-03-15 waits lib32-nvidia-utils 595.45.04-2: it needs nvidia-utils=595.45.04, and nvidia-utils waits
-2026-03-15 waits linux-cachyos-lts-nvidia-open 6.18.18-1: it is built from the same source as linux-cachyos-lts, which waits
-2026-03-15 waits linux-cachyos-nvidia-open 6.19.8-1: it is built from the same source as linux-cachyos, which waits
 2026-03-16 installs everything-else 20260316-1
 2026-03-17 installs everything-else 20260317-1, pipewire 1:1.6.2-1
 2026-03-17 waits kconfig 6.24.0-1: it is released in kf6 with kcoreaddons, which waits
@@ -479,64 +367,59 @@
 2026-03-19 waits plasma-login-manager 6.6.3-1: this build is new; it may install from 2026-03-19 19:37 UTC
 2026-03-19 waits plasma-workspace 6.6.3-1: this build is new; it may install from 2026-03-19 19:34 UTC
 2026-03-19 waits powerdevil 6.6.3-1: it needs kcoreaddons, and kcoreaddons waits
-2026-03-20 waits breeze 6.6.3-1: everything is built on systemd, which waits
-2026-03-20 waits kconfig 6.24.0-1: everything is built on systemd, which waits
-2026-03-20 waits ki18n 6.24.0-1: everything is built on systemd, which waits
-2026-03-20 waits kio 6.24.0-1: everything is built on systemd, which waits
-2026-03-20 waits kirigami 6.24.0-1: everything is built on systemd, which waits
-2026-03-20 waits knotifications 6.24.0-1: everything is built on systemd, which waits
-2026-03-20 waits kwin 6.6.3-1: everything is built on systemd, which waits
-2026-03-20 waits lib32-nvidia-utils 595.45.04-2: everything is built on systemd, which waits
+2026-03-20 installs everything-else 20260320-1
+2026-03-20 waits kwin 6.6.3-1: it needs kcoreaddons, and kcoreaddons waits
 2026-03-20 waits linux-cachyos 6.19.9-1: it starts the machine, and this build is new; it may install from 2026-04-02 18:03 UTC
 2026-03-20 waits linux-cachyos-lts 6.18.19-1: it starts the machine, and this build is new; it may install from 2026-04-02 18:03 UTC
-2026-03-20 waits linux-cachyos-lts-nvidia-open 6.18.19-1: everything is built on systemd, which waits
-2026-03-20 waits linux-cachyos-nvidia-open 6.19.9-1: everything is built on systemd, which waits
+2026-03-20 waits linux-cachyos-lts-nvidia-open 6.18.19-1: it is built from the same source as linux-cachyos-lts, which waits
+2026-03-20 waits linux-cachyos-nvidia-open 6.19.9-1: it is built from the same source as linux-cachyos, which waits
 2026-03-20 waits mesa 1:26.0.3-1: this build is new; it may install from 2026-03-21 00:00 UTC
-2026-03-20 waits plasma-desktop 6.6.3-1: everything is built on systemd, which waits
-2026-03-20 waits plasma-login-manager 6.6.3-1: everything is built on systemd, which waits
-2026-03-20 waits plasma-workspace 6.6.3-1: everything is built on systemd, which waits
-2026-03-20 waits powerdevil 6.6.3-1: everything is built on systemd, which waits
+2026-03-20 waits plasma-login-manager 6.6.3-1: it needs kcoreaddons, and kcoreaddons waits
+2026-03-20 waits plasma-workspace 6.6.3-1: it needs kcoreaddons, and kcoreaddons waits
 2026-03-20 waits systemd 260-1: 260 is a new series; it may install from 2026-03-27 00:00 UTC
-2026-03-20 waits systemd-libs 260-1: everything is built on systemd, which waits
-2026-03-20 waits vulkan-intel 1:26.0.3-1: everything is built on systemd, which waits
-2026-03-20 waits vulkan-radeon 1:26.0.3-1: everything is built on systemd, which waits
-2026-03-21 waits mesa 1:26.0.3-1: everything is built on systemd, which waits
+2026-03-20 waits systemd-libs 260-1: it is built from the same source as systemd, which waits
+2026-03-20 waits vulkan-intel 1:26.0.3-1: it is built from the same source as mesa, which waits
+2026-03-20 waits vulkan-radeon 1:26.0.3-1: it is built from the same source as mesa, which waits
+2026-03-21 installs everything-else 20260321-1
+2026-03-21 waits mesa 1:26.0.3-1: it is built from the same source as vulkan-intel, which waits
+2026-03-21 waits vulkan-intel 1:26.0.3-1: it needs systemd-libs, and systemd-libs waits
+2026-03-21 waits vulkan-radeon 1:26.0.3-1: it needs systemd-libs, and systemd-libs waits
+2026-03-22 installs everything-else 20260322-1
 2026-03-22 waits linux-cachyos 6.19.9-1: CachyOS's kernel tracker has open reports that this build does not boot (#774)
 2026-03-22 waits linux-cachyos-lts 6.18.19-1: CachyOS's kernel tracker has open reports that this build does not boot (#774)
 2026-03-22 waits nvidia-utils 595.45.04-3: it starts the machine, and this build is new; it may install from 2026-04-04 19:35 UTC
-2026-03-23 waits kconfig 6.24.0-2: everything is built on systemd, which waits
+2026-03-23 installs everything-else 20260323-1
+2026-03-23 waits kconfig 6.24.0-2: it is released in kf6 with kcoreaddons, which waits
 2026-03-23 waits kcoreaddons 6.24.0-2: 6.24 is a new series; it may install from 2026-03-24 00:00 UTC
-2026-03-24 waits kcoreaddons 6.24.0-2: everything is built on systemd, which waits
-2026-03-24 waits ki18n 6.24.0-2: everything is built on systemd, which waits
-2026-03-24 waits kio 6.24.0-2: everything is built on systemd, which waits
-2026-03-24 waits knotifications 6.24.0-2: everything is built on systemd, which waits
+2026-03-24 installs everything-else 20260324-1
+2026-03-24 waits kcoreaddons 6.24.0-2: it needs systemd-libs, and systemd-libs waits
+2026-03-24 waits ki18n 6.24.0-2: it is released in kf6 with kcoreaddons, which waits
+2026-03-24 waits kio 6.24.0-2: it is released in kf6 with kcoreaddons, which waits
+2026-03-24 waits knotifications 6.24.0-2: it is released in kf6 with kcoreaddons, which waits
+2026-03-24 waits kwin 6.6.3-1: it needs systemd-libs, and systemd-libs waits
+2026-03-24 waits plasma-desktop 6.6.3-1: it needs systemd-libs, and systemd-libs waits
+2026-03-24 waits plasma-login-manager 6.6.3-1: it needs systemd-libs, and systemd-libs waits
+2026-03-24 waits plasma-workspace 6.6.3-1: it needs systemd-libs, and systemd-libs waits
+2026-03-24 waits powerdevil 6.6.3-1: it needs systemd-libs, and systemd-libs waits
 2026-03-24 waits systemd 260.1-1: 260 is a new series; it may install from 2026-03-27 00:00 UTC
-2026-03-24 waits systemd-libs 260.1-1: everything is built on systemd, which waits
-2026-03-25 waits firefox 149.0-1: everything is built on systemd, which waits
-2026-03-25 waits lib32-nvidia-utils 595.58.03-1: everything is built on systemd, which waits
+2026-03-24 waits systemd-libs 260.1-1: it is built from the same source as systemd, which waits
+2026-03-25 installs everything-else 20260325-1, firefox 149.0-1
+2026-03-25 waits lib32-nvidia-utils 595.58.03-1: it needs nvidia-utils=595.58.03, and nvidia-utils waits
 2026-03-25 waits linux-cachyos 6.19.9-2: it starts the machine, and this build is new; it may install from 2026-04-07 15:08 UTC
 2026-03-25 waits linux-cachyos-lts 6.18.19-2: it starts the machine, and this build is new; it may install from 2026-04-07 15:08 UTC
-2026-03-25 waits linux-cachyos-lts-nvidia-open 6.18.19-2: everything is built on systemd, which waits
-2026-03-25 waits linux-cachyos-nvidia-open 6.19.9-2: everything is built on systemd, which waits
+2026-03-25 waits linux-cachyos-lts-nvidia-open 6.18.19-2: it is built from the same source as linux-cachyos-lts, which waits
+2026-03-25 waits linux-cachyos-nvidia-open 6.19.9-2: it is built from the same source as linux-cachyos, which waits
 2026-03-25 waits nvidia-utils 595.58.03-1: it starts the machine, and this build is new; it may install from 2026-04-07 14:54 UTC
-2026-03-26 waits krita 6.0.0-1: everything is built on systemd, which waits
+2026-03-26 installs everything-else 20260326-1
+2026-03-26 waits krita 6.0.0-1: it needs kcoreaddons, and kcoreaddons waits
 2026-03-26 waits linux-cachyos 6.19.10-1: it starts the machine, and this build is new; it may install from 2026-04-08 15:05 UTC
 2026-03-26 waits linux-cachyos-lts 6.18.20-1: it starts the machine, and this build is new; it may install from 2026-04-08 15:05 UTC
-2026-03-26 waits linux-cachyos-lts-nvidia-open 6.18.20-1: everything is built on systemd, which waits
-2026-03-26 waits linux-cachyos-nvidia-open 6.19.10-1: everything is built on systemd, which waits
-2026-03-27 installs everything-else 20260327-1, firefox 149.0-1, mesa 1:26.0.3-1, systemd 260.1-1, systemd-libs 260.1-1, vulkan-intel 1:26.0.3-1, vulkan-radeon 1:26.0.3-1
-2026-03-27 waits breeze 6.6.3-1: it needs kcoreaddons, and kcoreaddons waits
-2026-03-27 waits kconfig 6.24.0-2: it is released in kf6 with kcoreaddons, which waits
+2026-03-26 waits linux-cachyos-lts-nvidia-open 6.18.20-1: it is built from the same source as linux-cachyos-lts, which waits
+2026-03-26 waits linux-cachyos-nvidia-open 6.19.10-1: it is built from the same source as linux-cachyos, which waits
+2026-03-27 installs everything-else 20260327-1, mesa 1:26.0.3-1, systemd 260.1-1, systemd-libs 260.1-1, vulkan-intel 1:26.0.3-1, vulkan-radeon 1:26.0.3-1
 2026-03-27 waits kcoreaddons 6.24.0-3: this build is new; it may install from 2026-03-28 00:00 UTC
-2026-03-27 waits ki18n 6.24.0-2: it is released in kf6 with kcoreaddons, which waits
-2026-03-27 waits kio 6.24.0-2: it is released in kf6 with kcoreaddons, which waits
-2026-03-27 waits kirigami 6.24.0-1: it is released in kf6 with kcoreaddons, which waits
 2026-03-27 waits knotifications 6.24.0-3: it is released in kf6 with kcoreaddons, which waits
-2026-03-27 waits krita 6.0.0-1: it needs kcoreaddons, and kcoreaddons waits
 2026-03-27 waits kwin 6.6.3-4: this build is new; it may install from 2026-03-28 00:00 UTC
-2026-03-27 waits lib32-nvidia-utils 595.58.03-1: it needs nvidia-utils=595.58.03, and nvidia-utils waits
-2026-03-27 waits linux-cachyos-lts-nvidia-open 6.18.20-1: it is built from the same source as linux-cachyos-lts, which waits
-2026-03-27 waits linux-cachyos-nvidia-open 6.19.10-1: it is built from the same source as linux-cachyos, which waits
 2026-03-27 waits obs-studio 32.1.0-2: it needs qt6-svg, and qt6-svg waits
 2026-03-27 waits plasma-desktop 6.6.3-1: it needs kcoreaddons, and kcoreaddons waits
 2026-03-27 waits plasma-login-manager 6.6.3-1: it needs kcoreaddons, and kcoreaddons waits
@@ -640,19 +523,16 @@
 2026-04-22 waits linux-cachyos-lts-nvidia-open 6.18.23-1: everything is built on glibc, which waits
 2026-04-22 waits linux-cachyos-nvidia-open 7.0.0-1: everything is built on glibc, which waits
 2026-04-22 waits obs-studio 32.1.2-1: everything is built on glibc, which waits
-2026-04-23 waits glibc 2.43+r22+g8362e8ce10b2-1: everything is built on systemd, which waits
-2026-04-23 waits libreoffice-fresh 26.2.2-4: everything is built on systemd, which waits
+2026-04-23 installs everything-else 20260423-1, glibc 2.43+r22+g8362e8ce10b2-1, libreoffice-fresh 26.2.2-4
 2026-04-23 waits linux-cachyos 7.0.1-1: it starts the machine, and this build is new; it may install from 2026-05-06 18:10 UTC
 2026-04-23 waits linux-cachyos-lts 6.18.24-1: it starts the machine, and this build is new; it may install from 2026-05-06 18:10 UTC
-2026-04-23 waits linux-cachyos-lts-nvidia-open 6.18.24-1: everything is built on systemd, which waits
-2026-04-23 waits linux-cachyos-nvidia-open 7.0.1-1: everything is built on systemd, which waits
-2026-04-23 waits obs-studio 32.1.2-1: everything is built on systemd, which waits
-2026-04-23 waits pipewire 1:1.6.4-1: everything is built on systemd, which waits
+2026-04-23 waits linux-cachyos-lts-nvidia-open 6.18.24-1: it is built from the same source as linux-cachyos-lts, which waits
+2026-04-23 waits linux-cachyos-nvidia-open 7.0.1-1: it is built from the same source as linux-cachyos, which waits
+2026-04-23 waits obs-studio 32.1.2-1: it needs pipewire, and pipewire waits
+2026-04-23 waits pipewire 1:1.6.4-1: it needs systemd-libs, and systemd-libs waits
 2026-04-23 waits systemd 260.1-2: this build is new; it may install from 2026-04-23 11:21 UTC
-2026-04-23 waits systemd-libs 260.1-2: everything is built on systemd, which waits
-2026-04-24 installs everything-else 20260424-1, glibc 2.43+r22+g8362e8ce10b2-1, libreoffice-fresh 26.2.2-4, obs-studio 32.1.2-1, pipewire 1:1.6.4-1, systemd 260.1-2, systemd-libs 260.1-2
-2026-04-24 waits linux-cachyos-lts-nvidia-open 6.18.24-1: it is built from the same source as linux-cachyos-lts, which waits
-2026-04-24 waits linux-cachyos-nvidia-open 7.0.1-1: it is built from the same source as linux-cachyos, which waits
+2026-04-23 waits systemd-libs 260.1-2: it is built from the same source as systemd, which waits
+2026-04-24 installs everything-else 20260424-1, obs-studio 32.1.2-1, pipewire 1:1.6.4-1, systemd 260.1-2, systemd-libs 260.1-2
 2026-04-25 installs everything-else 20260425-1, fwupd 2.1.2-1, libreoffice-fresh 26.2.2-5
 2026-04-26 installs everything-else 20260426-1, linux-cachyos 6.19.12-1 from the archive, linux-cachyos-nvidia-open 6.19.12-1 from the archive, linux-cachyos-lts 6.18.22-1 from the archive, linux-cachyos-lts-nvidia-open 6.18.22-1 from the archive
 2026-04-27 installs everything-else 20260427-1, krita 6.0.1-5, python 3.14.4-1
@@ -669,42 +549,30 @@
 2026-04-30 waits linux-cachyos-lts-nvidia-open 6.18.25-2: it is built from the same source as linux-cachyos-lts, which waits
 2026-04-30 waits linux-cachyos-nvidia-open 7.0.2-2: it is built from the same source as linux-cachyos, which waits
 2026-04-30 waits nvidia-utils 595.71.05-1: it starts the machine, and this build is new; it may install from 2026-05-13 07:56 UTC
-2026-05-01 waits lib32-nvidia-utils 595.71.05-1: everything is built on mkinitcpio, which waits
-2026-05-01 waits libreoffice-fresh 26.2.3-1: everything is built on mkinitcpio, which waits
-2026-05-01 waits linux-cachyos-lts-nvidia-open 6.18.25-2: everything is built on mkinitcpio, which waits
-2026-05-01 waits linux-cachyos-nvidia-open 7.0.2-2: everything is built on mkinitcpio, which waits
+2026-05-01 installs everything-else 20260501-1, libreoffice-fresh 26.2.3-1
 2026-05-01 waits mesa 1:26.0.6-1: this build is new; it may install from 2026-05-02 00:00 UTC
 2026-05-01 waits mkinitcpio 41-3: 41 is a new series; it may install from 2026-05-08 00:00 UTC
-2026-05-01 waits vulkan-intel 1:26.0.6-1: everything is built on mkinitcpio, which waits
-2026-05-01 waits vulkan-radeon 1:26.0.6-1: everything is built on mkinitcpio, which waits
+2026-05-01 waits vulkan-intel 1:26.0.6-1: it is built from the same source as mesa, which waits
+2026-05-01 waits vulkan-radeon 1:26.0.6-1: it is built from the same source as mesa, which waits
+2026-05-02 installs everything-else 20260502-1, mesa 1:26.0.6-1, vulkan-intel 1:26.0.6-1, vulkan-radeon 1:26.0.6-1
 2026-05-02 waits linux-cachyos 7.0.3-1: it starts the machine, and this build is new; it may install from 2026-05-15 12:44 UTC
 2026-05-02 waits linux-cachyos-lts 6.18.26-1: it starts the machine, and this build is new; it may install from 2026-05-15 12:44 UTC
-2026-05-02 waits linux-cachyos-lts-nvidia-open 6.18.26-1: everything is built on mkinitcpio, which waits
-2026-05-02 waits linux-cachyos-nvidia-open 7.0.3-1: everything is built on mkinitcpio, which waits
-2026-05-02 waits mesa 1:26.0.6-1: everything is built on mkinitcpio, which waits
+2026-05-02 waits linux-cachyos-lts-nvidia-open 6.18.26-1: it is built from the same source as linux-cachyos-lts, which waits
+2026-05-02 waits linux-cachyos-nvidia-open 7.0.3-1: it is built from the same source as linux-cachyos, which waits
 2026-05-03 waits glibc 2.43+r22+g8362e8ce10b2-2: this build is new; it may install from 2026-05-04 00:00 UTC
 2026-05-03 waits lib32-nvidia-utils 595.71.05-1: everything is built on glibc, which waits
-2026-05-03 waits libreoffice-fresh 26.2.3-1: everything is built on glibc, which waits
 2026-05-03 waits linux-cachyos-lts-nvidia-open 6.18.26-1: everything is built on glibc, which waits
 2026-05-03 waits linux-cachyos-nvidia-open 7.0.3-1: everything is built on glibc, which waits
-2026-05-03 waits mesa 1:26.0.6-1: everything is built on glibc, which waits
-2026-05-03 waits vulkan-intel 1:26.0.6-1: everything is built on glibc, which waits
-2026-05-03 waits vulkan-radeon 1:26.0.6-1: everything is built on glibc, which waits
-2026-05-04 waits glibc 2.43+r22+g8362e8ce10b2-2: everything is built on mkinitcpio, which waits
-2026-05-04 waits lib32-nvidia-utils 595.71.05-1: everything is built on mkinitcpio, which waits
-2026-05-04 waits libreoffice-fresh 26.2.3-1: everything is built on mkinitcpio, which waits
-2026-05-04 waits linux-cachyos-lts-nvidia-open 6.18.26-1: everything is built on mkinitcpio, which waits
-2026-05-04 waits linux-cachyos-nvidia-open 7.0.3-1: everything is built on mkinitcpio, which waits
-2026-05-04 waits mesa 1:26.0.6-1: everything is built on mkinitcpio, which waits
-2026-05-04 waits qbittorrent 5.2.0-1: everything is built on mkinitcpio, which waits
-2026-05-04 waits vulkan-intel 1:26.0.6-1: everything is built on mkinitcpio, which waits
-2026-05-04 waits vulkan-radeon 1:26.0.6-1: everything is built on mkinitcpio, which waits
+2026-05-04 installs everything-else 20260504-1, glibc 2.43+r22+g8362e8ce10b2-2, qbittorrent 5.2.0-1
+2026-05-04 waits lib32-nvidia-utils 595.71.05-1: it needs nvidia-utils=595.71.05, and nvidia-utils waits
+2026-05-04 waits linux-cachyos-lts-nvidia-open 6.18.26-1: it is built from the same source as linux-cachyos-lts, which waits
+2026-05-04 waits linux-cachyos-nvidia-open 7.0.3-1: it is built from the same source as linux-cachyos, which waits
+2026-05-05 installs everything-else 20260505-1
 2026-05-05 waits qt6-base 6.11.0-3: this build is new; it may install from 2026-05-05 11:43 UTC
-2026-05-06 waits obs-studio 32.1.2-2: everything is built on mkinitcpio, which waits
-2026-05-06 waits qt6-base 6.11.0-3: everything is built on mkinitcpio, which waits
+2026-05-06 installs everything-else 20260506-1, obs-studio 32.1.2-2, qt6-base 6.11.0-3
+2026-05-07 installs everything-else 20260507-1, linux-cachyos 7.0.1-1 from the archive, linux-cachyos-nvidia-open 7.0.1-1 from the archive, linux-cachyos-lts 6.18.24-1 from the archive, linux-cachyos-lts-nvidia-open 6.18.24-1 from the archive
 2026-05-07 waits plasma-login-manager 6.6.4-2: this build is new; it may install from 2026-05-07 18:53 UTC
-2026-05-08 installs dolphin 26.04.1-1, everything-else 20260508-1, glibc 2.43+r22+g8362e8ce10b2-2, kate 26.04.1-1, konsole 26.04.1-1, libreoffice-fresh 26.2.3-1, mesa 1:26.0.6-1, mkinitcpio 41-3, obs-studio 32.1.2-2, okular 26.04.1-1, plasma-login-manager 6.6.4-2, qbittorrent 5.2.0-1, qt6-base 6.11.0-3, vulkan-intel 1:26.0.6-1, vulkan-radeon 1:26.0.6-1
-2026-05-08 waits lib32-nvidia-utils 595.71.05-1: it needs nvidia-utils=595.71.05, and nvidia-utils waits
+2026-05-08 installs dolphin 26.04.1-1, everything-else 20260508-1, kate 26.04.1-1, konsole 26.04.1-1, mkinitcpio 41-3, okular 26.04.1-1, plasma-login-manager 6.6.4-2
 2026-05-08 waits linux-cachyos 7.0.4-1: it starts the machine, and this build is new; it may install from 2026-05-21 16:36 UTC
 2026-05-08 waits linux-cachyos-lts 6.18.27-1: it starts the machine, and this build is new; it may install from 2026-05-21 16:36 UTC
 2026-05-08 waits linux-cachyos-lts-nvidia-open 6.18.27-1: it is built from the same source as linux-cachyos-lts, which waits
@@ -779,23 +647,21 @@
 2026-05-26 installs everything-else 20260526-1, sddm 0.21.0-7
 2026-05-27 installs everything-else 20260527-1, firefox 151.0.2-1, krita 6.0.2-1, pipewire 1:1.6.6-1, qbittorrent 5.2.1-1
 2026-05-28 installs everything-else 20260528-1, obs-studio 32.1.2-4
+2026-05-29 installs everything-else 20260529-1
 2026-05-29 waits kwin 6.6.5-3: this build is new; it may install from 2026-05-30 00:00 UTC
-2026-05-29 waits lib32-nvidia-utils 610.43.02-1: everything is built on mkinitcpio, which waits
+2026-05-29 waits lib32-nvidia-utils 610.43.02-1: it needs nvidia-utils=610.43.02, and nvidia-utils waits
 2026-05-29 waits linux-cachyos 7.0.10-2: it starts the machine, and this build is new; it may install from 2026-06-11 09:11 UTC
 2026-05-29 waits linux-cachyos-lts 6.18.33-2: it starts the machine, and this build is new; it may install from 2026-06-11 09:11 UTC
-2026-05-29 waits linux-cachyos-lts-nvidia-open 6.18.33-2: everything is built on mkinitcpio, which waits
-2026-05-29 waits linux-cachyos-nvidia-open 7.0.10-2: everything is built on mkinitcpio, which waits
-2026-05-29 waits mesa 1:26.1.1-2: everything is built on mkinitcpio, which waits
+2026-05-29 waits linux-cachyos-lts-nvidia-open 6.18.33-2: it is built from the same source as linux-cachyos-lts, which waits
+2026-05-29 waits linux-cachyos-nvidia-open 7.0.10-2: it is built from the same source as linux-cachyos, which waits
+2026-05-29 waits mesa 1:26.1.1-2: it is built from the same source as vulkan-intel, which waits
 2026-05-29 waits mkinitcpio 41-4: this build is new; it may install from 2026-05-29 12:39 UTC
 2026-05-29 waits nvidia-utils 610.43.02-1: it starts the machine, and this build is new; it may install from 2026-06-11 10:42 UTC
 2026-05-29 waits systemd 260.2-2: this build is new; it may install from 2026-05-30 00:00 UTC
-2026-05-29 waits systemd-libs 260.2-2: everything is built on mkinitcpio, which waits
-2026-05-29 waits vulkan-intel 1:26.1.1-2: everything is built on mkinitcpio, which waits
-2026-05-29 waits vulkan-radeon 1:26.1.1-2: everything is built on mkinitcpio, which waits
+2026-05-29 waits systemd-libs 260.2-2: it is built from the same source as systemd, which waits
+2026-05-29 waits vulkan-intel 1:26.1.1-2: it needs systemd-libs, and systemd-libs waits
+2026-05-29 waits vulkan-radeon 1:26.1.1-2: it needs systemd-libs, and systemd-libs waits
 2026-05-30 installs everything-else 20260530-1, fwupd 2.1.4-2, krita 6.0.2-2, kwin 6.6.5-3, mesa 1:26.1.1-2, mkinitcpio 41-4, systemd 260.2-2, systemd-libs 260.2-2, vulkan-intel 1:26.1.1-2, vulkan-radeon 1:26.1.1-2, nvidia-utils 595.71.05-2 from the archive, linux-cachyos 7.0.8-1 from the archive, linux-cachyos-nvidia-open 7.0.8-1 from the archive, linux-cachyos-lts 6.18.31-1 from the archive, linux-cachyos-lts-nvidia-open 6.18.31-1 from the archive, lib32-nvidia-utils 595.71.05-1 from the archive
-2026-05-30 waits lib32-nvidia-utils 610.43.02-1: it needs nvidia-utils=610.43.02, and nvidia-utils waits
-2026-05-30 waits linux-cachyos-lts-nvidia-open 6.18.33-2: it is built from the same source as linux-cachyos-lts, which waits
-2026-05-30 waits linux-cachyos-nvidia-open 7.0.10-2: it is built from the same source as linux-cachyos, which waits
 2026-05-30 waits nvidia-utils 610.43.02-3: it starts the machine, and this build is new; it may install from 2026-06-12 17:45 UTC
 2026-05-31 installs everything-else 20260531-1, kirigami 6.26.0-2
 2026-06-01 installs everything-else 20260601-1, obs-studio 32.1.2-5, linux-cachyos 7.0.9-1 from the archive, linux-cachyos-nvidia-open 7.0.9-1 from the archive, linux-cachyos-lts 6.18.32-1 from the archive, linux-cachyos-lts-nvidia-open 6.18.32-1 from the archive
@@ -860,61 +726,53 @@
 2026-06-21 waits powerdevil 6.7.0-1: it is released in plasma with kwin, which waits
 2026-06-22 installs everything-else 20260622-1
 2026-06-23 installs everything-else 20260623-1
-2026-06-24 waits breeze 6.7.1-1: everything is built on systemd, which waits
-2026-06-24 waits firefox 152.0.2-1: everything is built on systemd, which waits
+2026-06-24 installs everything-else 20260624-1, firefox 152.0.2-1, linux-cachyos 7.0.12-1 from the archive, linux-cachyos-nvidia-open 7.0.12-1 from the archive, linux-cachyos-lts 6.18.35-1 from the archive, linux-cachyos-lts-nvidia-open 6.18.35-1 from the archive
+2026-06-24 waits breeze 6.7.1-1: it is released in plasma with kwin, which waits
 2026-06-24 waits kwin 6.7.1-1: 6.7 is a new series; it may install from 2026-06-26 00:00 UTC
-2026-06-24 waits linux-cachyos-lts-nvidia-open 6.18.36-1: everything is built on systemd, which waits
-2026-06-24 waits linux-cachyos-nvidia-open 7.1.1-2: everything is built on systemd, which waits
-2026-06-24 waits plasma-desktop 6.7.1-1: everything is built on systemd, which waits
+2026-06-24 waits plasma-desktop 6.7.1-1: it is released in plasma with kwin, which waits
 2026-06-24 waits plasma-login-manager 6.7.1-1: 6.7 is a new series; it may install from 2026-06-26 00:00 UTC
 2026-06-24 waits plasma-workspace 6.7.1-1: 6.7 is a new series; it may install from 2026-06-26 00:00 UTC
-2026-06-24 waits powerdevil 6.7.1-1: everything is built on systemd, which waits
+2026-06-24 waits powerdevil 6.7.1-1: it is released in plasma with kwin, which waits
 2026-06-24 waits systemd 261-1: 261 is a new series; it may install from 2026-07-01 00:00 UTC
-2026-06-24 waits systemd-libs 261-1: everything is built on systemd, which waits
-2026-06-26 waits firefox 152.0.3-1: everything is built on systemd, which waits
-2026-06-26 waits kwin 6.7.1-1: everything is built on systemd, which waits
-2026-06-26 waits libreoffice-fresh 26.2.4-3: everything is built on systemd, which waits
-2026-06-26 waits linux-firmware 20260622-1: everything is built on systemd, which waits
-2026-06-26 waits plasma-login-manager 6.7.1-1: everything is built on systemd, which waits
-2026-06-26 waits plasma-workspace 6.7.1-1: everything is built on systemd, which waits
+2026-06-24 waits systemd-libs 261-1: it is built from the same source as systemd, which waits
+2026-06-25 installs everything-else 20260625-1
+2026-06-26 installs everything-else 20260626-1, firefox 152.0.3-1, libreoffice-fresh 26.2.4-3, linux-firmware 20260622-1
+2026-06-26 waits kwin 6.7.1-1: it needs systemd-libs, and systemd-libs waits
+2026-06-26 waits plasma-desktop 6.7.1-1: it needs systemd-libs, and systemd-libs waits
+2026-06-26 waits plasma-login-manager 6.7.1-1: it needs systemd-libs, and systemd-libs waits
+2026-06-26 waits plasma-workspace 6.7.1-1: it needs systemd-libs, and systemd-libs waits
+2026-06-26 waits powerdevil 6.7.1-1: it needs systemd-libs, and systemd-libs waits
+2026-06-27 installs everything-else 20260627-1
 2026-06-27 waits systemd 261.1-1: 261 is a new series; it may install from 2026-07-01 00:00 UTC
-2026-06-27 waits systemd-libs 261.1-1: everything is built on systemd, which waits
+2026-06-27 waits systemd-libs 261.1-1: it is built from the same source as systemd, which waits
 2026-06-28 waits breeze 6.7.1-1: everything is built on glibc, which waits
-2026-06-28 waits firefox 152.0.3-1: everything is built on glibc, which waits
 2026-06-28 waits glibc 2.43+r37+gfdf10644d6ee-1: this build is new; it may install from 2026-06-29 00:00 UTC
 2026-06-28 waits kwin 6.7.1-1: everything is built on glibc, which waits
-2026-06-28 waits libreoffice-fresh 26.2.4-3: everything is built on glibc, which waits
 2026-06-28 waits linux-cachyos 7.1.2-2: it starts the machine, and this build is new; it may install from 2026-07-11 17:16 UTC
 2026-06-28 waits linux-cachyos-lts 6.18.37-1: it starts the machine, and this build is new; it may install from 2026-07-11 17:16 UTC
 2026-06-28 waits linux-cachyos-lts-nvidia-open 6.18.37-1: everything is built on glibc, which waits
 2026-06-28 waits linux-cachyos-nvidia-open 7.1.2-2: everything is built on glibc, which waits
-2026-06-28 waits linux-firmware 20260622-1: everything is built on glibc, which waits
 2026-06-28 waits plasma-desktop 6.7.1-1: everything is built on glibc, which waits
 2026-06-28 waits plasma-login-manager 6.7.1-1: everything is built on glibc, which waits
 2026-06-28 waits plasma-workspace 6.7.1-1: everything is built on glibc, which waits
 2026-06-28 waits powerdevil 6.7.1-1: everything is built on glibc, which waits
 2026-06-28 waits systemd-libs 261.1-1: everything is built on glibc, which waits
-2026-06-29 waits breeze 6.7.1-1: everything is built on systemd, which waits
-2026-06-29 waits firefox 152.0.3-1: everything is built on systemd, which waits
-2026-06-29 waits glibc 2.43+r37+gfdf10644d6ee-1: everything is built on systemd, which waits
-2026-06-29 waits kwin 6.7.1-1: everything is built on systemd, which waits
-2026-06-29 waits libreoffice-fresh 26.2.4-3: everything is built on systemd, which waits
-2026-06-29 waits linux-cachyos-lts-nvidia-open 6.18.37-1: everything is built on systemd, which waits
-2026-06-29 waits linux-cachyos-nvidia-open 7.1.2-2: everything is built on systemd, which waits
-2026-06-29 waits linux-firmware 20260622-1: everything is built on systemd, which waits
-2026-06-29 waits plasma-desktop 6.7.1-1: everything is built on systemd, which waits
-2026-06-29 waits plasma-login-manager 6.7.1-1: everything is built on systemd, which waits
-2026-06-29 waits plasma-workspace 6.7.1-1: everything is built on systemd, which waits
-2026-06-29 waits powerdevil 6.7.1-1: everything is built on systemd, which waits
-2026-06-29 waits systemd-libs 261.1-1: everything is built on systemd, which waits
+2026-06-29 installs everything-else 20260629-1, glibc 2.43+r37+gfdf10644d6ee-1
+2026-06-29 waits breeze 6.7.1-1: it is released in plasma with kwin, which waits
+2026-06-29 waits kwin 6.7.1-1: it needs systemd-libs, and systemd-libs waits
+2026-06-29 waits linux-cachyos-lts-nvidia-open 6.18.37-1: it is built from the same source as linux-cachyos-lts, which waits
+2026-06-29 waits linux-cachyos-nvidia-open 7.1.2-2: it is built from the same source as linux-cachyos, which waits
+2026-06-29 waits plasma-desktop 6.7.1-1: it needs systemd-libs, and systemd-libs waits
+2026-06-29 waits plasma-login-manager 6.7.1-1: it needs systemd-libs, and systemd-libs waits
+2026-06-29 waits plasma-workspace 6.7.1-1: it needs systemd-libs, and systemd-libs waits
+2026-06-29 waits powerdevil 6.7.1-1: it needs systemd-libs, and systemd-libs waits
+2026-06-29 waits systemd-libs 261.1-1: it is built from the same source as systemd, which waits
+2026-06-30 installs everything-else 20260630-1, obs-studio 32.1.2-6
 2026-06-30 waits linux-cachyos 7.1.2-3: it starts the machine, and this build is new; it may install from 2026-07-13 17:39 UTC
-2026-06-30 waits linux-cachyos-nvidia-open 7.1.2-3: everything is built on systemd, which waits
-2026-06-30 waits obs-studio 32.1.2-6: everything is built on systemd, which waits
-2026-07-01 installs everything-else 20260701-1, firefox 152.0.4-1, glibc 2.43+r37+gfdf10644d6ee-1, libreoffice-fresh 26.2.4-3, linux-firmware 20260622-1, obs-studio 32.1.2-6, systemd 261.1-1, systemd-libs 261.1-1, linux-cachyos-lts 6.18.35-1 from the archive, linux-cachyos-lts-nvidia-open 6.18.35-1 from the archive
+2026-06-30 waits linux-cachyos-nvidia-open 7.1.2-3: it is built from the same source as linux-cachyos, which waits
+2026-07-01 installs everything-else 20260701-1, firefox 152.0.4-1, systemd 261.1-1, systemd-libs 261.1-1
 2026-07-01 waits breeze 6.7.2-1: it is released in plasma with kwin, which waits
 2026-07-01 waits kwin 6.7.2-1: this build is new; it may install from 2026-07-01 18:07 UTC
-2026-07-01 waits linux-cachyos-lts-nvidia-open 6.18.37-1: it is built from the same source as linux-cachyos-lts, which waits
-2026-07-01 waits linux-cachyos-nvidia-open 7.1.2-3: it is built from the same source as linux-cachyos, which waits
 2026-07-01 waits plasma-desktop 6.7.2-1: it is released in plasma with kwin, which waits
 2026-07-01 waits plasma-login-manager 6.7.2-1: this build is new; it may install from 2026-07-01 18:14 UTC
 2026-07-01 waits plasma-workspace 6.7.2-1: this build is new; it may install from 2026-07-01 18:09 UTC
@@ -978,12 +836,10 @@
 2026-07-23 installs everything-else 20260723-1, firefox 153.0-1, networkmanager 1.58.0-1
 2026-07-23 waits linux-cachyos 7.1.4-2: CachyOS's kernel tracker has open reports that this build does not boot (#940)
 2026-07-24 installs everything-else 20260724-1
-2026-07-25 waits libreoffice-fresh 26.2.5-1: everything is built on systemd, which waits
-2026-07-25 waits linux-cachyos-nvidia-open 7.1.4-2: everything is built on systemd, which waits
+2026-07-25 installs everything-else 20260725-1, libreoffice-fresh 26.2.5-1
 2026-07-25 waits systemd 261.2-1: this build is new; it may install from 2026-07-26 00:00 UTC
-2026-07-25 waits systemd-libs 261.2-1: everything is built on systemd, which waits
+2026-07-25 waits systemd-libs 261.2-1: it is built from the same source as systemd, which waits
 2026-07-26 waits glibc 2.44+r3+g0b05bc142249-1: 2.44 is a new series; it may install from 2026-08-01 16:24 UTC
-2026-07-26 waits libreoffice-fresh 26.2.5-1: everything is built on glibc, which waits
 2026-07-26 waits linux-cachyos 7.1.5-2: it starts the machine, and this build is new; it may install from 2026-08-08 17:42 UTC
 2026-07-26 waits linux-cachyos-lts 6.18.40-1: it starts the machine, and this build is new; it may install from 2026-08-08 17:42 UTC
 2026-07-26 waits linux-cachyos-lts-nvidia-open 6.18.40-1: everything is built on glibc, which waits
@@ -999,7 +855,7 @@
 2026-07-31 waits vulkan-radeon 1:26.1.6-1: everything is built on glibc, which waits
 2026-08-01 waits krita 6.0.3-2: everything is built on glibc, which waits
 2026-08-01 waits mesa 1:26.1.6-1: everything is built on glibc, which waits
-2026-08-02 installs everything-else 20260802-1, firefox 153.0.1-1, fwupd 2.1.7-1, glibc 2.44+r5+g7cba77790f32-1, krita 6.0.3-2, libreoffice-fresh 26.2.5-1, mesa 1:26.1.6-1, systemd 261.2-1, systemd-libs 261.2-1, vulkan-intel 1:26.1.6-1, vulkan-radeon 1:26.1.6-1
+2026-08-02 installs everything-else 20260802-1, firefox 153.0.1-1, fwupd 2.1.7-1, glibc 2.44+r5+g7cba77790f32-1, krita 6.0.3-2, mesa 1:26.1.6-1, systemd 261.2-1, systemd-libs 261.2-1, vulkan-intel 1:26.1.6-1, vulkan-radeon 1:26.1.6-1
 2026-08-02 waits linux-cachyos-lts-nvidia-open 6.18.40-1: it is built from the same source as linux-cachyos-lts, which waits
 2026-08-02 waits linux-cachyos-nvidia-open 7.1.5-2: it is built from the same source as linux-cachyos, which waits
 2026-08-03 installs everything-else 20260803-1, obs-studio 32.2.1-3
@@ -1033,23 +889,15 @@
 2026-08-12 waits linux-cachyos-lts-nvidia-open 6.18.42-1: everything is built on glibc, which waits
 2026-08-12 waits linux-cachyos-nvidia-open 7.1.8-1: everything is built on glibc, which waits
 2026-08-12 waits python 3.14.7-1: everything is built on glibc, which waits
-2026-08-13 waits firefox 153.0.4-1: everything is built on mkinitcpio, which waits
-2026-08-13 waits flatpak 1:1.18.1-1: everything is built on mkinitcpio, which waits
-2026-08-13 waits glibc 2.44+r24+g16be1518495f-1: everything is built on mkinitcpio, which waits
+2026-08-13 installs everything-else 20260813-1, firefox 153.0.4-1, flatpak 1:1.18.1-1, glibc 2.44+r24+g16be1518495f-1, linux-firmware 20260810-1, obs-studio 32.2.1-7, python 3.14.7-1
 2026-08-13 waits kwin 6.7.4-5: this build is new; it may install from 2026-08-13 12:05 UTC
-2026-08-13 waits lib32-nvidia-utils 610.57.04-1: everything is built on mkinitcpio, which waits
+2026-08-13 waits lib32-nvidia-utils 610.57.04-1: it needs nvidia-utils=610.57.04, and nvidia-utils waits
 2026-08-13 waits linux-cachyos 7.1.8-1: CachyOS's kernel tracker has open reports that this build does not boot (#974)
-2026-08-13 waits linux-cachyos-lts-nvidia-open 6.18.42-1: everything is built on mkinitcpio, which waits
-2026-08-13 waits linux-cachyos-nvidia-open 7.1.8-1: everything is built on mkinitcpio, which waits
-2026-08-13 waits linux-firmware 20260810-1: everything is built on mkinitcpio, which waits
+2026-08-13 waits linux-cachyos-lts-nvidia-open 6.18.42-1: it is built from the same source as linux-cachyos-lts, which waits
+2026-08-13 waits linux-cachyos-nvidia-open 7.1.8-1: it is built from the same source as linux-cachyos, which waits
 2026-08-13 waits mkinitcpio 41.1-1: this build is new; it may install from 2026-08-14 00:00 UTC
-2026-08-13 waits obs-studio 32.2.1-7: everything is built on mkinitcpio, which waits
-2026-08-13 waits python 3.14.7-1: everything is built on mkinitcpio, which waits
-2026-08-14 installs everything-else 20260814-1, firefox 153.0.4-1, flatpak 1:1.18.1-1, glibc 2.44+r24+g16be1518495f-1, linux-firmware 20260810-1, mkinitcpio 41.1-1, obs-studio 32.2.1-7, python 3.14.7-1
+2026-08-14 installs everything-else 20260814-1, mkinitcpio 41.1-1
 2026-08-14 waits kwin 6.7.4-5: it needs mesa, and mesa waits
-2026-08-14 waits lib32-nvidia-utils 610.57.04-1: it needs nvidia-utils=610.57.04, and nvidia-utils waits
-2026-08-14 waits linux-cachyos-lts-nvidia-open 6.18.42-1: it is built from the same source as linux-cachyos-lts, which waits
-2026-08-14 waits linux-cachyos-nvidia-open 7.1.8-1: it is built from the same source as linux-cachyos, which waits
 2026-08-14 waits mesa 1:26.1.7-1: this build is new; it may install from 2026-08-15 00:00 UTC
 2026-08-14 waits vulkan-intel 1:26.1.7-1: it is built from the same source as mesa, which waits
 2026-08-14 waits vulkan-radeon 1:26.1.7-1: it is built from the same source as mesa, which waits
@@ -1149,71 +997,40 @@
 2026-09-10 waits plasma-login-manager 6.7.5-1: this build is new; it may install from 2026-09-10 09:45 UTC
 2026-09-10 waits plasma-workspace 6.7.5-1: this build is new; it may install from 2026-09-10 09:41 UTC
 2026-09-10 waits powerdevil 6.7.5-1: it needs kcoreaddons, and kcoreaddons waits
-2026-09-11 waits breeze 6.7.5-1: everything is built on systemd, which waits
-2026-09-11 waits dolphin 26.08.1-1: everything is built on systemd, which waits
-2026-09-11 waits kate 26.08.1-1: everything is built on systemd, which waits
-2026-09-11 waits kconfig 6.30.0-1: everything is built on systemd, which waits
-2026-09-11 waits ki18n 6.30.0-1: everything is built on systemd, which waits
-2026-09-11 waits kio 6.30.0-1: everything is built on systemd, which waits
-2026-09-11 waits kirigami 6.30.0-1: everything is built on systemd, which waits
-2026-09-11 waits knotifications 6.30.0-1: everything is built on systemd, which waits
-2026-09-11 waits konsole 26.08.1-1: everything is built on systemd, which waits
-2026-09-11 waits kwin 6.7.5-1: everything is built on systemd, which waits
-2026-09-11 waits lib32-nvidia-utils 615.71.09-1: everything is built on systemd, which waits
+2026-09-11 installs everything-else 20260911-1
+2026-09-11 waits dolphin 26.08.1-1: it needs kcoreaddons, and kcoreaddons waits
+2026-09-11 waits kate 26.08.1-1: it needs kcoreaddons, and kcoreaddons waits
+2026-09-11 waits konsole 26.08.1-1: it needs kcoreaddons, and kcoreaddons waits
+2026-09-11 waits kwin 6.7.5-1: it needs kcoreaddons, and kcoreaddons waits
+2026-09-11 waits lib32-nvidia-utils 615.71.09-1: it needs nvidia-utils=615.71.09, and nvidia-utils waits
 2026-09-11 waits linux-cachyos-lts 6.18.50-1: it starts the machine, and this build is new; it may install from 2026-09-24 14:32 UTC
-2026-09-11 waits linux-cachyos-lts-nvidia-open 6.18.50-1: everything is built on systemd, which waits
-2026-09-11 waits linux-cachyos-nvidia-open 7.2.4-1: everything is built on systemd, which waits
+2026-09-11 waits linux-cachyos-lts-nvidia-open 6.18.50-1: it is built from the same source as linux-cachyos-lts, which waits
 2026-09-11 waits nvidia-utils 615.71.09-1: it starts the machine, and this build is new; it may install from 2026-09-24 16:40 UTC
-2026-09-11 waits okular 26.08.1-1: everything is built on systemd, which waits
-2026-09-11 waits plasma-desktop 6.7.5-1: everything is built on systemd, which waits
-2026-09-11 waits plasma-login-manager 6.7.5-1: everything is built on systemd, which waits
-2026-09-11 waits plasma-workspace 6.7.5-1: everything is built on systemd, which waits
-2026-09-11 waits powerdevil 6.7.5-1: everything is built on systemd, which waits
+2026-09-11 waits okular 26.08.1-1: it needs kcoreaddons, and kcoreaddons waits
+2026-09-11 waits plasma-login-manager 6.7.5-1: it needs kcoreaddons, and kcoreaddons waits
+2026-09-11 waits plasma-workspace 6.7.5-1: it needs kcoreaddons, and kcoreaddons waits
 2026-09-11 waits systemd 261.3-1: this build is new; it may install from 2026-09-11 20:45 UTC
-2026-09-11 waits systemd-libs 261.3-1: everything is built on systemd, which waits
-2026-09-12 waits breeze 6.7.5-1: everything is built on mkinitcpio, which waits
-2026-09-12 waits dolphin 26.08.1-1: everything is built on mkinitcpio, which waits
-2026-09-12 waits kate 26.08.1-1: everything is built on mkinitcpio, which waits
-2026-09-12 waits kconfig 6.30.0-1: everything is built on mkinitcpio, which waits
-2026-09-12 waits ki18n 6.30.0-1: everything is built on mkinitcpio, which waits
-2026-09-12 waits kio 6.30.0-1: everything is built on mkinitcpio, which waits
-2026-09-12 waits kirigami 6.30.0-1: everything is built on mkinitcpio, which waits
-2026-09-12 waits knotifications 6.30.0-1: everything is built on mkinitcpio, which waits
-2026-09-12 waits konsole 26.08.1-1: everything is built on mkinitcpio, which waits
-2026-09-12 waits kwin 6.7.5-1: everything is built on mkinitcpio, which waits
-2026-09-12 waits lib32-nvidia-utils 615.71.09-1: everything is built on mkinitcpio, which waits
-2026-09-12 waits linux-cachyos-lts-nvidia-open 6.18.50-1: everything is built on mkinitcpio, which waits
-2026-09-12 waits linux-cachyos-nvidia-open 7.2.4-1: everything is built on mkinitcpio, which waits
-2026-09-12 waits linux-firmware 20260910-1: everything is built on mkinitcpio, which waits
+2026-09-11 waits systemd-libs 261.3-1: it is built from the same source as systemd, which waits
+2026-09-12 installs everything-else 20260912-1, linux-firmware 20260910-1, systemd 261.3-1, systemd-libs 261.3-1
 2026-09-12 waits mkinitcpio 42-1: 42 is a new series; it may install from 2026-09-19 00:00 UTC
-2026-09-12 waits okular 26.08.1-1: everything is built on mkinitcpio, which waits
-2026-09-12 waits plasma-desktop 6.7.5-1: everything is built on mkinitcpio, which waits
-2026-09-12 waits plasma-login-manager 6.7.5-1: everything is built on mkinitcpio, which waits
-2026-09-12 waits plasma-workspace 6.7.5-1: everything is built on mkinitcpio, which waits
-2026-09-12 waits powerdevil 6.7.5-1: everything is built on mkinitcpio, which waits
-2026-09-12 waits systemd 261.3-1: everything is built on mkinitcpio, which waits
-2026-09-12 waits systemd-libs 261.3-1: everything is built on mkinitcpio, which waits
+2026-09-13 installs everything-else 20260913-1
+2026-09-14 installs everything-else 20260914-1, linux-cachyos-lts 6.18.48-1 from the archive, linux-cachyos-lts-nvidia-open 6.18.48-1 from the archive
 2026-09-14 waits linux-cachyos 7.2.5-1: it starts the machine, and this build is new; it may install from 2026-09-27 08:27 UTC
-2026-09-14 waits linux-cachyos-nvidia-open 7.2.5-1: everything is built on mkinitcpio, which waits
+2026-09-14 waits linux-cachyos-nvidia-open 7.2.5-1: it is built from the same source as linux-cachyos, which waits
 2026-09-14 waits nvidia-utils 615.71.09-2: it starts the machine, and this build is new; it may install from 2026-09-27 08:57 UTC
-2026-09-15 waits linux-firmware 20260910-2: everything is built on mkinitcpio, which waits
+2026-09-15 installs everything-else 20260915-1, linux-firmware 20260910-2
 2026-09-15 waits qt6-declarative 6.11.2-2: this build is new; it may install from 2026-09-15 15:00 UTC
-2026-09-16 waits qt6-declarative 6.11.2-2: everything is built on mkinitcpio, which waits
-2026-09-17 waits firefox 156.0-1: everything is built on mkinitcpio, which waits
-2026-09-17 waits kcoreaddons 6.30.0-1: everything is built on mkinitcpio, which waits
-2026-09-17 waits krita 6.0.4-1: everything is built on mkinitcpio, which waits
+2026-09-16 installs everything-else 20260916-1, qt6-declarative 6.11.2-2
+2026-09-17 installs breeze 6.7.5-1, dolphin 26.08.1-1, everything-else 20260917-1, firefox 156.0-1, kate 26.08.1-1, kconfig 6.30.0-1, kcoreaddons 6.30.0-1, ki18n 6.30.0-1, kio 6.30.0-1, kirigami 6.30.0-1, knotifications 6.30.0-1, konsole 26.08.1-1, krita 6.0.4-1, kwin 6.7.5-1, okular 26.08.1-1, plasma-desktop 6.7.5-1, plasma-login-manager 6.7.5-1, plasma-workspace 6.7.5-1, powerdevil 6.7.5-1
 2026-09-17 waits linux-cachyos 7.2.6-1: it starts the machine, and this build is new; it may install from 2026-09-30 14:06 UTC
 2026-09-17 waits linux-cachyos-lts 6.18.52-1: it starts the machine, and this build is new; it may install from 2026-09-30 14:06 UTC
-2026-09-17 waits linux-cachyos-lts-nvidia-open 6.18.52-1: everything is built on mkinitcpio, which waits
-2026-09-17 waits linux-cachyos-nvidia-open 7.2.6-1: everything is built on mkinitcpio, which waits
-2026-09-18 waits linux-firmware 20260916-1: everything is built on mkinitcpio, which waits
+2026-09-17 waits linux-cachyos-lts-nvidia-open 6.18.52-1: it is built from the same source as linux-cachyos-lts, which waits
+2026-09-17 waits linux-cachyos-nvidia-open 7.2.6-1: it is built from the same source as linux-cachyos, which waits
+2026-09-18 installs everything-else 20260918-1, linux-firmware 20260916-1, linux-cachyos 7.2.3-1 from the archive, linux-cachyos-nvidia-open 7.2.3-1 from the archive
 2026-09-18 waits mesa 1:26.2.3-1: this build is new; it may install from 2026-09-19 00:00 UTC
-2026-09-18 waits vulkan-intel 1:26.2.3-1: everything is built on mkinitcpio, which waits
-2026-09-18 waits vulkan-radeon 1:26.2.3-1: everything is built on mkinitcpio, which waits
-2026-09-19 installs breeze 6.7.5-1, dolphin 26.08.1-1, everything-else 20260919-1, firefox 156.0-1, kate 26.08.1-1, kconfig 6.30.0-1, kcoreaddons 6.30.0-1, ki18n 6.30.0-1, kio 6.30.0-1, kirigami 6.30.0-1, knotifications 6.30.0-1, konsole 26.08.1-1, krita 6.0.4-1, kwin 6.7.5-1, linux-firmware 20260916-1, mesa 1:26.2.3-1, mkinitcpio 42-1, okular 26.08.1-1, plasma-desktop 6.7.5-1, plasma-login-manager 6.7.5-1, plasma-workspace 6.7.5-1, powerdevil 6.7.5-1, qt6-declarative 6.11.2-2, systemd 261.3-1, systemd-libs 261.3-1, vulkan-intel 1:26.2.3-1, vulkan-radeon 1:26.2.3-1, linux-cachyos 7.2.3-1 from the archive, linux-cachyos-nvidia-open 7.2.3-1 from the archive, linux-cachyos-lts 6.18.48-1 from the archive, linux-cachyos-lts-nvidia-open 6.18.48-1 from the archive
-2026-09-19 waits lib32-nvidia-utils 615.71.09-1: it needs nvidia-utils=615.71.09, and nvidia-utils waits
-2026-09-19 waits linux-cachyos-lts-nvidia-open 6.18.52-1: it is built from the same source as linux-cachyos-lts, which waits
-2026-09-19 waits linux-cachyos-nvidia-open 7.2.6-1: it is built from the same source as linux-cachyos, which waits
+2026-09-18 waits vulkan-intel 1:26.2.3-1: it is built from the same source as mesa, which waits
+2026-09-18 waits vulkan-radeon 1:26.2.3-1: it is built from the same source as mesa, which waits
+2026-09-19 installs everything-else 20260919-1, mesa 1:26.2.3-1, mkinitcpio 42-1, vulkan-intel 1:26.2.3-1, vulkan-radeon 1:26.2.3-1
 2026-09-20 installs everything-else 20260920-1
 2026-09-21 installs everything-else 20260921-1
 2026-09-22 installs everything-else 20260922-1
@@ -1221,14 +1038,14 @@
 2026-09-24 installs everything-else 20260924-1, firefox 156.0.1-1, flatpak 1:1.18.3-1
 2026-09-24 waits linux-cachyos 7.2.7-1: it starts the machine, and this build is new; it may install from 2026-10-07 11:13 UTC
 2026-09-24 waits linux-cachyos-nvidia-open 7.2.7-1: it is built from the same source as linux-cachyos, which waits
-2026-09-25 waits fwupd 2.1.8-1: everything is built on systemd, which waits
-2026-09-25 waits lib32-nvidia-utils 615.71.09-1: everything is built on systemd, which waits
-2026-09-25 waits linux-cachyos-lts-nvidia-open 6.18.52-1: everything is built on systemd, which waits
-2026-09-25 waits linux-cachyos-nvidia-open 7.2.7-1: everything is built on systemd, which waits
+2026-09-25 installs everything-else 20260925-1, linux-cachyos-lts 6.18.50-1 from the archive, linux-cachyos-lts-nvidia-open 6.18.50-1 from the archive
+2026-09-25 waits fwupd 2.1.8-1: it needs systemd-libs, and systemd-libs waits
 2026-09-25 waits systemd 262-1: 262 is a new series; it may install from 2026-10-02 00:00 UTC
-2026-09-25 waits systemd-libs 262-1: everything is built on systemd, which waits
+2026-09-25 waits systemd-libs 262-1: it is built from the same source as systemd, which waits
+2026-09-26 installs everything-else 20260926-1
+2026-09-27 installs everything-else 20260927-1
 2026-09-27 waits linux-cachyos 7.2.8-1: it starts the machine, and this build is new; it may install from 2026-10-10 14:50 UTC
-2026-09-27 waits linux-cachyos-nvidia-open 7.2.8-1: everything is built on systemd, which waits
+2026-09-27 waits linux-cachyos-nvidia-open 7.2.8-1: it is built from the same source as linux-cachyos, which waits
 2026-09-28 waits fwupd 2.1.8-1: everything is built on glibc, which waits
 2026-09-28 waits glibc 2.44+r50+g1848099f063e-1: this build is new; it may install from 2026-09-28 16:50 UTC
 2026-09-28 waits lib32-nvidia-utils 615.71.09-1: everything is built on glibc, which waits
@@ -1236,36 +1053,27 @@
 2026-09-28 waits linux-cachyos-nvidia-open 7.2.8-1: everything is built on glibc, which waits
 2026-09-28 waits nvidia-utils 615.71.09-2: everything is built on glibc, which waits
 2026-09-28 waits systemd-libs 262-1: everything is built on glibc, which waits
-2026-09-29 waits fwupd 2.1.8-1: everything is built on mkinitcpio, which waits
-2026-09-29 waits glibc 2.44+r50+g1848099f063e-1: everything is built on mkinitcpio, which waits
-2026-09-29 waits lib32-nvidia-utils 615.71.09-1: everything is built on mkinitcpio, which waits
-2026-09-29 waits linux-cachyos-lts-nvidia-open 6.18.52-1: everything is built on mkinitcpio, which waits
-2026-09-29 waits linux-cachyos-nvidia-open 7.2.8-1: everything is built on mkinitcpio, which waits
+2026-09-29 installs everything-else 20260929-1, glibc 2.44+r50+g1848099f063e-1
+2026-09-29 waits fwupd 2.1.8-1: it needs systemd-libs, and systemd-libs waits
+2026-09-29 waits lib32-nvidia-utils 615.71.09-1: it needs nvidia-utils=615.71.09, and nvidia-utils waits
+2026-09-29 waits linux-cachyos-lts-nvidia-open 6.18.52-1: it is built from the same source as linux-cachyos-lts, which waits
+2026-09-29 waits linux-cachyos-nvidia-open 7.2.8-1: it is built from the same source as linux-cachyos, which waits
 2026-09-29 waits mkinitcpio 42.1-1: this build is new; it may install from 2026-09-30 00:00 UTC
-2026-09-29 waits nvidia-utils 615.71.09-2: everything is built on mkinitcpio, which waits
-2026-09-29 waits systemd-libs 262-1: everything is built on mkinitcpio, which waits
-2026-09-30 waits firefox 157.0-1: everything is built on systemd, which waits
-2026-09-30 waits flatpak 1:1.18.4-1: everything is built on systemd, which waits
-2026-09-30 waits fwupd 2.1.8-1: everything is built on systemd, which waits
-2026-09-30 waits glibc 2.44+r50+g1848099f063e-1: everything is built on systemd, which waits
-2026-09-30 waits lib32-nvidia-utils 615.71.09-1: everything is built on systemd, which waits
-2026-09-30 waits linux-cachyos-lts-nvidia-open 6.18.52-1: everything is built on systemd, which waits
-2026-09-30 waits linux-cachyos-nvidia-open 7.2.8-1: everything is built on systemd, which waits
-2026-09-30 waits mkinitcpio 42.1-1: everything is built on systemd, which waits
-2026-09-30 waits nvidia-utils 615.71.09-2: everything is built on systemd, which waits
-2026-09-30 waits qbittorrent 5.2.4-1: everything is built on systemd, which waits
-2026-09-30 waits systemd-libs 262-1: everything is built on systemd, which waits
-2026-10-01 waits linux-cachyos-lts 6.18.52-1: everything is built on systemd, which waits
+2026-09-29 waits nvidia-utils 615.71.09-2: linux-cachyos-nvidia-open waits, and the build it keeps needs nvidia-utils=610.57.04
+2026-09-29 waits systemd-libs 262-1: it is built from the same source as systemd, which waits
+2026-09-30 installs everything-else 20260930-1, firefox 157.0-1, qbittorrent 5.2.4-1
+2026-09-30 waits flatpak 1:1.18.4-1: it needs systemd, and systemd waits
+2026-09-30 waits mkinitcpio 42.1-1: it needs systemd, and systemd waits
+2026-10-01 installs everything-else 20261001-1, lib32-nvidia-utils 615.71.09-1, linux-cachyos-lts 6.18.52-1, linux-cachyos-lts-nvidia-open 6.18.52-1, nvidia-utils 615.71.09-2, linux-cachyos 7.2.6-1 from the archive, linux-cachyos-nvidia-open 7.2.6-1 from the archive
 2026-10-01 waits mesa 1:26.2.3-2: this build is new; it may install from 2026-10-02 00:00 UTC
-2026-10-01 waits vulkan-intel 1:26.2.3-2: everything is built on systemd, which waits
-2026-10-01 waits vulkan-radeon 1:26.2.3-2: everything is built on systemd, which waits
-2026-10-02 installs everything-else 20261002-1, firefox 157.0-1, flatpak 1:1.18.4-1, fwupd 2.1.8-1, glibc 2.44+r50+g1848099f063e-1, lib32-nvidia-utils 615.71.09-1, linux-cachyos-lts 6.18.52-1, linux-cachyos-lts-nvidia-open 6.18.52-1, mesa 1:26.2.3-2, mkinitcpio 42.1-1, networkmanager 1.58.1-2, nvidia-utils 615.71.09-2, qbittorrent 5.2.4-1, systemd 262-1, systemd-libs 262-1, vulkan-intel 1:26.2.3-2, vulkan-radeon 1:26.2.3-2, linux-cachyos 7.2.6-1 from the archive, linux-cachyos-nvidia-open 7.2.6-1 from the archive
-2026-10-02 waits linux-cachyos-nvidia-open 7.2.8-1: it is built from the same source as linux-cachyos, which waits
-2026-10-03 waits linux-cachyos-nvidia-open 7.2.8-1: everything is built on mkinitcpio, which waits
+2026-10-01 waits vulkan-intel 1:26.2.3-2: it is built from the same source as mesa, which waits
+2026-10-01 waits vulkan-radeon 1:26.2.3-2: it is built from the same source as mesa, which waits
+2026-10-02 installs everything-else 20261002-1, flatpak 1:1.18.4-1, fwupd 2.1.8-1, mesa 1:26.2.3-2, mkinitcpio 42.1-1, networkmanager 1.58.1-2, systemd 262-1, systemd-libs 262-1, vulkan-intel 1:26.2.3-2, vulkan-radeon 1:26.2.3-2
+2026-10-03 installs everything-else 20261003-1
 2026-10-03 waits mesa 1:26.2.4-1: this build is new; it may install from 2026-10-03 14:27 UTC
 2026-10-03 waits mkinitcpio 42.2-1: this build is new; it may install from 2026-10-04 00:00 UTC
-2026-10-03 waits vulkan-intel 1:26.2.4-1: everything is built on mkinitcpio, which waits
-2026-10-03 waits vulkan-radeon 1:26.2.4-1: everything is built on mkinitcpio, which waits
+2026-10-03 waits vulkan-intel 1:26.2.4-1: it is built from the same source as mesa, which waits
+2026-10-03 waits vulkan-radeon 1:26.2.4-1: it is built from the same source as mesa, which waits
 2026-10-04 installs everything-else 20261004-1, mesa 1:26.2.4-1, mkinitcpio 42.2-1, vulkan-intel 1:26.2.4-1, vulkan-radeon 1:26.2.4-1
 2026-10-04 waits linux-cachyos 7.2.9-1: it starts the machine, and this build is new; it may install from 2026-10-17 12:59 UTC
 2026-10-04 waits linux-cachyos-lts 6.18.55-1: it starts the machine, and this build is new; it may install from 2026-10-17 12:59 UTC
@@ -1342,33 +1150,15 @@
 2026-10-18 waits mesa 1:26.2.5-1: this build is new; it may install from 2026-10-19 00:00 UTC
 2026-10-18 waits vulkan-intel 1:26.2.5-1: it is built from the same source as mesa, which waits
 2026-10-18 waits vulkan-radeon 1:26.2.5-1: it is built from the same source as mesa, which waits
-2026-10-19 waits breeze 6.8.0-1: everything is built on systemd, which waits
-2026-10-19 waits dolphin 26.08.2-1: everything is built on systemd, which waits
-2026-10-19 waits flatpak 1:1.18.4-2: everything is built on systemd, which waits
-2026-10-19 waits kate 26.08.2-1: everything is built on systemd, which waits
-2026-10-19 waits kconfig 6.31.0-1: everything is built on systemd, which waits
-2026-10-19 waits ki18n 6.31.0-1: everything is built on systemd, which waits
-2026-10-19 waits kio 6.31.0-1: everything is built on systemd, which waits
-2026-10-19 waits kirigami 6.31.0-1: everything is built on systemd, which waits
-2026-10-19 waits knotifications 6.31.0-1: everything is built on systemd, which waits
-2026-10-19 waits konsole 26.08.2-1: everything is built on systemd, which waits
-2026-10-19 waits krita 6.0.4.1-1: everything is built on systemd, which waits
-2026-10-19 waits lib32-nvidia-utils 615.78.08-1: everything is built on systemd, which waits
-2026-10-19 waits linux-cachyos-lts-nvidia-open 6.18.55-2: everything is built on systemd, which waits
-2026-10-19 waits linux-cachyos-nvidia-open 7.2.11-1: everything is built on systemd, which waits
-2026-10-19 waits mesa 1:26.2.5-1: everything is built on systemd, which waits
-2026-10-19 waits okular 26.08.2-1: everything is built on systemd, which waits
-2026-10-19 waits plasma-desktop 6.8.0-1: everything is built on systemd, which waits
-2026-10-19 waits powerdevil 6.8.0-1: everything is built on systemd, which waits
+2026-10-19 installs everything-else 20261019-1
+2026-10-19 waits flatpak 1:1.18.4-2: it needs systemd, and systemd waits
+2026-10-19 waits mesa 1:26.2.5-1: it is built from the same source as vulkan-intel, which waits
 2026-10-19 waits systemd 262.1-1: this build is new; it may install from 2026-10-20 00:00 UTC
-2026-10-19 waits systemd-libs 262.1-1: everything is built on systemd, which waits
-2026-10-19 waits vulkan-intel 1:26.2.5-1: everything is built on systemd, which waits
-2026-10-19 waits vulkan-radeon 1:26.2.5-1: everything is built on systemd, which waits
+2026-10-19 waits systemd-libs 262.1-1: it is built from the same source as systemd, which waits
+2026-10-19 waits vulkan-intel 1:26.2.5-1: it needs systemd-libs, and systemd-libs waits
+2026-10-19 waits vulkan-radeon 1:26.2.5-1: it needs systemd-libs, and systemd-libs waits
 2026-10-20 installs dolphin 26.08.2-1, everything-else 20261020-1, flatpak 1:1.18.4-2, kate 26.08.2-1, kconfig 6.31.0-1, kcoreaddons 6.31.0-1, ki18n 6.31.0-1, kio 6.31.0-1, kirigami 6.31.0-1, knotifications 6.31.0-1, konsole 26.08.2-1, krita 6.0.4.1-1, libreoffice-fresh 26.8.1-2, mesa 1:26.2.5-1, okular 26.08.2-1, systemd 262.1-1, systemd-libs 262.1-1, vulkan-intel 1:26.2.5-1, vulkan-radeon 1:26.2.5-1
 2026-10-20 waits breeze 6.8.0-1: it is released in plasma with kwin, which waits
-2026-10-20 waits lib32-nvidia-utils 615.78.08-1: it needs nvidia-utils=615.78.08, and nvidia-utils waits
-2026-10-20 waits linux-cachyos-lts-nvidia-open 6.18.55-2: it is built from the same source as linux-cachyos-lts, which waits
-2026-10-20 waits linux-cachyos-nvidia-open 7.2.11-1: it is built from the same source as linux-cachyos, which waits
 2026-10-20 waits plasma-desktop 6.8.0-1: it is released in plasma with kwin, which waits
 2026-10-20 waits powerdevil 6.8.0-1: it is released in plasma with kwin, which waits
 2026-10-21 installs everything-else 20261021-1, firefox 158.0.1-1, krita 6.0.4.1-2, qbittorrent 5.3.0-1
@@ -1433,19 +1223,12 @@
 2026-11-08 waits linux-cachyos-nvidia-open 7.3.3-1: it is built from the same source as linux-cachyos, which waits
 2026-11-08 waits nvidia-utils 620.70.06-2: it starts the machine, and this build is new; it may install from 2026-11-21 08:46 UTC
 2026-11-09 installs everything-else 20261109-1
-2026-11-10 waits lib32-nvidia-utils 620.70.06-1: everything is built on systemd, which waits
-2026-11-10 waits linux-cachyos-lts-nvidia-open 6.18.60-2: everything is built on systemd, which waits
-2026-11-10 waits linux-cachyos-nvidia-open 7.3.3-1: everything is built on systemd, which waits
-2026-11-10 waits pipewire 1:1.6.11-1: everything is built on systemd, which waits
-2026-11-10 waits python 3.14.10-1: everything is built on systemd, which waits
-2026-11-10 waits qbittorrent 5.3.0-2: everything is built on systemd, which waits
+2026-11-10 installs everything-else 20261110-1, pipewire 1:1.6.11-1, python 3.14.10-1
+2026-11-10 waits qbittorrent 5.3.0-2: it needs qt6-base, and qt6-base waits
 2026-11-10 waits qt6-base 6.12.0-4: this build is new; it may install from 2026-11-11 00:00 UTC
 2026-11-10 waits systemd 262.2-1: this build is new; it may install from 2026-11-11 00:00 UTC
-2026-11-10 waits systemd-libs 262.2-1: everything is built on systemd, which waits
-2026-11-11 installs everything-else 20261111-1, firefox 160.0-1, pipewire 1:1.6.11-1, python 3.14.10-1, qbittorrent 5.3.0-2, qt6-base 6.12.0-4, systemd 262.2-1, systemd-libs 262.2-1
-2026-11-11 waits lib32-nvidia-utils 620.70.06-1: it needs nvidia-utils=620.70.06, and nvidia-utils waits
-2026-11-11 waits linux-cachyos-lts-nvidia-open 6.18.60-2: it is built from the same source as linux-cachyos-lts, which waits
-2026-11-11 waits linux-cachyos-nvidia-open 7.3.3-1: it is built from the same source as linux-cachyos, which waits
+2026-11-10 waits systemd-libs 262.2-1: it is built from the same source as systemd, which waits
+2026-11-11 installs everything-else 20261111-1, firefox 160.0-1, qbittorrent 5.3.0-2, qt6-base 6.12.0-4, systemd 262.2-1, systemd-libs 262.2-1
 2026-11-12 installs everything-else 20261112-1, libreoffice-fresh 26.8.2-2
 2026-11-12 waits linux-cachyos 7.3.4-1: it starts the machine, and this build is new; it may install from 2026-11-25 13:04 UTC
 2026-11-12 waits linux-cachyos-nvidia-open 7.3.4-1: it is built from the same source as linux-cachyos, which waits

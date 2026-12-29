@@ -132,18 +132,12 @@ const EVERYTHING: [&str; 14] = [
     "systemd-libs",
 ];
 
-/// The rules as shipped, with systemd holding only its own release, so that
-/// the desktop's other releases can be told apart.
-fn release_rules() -> Rules {
-    rules_with("[releases.packages]\nsystemd = { series = 1, holds = \"release\" }\n")
-}
-
 /// Not at the hour it was published, and no day sooner.
 #[test]
 fn a_wait_counted_in_days_ends_as_its_last_day_begins() {
     let machine = desktop(&EVERYTHING).published("kcoreaddons", days_ago(3));
-    let by_the_hour = release_rules();
-    let by_the_day = release_rules().counting_days_in(jiff::tz::TimeZone::UTC);
+    let by_the_hour = Rules::default();
+    let by_the_day = Rules::default().counting_days_in(jiff::tz::TimeZone::UTC);
     let ends = days_ago(3) + 7 * DAY;
     let day = ends - ends % DAY;
     let held = |rules: &Rules, moment: i64| {
@@ -161,7 +155,7 @@ fn a_wait_counted_in_days_ends_as_its_last_day_begins() {
 fn a_frameworks_release_holds_its_release_and_what_is_built_on_it() {
     let plan = desktop(&EVERYTHING)
         .published("kcoreaddons", days_ago(3))
-        .plan_with(&release_rules(), &mut Recorded::new());
+        .plan_with(&Rules::default(), &mut Recorded::new());
 
     assert_eq!(
         held_names(&plan),
@@ -223,7 +217,7 @@ fn a_frameworks_release_holds_its_release_and_what_is_built_on_it() {
 fn an_app_that_reaches_it_only_through_a_package_not_upgraded_goes_ahead() {
     let plan = desktop(&["kcoreaddons", "kate", "firefox"])
         .published("kcoreaddons", days_ago(3))
-        .plan_with(&release_rules(), &mut Recorded::new());
+        .plan_with(&Rules::default(), &mut Recorded::new());
 
     assert_eq!(held_names(&plan), ["kcoreaddons"]);
     installs(&plan, "kate");
@@ -234,7 +228,7 @@ fn an_app_that_reaches_it_only_through_a_package_not_upgraded_goes_ahead() {
 fn what_is_built_from_the_same_source_waits_with_it() {
     let plan = desktop(&["systemd", "systemd-libs", "firefox"])
         .published("systemd", days_ago(2))
-        .plan_with(&release_rules(), &mut Recorded::new());
+        .plan_with(&Rules::default(), &mut Recorded::new());
 
     assert!(matches!(
         holds(&plan, "systemd"),

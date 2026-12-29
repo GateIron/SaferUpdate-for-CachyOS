@@ -781,14 +781,14 @@ fn a_signed_gateiron_release_installs_with_the_upgrade() {
 fn a_package_is_told_of_once_however_many_files_it_has() {
     let _serial = installing();
     // Noise, which stays its size in the package: libalpm tells how far it
-    // is by that.
+    // is by that, and is at 0 percent for as long as its first read lasts.
     let mut noise = 1_u32;
     let large = (0..1000).fold(pkg("editor", "2-1"), |editor, file| {
-        let contents = (0..4096).map(|_| {
+        let contents = (0..8192).flat_map(|_| {
             noise ^= noise << 13;
             noise ^= noise >> 17;
             noise ^= noise << 5;
-            noise.to_le_bytes()[0]
+            noise.to_le_bytes()
         });
         editor.file(&format!("usr/share/editor/{file}"), contents.collect())
     });

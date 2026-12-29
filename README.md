@@ -63,6 +63,13 @@ update needs is checked with it. Packages that only work at one
 version of each other are one choice: those built from one source, a pacman
 group that updates at once, a kernel with its modules.
 
+Validated means an update has passed SaferUpdate's checks. Kernels, graphics
+drivers, core components, and AUR packages that are new here or have changed
+maintainers have waited long enough for problems to be reported. No open
+report says that a kernel or NVIDIA driver fails to boot. Most other updates
+have no waiting period. <ins>*Validated does not mean that an update is known
+to be safe.*</ins>
+
 While packages install, the window and the tray say to leave the
 computer on until it finishes. An update cut short then, by a power cut
 or the service killed, leaves a record of what it was installing in

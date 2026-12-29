@@ -1488,6 +1488,7 @@ impl Resolution {
                 offered_waits: self.holds.get(&build.name).cloned(),
                 build,
                 fits,
+                downloaded: false,
             })
             .collect()
     }
@@ -1579,6 +1580,10 @@ mod tests {
         fn providers(&mut self, _: &str) -> Result<Vec<AurPackage>, Unavailable> {
             Ok(Vec::new())
         }
+
+        fn srcinfo(&mut self, base: &str) -> Result<Option<String>, Unavailable> {
+            Err(Unavailable::new(base, "silent"))
+        }
     }
 
     impl News for Silent {
@@ -1640,6 +1645,7 @@ mod tests {
             repository: "extra".to_owned(),
             build_date: 0,
             download_size: 0,
+            size: 0,
             change: Change::Upgrade {
                 from: "1-1".to_owned(),
             },

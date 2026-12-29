@@ -204,6 +204,7 @@ pub fn plan_with_news(
                     repository: "extra".to_owned(),
                     build_date: at.as_second(),
                     download_size: 0,
+                    size: 0,
                     change: Change::Upgrade {
                         from: "1-1".to_owned(),
                     },
@@ -360,6 +361,7 @@ fn offer(package: &Package, offered: &Build, current: &Build) -> Offer {
             repository: package.repository.clone(),
             build_date: offered.built.as_second(),
             download_size: 0,
+            size: 0,
             change: Change::Upgrade {
                 from: current.version.clone(),
             },

@@ -60,6 +60,9 @@ const MAX_PAGE_BYTES: usize = 1024 * 1024;
 /// The longest a news item's page may take, which a plan waits for.
 const PAGE_TIMEOUT: Duration = Duration::from_secs(20);
 
+/// The longest a `.SRCINFO` may take, which a check waits for.
+const SRCINFO_TIMEOUT: Duration = Duration::from_secs(10);
+
 /// How long a news item's page sent with no version is used again without
 /// asking, in seconds: a post edited in its window is seen the next day.
 const PAGE_FRESH_FOR: i64 = 24 * 3600;
@@ -111,7 +114,12 @@ impl Web {
             },
             aur: AurRpc {
                 url: rules.aur_rpc_url().to_owned(),
+                web: rules.aur_git().trim_end_matches('/').to_owned(),
                 http: Http::default(),
+                pages: Http {
+                    timeout: SRCINFO_TIMEOUT,
+                    ..Http::default()
+                },
                 failed: None,
             },
             news: Feeds {
@@ -410,6 +418,7 @@ impl Archive for CachyArchive {
                     repository: repository.to_owned(),
                     url: format!("{directory}{}", listed.href),
                     published: listed.date,
+                    size: listed.size,
                 })
             })
             .collect())
@@ -435,6 +444,10 @@ impl Archive for CachyArchive {
 /// asked afresh, since one asked again is asked to see what changed.
 struct AurRpc {
     url: String,
+    /// The AUR's web address.
+    web: String,
+    /// What reads from it.
+    pages: Http,
     http: Http,
     /// Why it could not be read, the last time it could not.
     failed: Option<Unavailable>,
@@ -499,6 +512,19 @@ impl Aur for AurRpc {
                     .any(|provide| alpm::Depend::new(provide.as_str()).name() == name)
             })
             .collect())
+    }
+
+    fn srcinfo(&mut self, base: &str) -> Result<Option<String>, Unavailable> {
+        let url = format!(
+            "{}/cgit/aur.git/plain/.SRCINFO?h={}",
+            self.web,
+            percent_encode(base)
+        );
+        match self.pages.get(&url, &[]) {
+            Ok(response) => Ok(Some(String::from_utf8_lossy(&response.body).into_owned())),
+            Err(Failure::NotFound) => Ok(None),
+            Err(failure) => Err(failure.at(&url)),
+        }
     }
 }
 
@@ -874,12 +900,14 @@ struct Listed {
     file: String,
     /// When it was put there, in seconds since the Unix epoch.
     date: i64,
+    /// Bytes it has, as closely as the listing says.
+    size: Option<u64>,
 }
 
 impl Listed {
     /// A package file listed with a link and a date in UTC, as
-    /// `2026-Dec-16 14:18`.
-    fn new(href: &str, date: &str) -> Option<Self> {
+    /// `2026-Dec-16 14:18`, and a size, as `151.4 MiB`.
+    fn new(href: &str, size: &str, date: &str) -> Option<Self> {
         let file = percent_decode(href)?;
         uncompressed(&file)?;
         let date = DateTime::strptime("%Y-%b-%d %H:%M", date.trim()).ok()?;
@@ -887,8 +915,29 @@ impl Listed {
             href: href.to_owned(),
             file,
             date: TimeZone::UTC.to_timestamp(date).ok()?.as_second(),
+            size: listed_size(size),
         })
     }
+}
+
+/// The bytes in a size such as `151.4 MiB` or `438 B`.
+fn listed_size(size: &str) -> Option<u64> {
+    let (number, unit) = size.trim().split_once(' ')?;
+    let unit: u64 = match unit {
+        "B" => 1,
+        "KiB" => 1 << 10,
+        "MiB" => 1 << 20,
+        "GiB" => 1 << 30,
+        _ => return None,
+    };
+    let (whole, decimals) = number.split_once('.').unwrap_or((number, "0"));
+    let ten_to = 10_u64.checked_pow(decimals.len().try_into().ok()?)?;
+    let part = decimals.parse::<u64>().ok()?.checked_mul(unit)? / ten_to;
+    whole
+        .parse::<u64>()
+        .ok()?
+        .checked_mul(unit)?
+        .checked_add(part)
 }
 
 /// The package files in a listing by nginx's fancyindex module, which
@@ -899,9 +948,13 @@ fn fancy_listing(html: &str) -> Vec<Listed> {
         .skip(1)
         .filter_map(|row| {
             let (href, rest) = row.split_once('"')?;
+            let size = rest
+                .split_once("<td class=\"size\">")
+                .and_then(|(_, size)| size.split_once('<'))
+                .map_or("", |(size, _)| size);
             let (_, date) = rest.split_once("<td class=\"date\">")?;
             let (date, _) = date.split_once('<')?;
-            Listed::new(href, date)
+            Listed::new(href, size, date)
         })
         .collect()
 }
@@ -1482,12 +1535,14 @@ fn now() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::{
-        Failure, Headers, Http, KeptPage, Listed, Page, Pages, PkgInfo, PkgInfoReader, Response,
-        fancy_listing, forget_other_releases, next_link, parse_aur_answer, parse_issues, parse_rss,
-        percent_decode, percent_encode, uncompressed, version_of, without_tags,
+        CachyArchive, Failure, Headers, Http, KeptPage, Listed, Page, Pages, PkgInfo,
+        PkgInfoReader, Response, fancy_listing, forget_other_releases, listed_size, next_link,
+        parse_aur_answer, parse_issues, parse_rss, percent_decode, percent_encode, uncompressed,
+        version_of, without_tags,
     };
     use crate::planner::Relations;
-    use crate::sources::Issue;
+    use crate::sources::{Archive as _, Issue};
+    use std::collections::HashMap;
     use std::io::{self, Read as _};
     use std::time::Duration;
 
@@ -1689,6 +1744,8 @@ mod tests {
                 file: "linux-cachyos-7.3.9-1-x86_64_v3.pkg.tar.zst".to_owned(),
                 // 2026-Dec-16 14:18 UTC
                 date: 1_797_430_680,
+                // 151.1 MiB
+                size: Some(158_439_833),
             })
         );
         assert!(
@@ -1697,6 +1754,40 @@ mod tests {
                 .all(|listed| listed.file.ends_with(".pkg.tar.zst"))
         );
         assert_eq!(listed.len(), 9);
+    }
+
+    #[test]
+    fn an_archived_build_has_the_size_listed() {
+        let mut archive = CachyArchive {
+            url: "https://archive.example/".to_owned(),
+            http: Http::default(),
+            listings: HashMap::from([("cachyos-v3".to_owned(), Ok(fancy_listing(FANCY)))]),
+            relations: HashMap::new(),
+        };
+
+        let builds = archive.builds("cachyos-v3", "linux-cachyos").unwrap();
+
+        assert_eq!(builds[0].version, "7.3.9-1");
+        assert_eq!(builds[0].size, Some(158_439_833));
+    }
+
+    /// What SaferUpdate falls back on does not hang on how large it is.
+    #[test]
+    fn a_listing_without_sizes_gives_the_same_builds() {
+        let without = fancy_listing(&FANCY.replace("class=\"size\"", "class=\"bytes\""));
+
+        assert_eq!(without.len(), fancy_listing(FANCY).len());
+        assert!(without.iter().all(|listed| listed.size.is_none()));
+    }
+
+    #[test]
+    fn a_listed_size_is_read_in_its_unit() {
+        assert_eq!(listed_size("438 B"), Some(438));
+        assert_eq!(listed_size("1.5 KiB"), Some(1_536));
+        assert_eq!(listed_size("2.0 GiB"), Some(2 << 30));
+        assert_eq!(listed_size("-"), None);
+        assert_eq!(listed_size("1.25 MiB"), Some(1_310_720));
+        assert_eq!(listed_size("99999999999999999999 GiB"), None);
     }
 
     #[test]

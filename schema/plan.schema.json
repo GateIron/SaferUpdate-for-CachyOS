@@ -87,6 +87,11 @@
       "description": "An older build from CachyOS's archive that installs in place of the build offered, and why.",
       "type": "object",
       "properties": {
+        "downloaded": {
+          "description": "Whether it is in the package cache.",
+          "type": "boolean",
+          "default": false
+        },
         "fits": {
           "description": "What it and the builds from the same source need of the packages the rules name as starting the machine, as they state it, such as `nvidia-utils=625.10.02`: the driver a kernel's module fits. A plan from before these were listed has none.",
           "type": "array",
@@ -119,6 +124,16 @@
         "repository": {
           "description": "The repository it was built for.",
           "type": "string"
+        },
+        "size": {
+          "description": "Bytes its file has, as closely as the archive's listing says.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "default": null,
+          "minimum": 0
         },
         "url": {
           "description": "Where the archive keeps it.",
@@ -182,6 +197,11 @@
           },
           "uniqueItems": true
         },
+        "downloaded": {
+          "description": "Whether that is downloaded already.",
+          "type": "boolean",
+          "default": false
+        },
         "last_modified": {
           "description": "When it last changed in the AUR, in seconds since the Unix epoch.",
           "type": "integer",
@@ -237,6 +257,16 @@
             }
           ],
           "default": null
+        },
+        "size": {
+          "description": "Bytes it downloads, where that is known: its sources, for one built here.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "default": null,
+          "minimum": 0
         },
         "version": {
           "description": "The version that would be installed.",
@@ -1280,6 +1310,13 @@
         "repository": {
           "description": "The repository it would come from.",
           "type": "string"
+        },
+        "size": {
+          "description": "Bytes its file has, downloaded or not. A plan from before this was listed has none.",
+          "type": "integer",
+          "format": "uint64",
+          "default": 0,
+          "minimum": 0
         },
         "version": {
           "description": "The version that would be installed.",

@@ -1053,6 +1053,7 @@ fn a_kernel_that_waits_gives_way_to_the_newest_archived_build_that_qualifies() {
             repository: KERNEL_REPO.to_owned(),
             url: "https://archive.example/cachyos-v3/linux-a-7.4.0-1-any.pkg.tar.zst".to_owned(),
             published: days_ago(16),
+            size: None,
         }
     );
 }

@@ -102,6 +102,16 @@
           "description": "The repository it was built for.",
           "type": "string"
         },
+        "size": {
+          "description": "Bytes its file has, as closely as the archive's listing says.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "default": null,
+          "minimum": 0
+        },
         "url": {
           "description": "Where the archive keeps it.",
           "type": "string"

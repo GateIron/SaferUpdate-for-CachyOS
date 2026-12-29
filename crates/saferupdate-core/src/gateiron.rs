@@ -167,6 +167,8 @@ pub(crate) fn released(
         comaintainers: BTreeSet::new(),
         last_modified: 0,
         out_of_date: None,
+        size: None,
+        downloaded: false,
         file: None,
     };
     let keys = rules.gateiron_keys();
@@ -209,6 +211,8 @@ pub(crate) fn released(
     }
     update.version = pkginfo.version;
     update.depends = pkginfo.relations.depends;
+    update.size = fs::metadata(&downloaded.file).ok().map(|file| file.len());
+    update.downloaded = true;
     update.file = Some(downloaded.file);
     Ok((update, None))
 }

@@ -749,6 +749,7 @@ fn describe(
         repository: package.db().ok_or_else(unaccounted)?.name().to_owned(),
         build_date: package.build_date(),
         download_size: package.download_size().try_into().unwrap_or_default(),
+        size: package.size().try_into().unwrap_or_default(),
         change,
         replaces,
     })

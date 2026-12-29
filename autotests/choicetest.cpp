@@ -451,6 +451,88 @@ private Q_SLOTS:
                  qPrintable(value(m_core, UpdateChoice::DetailRole).toString()));
     }
 
+    void aRowSaysHowMuchItDownloads()
+    {
+        load(u"held.plan.json"_s);
+        m_updates->toggleOpen(row(u"Ready to Install"_s));
+        m_updates->toggleOpen(row(u"qt6"_s));
+        const auto size = [this](const QString &title) {
+            return value(title, UpdateChoice::SizeRole).toString();
+        };
+
+        QCOMPARE(size(u"firefox"_s), u"74.4 MiB"_s);
+        QCOMPARE(size(u"qt6"_s), u"30.9 MiB"_s);
+        QCOMPARE(size(u"qt6-wayland"_s), u"1.2 MiB"_s);
+        QCOMPARE(size(u"mesa"_s), u"Downloaded (29.6 MiB)"_s);
+        QCOMPARE(size(u"logout-screen-plus"_s), u"Downloaded (302.7 KiB)"_s);
+        QCOMPARE(size(u"linux-cachyos"_s), u"151.1 MiB"_s);
+        QCOMPARE(size(u"example-viewer"_s), u"10.7 MiB"_s);
+        QVERIFY2(size(u"example-tool"_s).isEmpty(), "not known");
+        // All but example-tool's, and what is downloaded already.
+        QCOMPARE(size(u"Ready to Install"_s), u"At least 236.1 MiB"_s);
+        QVERIFY(m_updates->text().contains(u"  firefox  146.0-1 → 146.0.1-1  74.4 MiB\n"_s));
+    }
+
+    void aBuildFromTheAurCountsOnceHoweverManyPackagesItMakes()
+    {
+        load(u"held.plan.json"_s, [](QJsonObject &entry) {
+            if (entry[u"origin"] == u"aur"_s) {
+                entry[u"base"] = u"example"_s;
+                entry[u"size"] = 1048576;
+            }
+        });
+
+        QCOMPARE(value(m_aur, UpdateChoice::SizeRole).toString(), u"1.0 MiB"_s);
+    }
+
+    // The service before this one gave only what is still to download.
+    void aPlanFromAnOlderVersionHasTheSizesItGives()
+    {
+        load(u"ready.plan.json"_s, [](QJsonObject &entry) {
+            entry.remove(u"size"_s);
+            if (entry[u"name"] == u"mesa"_s) {
+                entry[u"download_size"] = 0;
+            }
+        });
+        m_updates->toggleOpen(row(u"Ready to Install"_s));
+
+        QCOMPARE(value(u"firefox"_s, UpdateChoice::SizeRole).toString(), u"74.4 MiB"_s);
+        QCOMPARE(value(u"mesa"_s, UpdateChoice::SizeRole).toString(), QString());
+    }
+
+    void theLargestComeFirstBySize()
+    {
+        load(u"held.plan.json"_s);
+        m_updates->toggleOpen(row(u"Ready to Install"_s));
+        m_updates->toggleOpen(row(u"qt6"_s));
+        m_updates->toggle(row(u"firefox"_s));
+        const QStringList chosen = picked();
+        const auto titles = [this](int first, int count) {
+            QStringList titles;
+            for (int row = first; row < first + count; ++row) {
+                titles << m_updates->index(row).data(UpdateChoice::TitleRole).toString().section(u"  "_s, 0, 0);
+            }
+            return titles;
+        };
+        const QStringList byName = titles(0, m_updates->rowCount());
+
+        m_updates->setBySize(true);
+
+        QCOMPARE(
+            titles(0, 7),
+            QStringList({u"Ready to Install"_s, u"linux-cachyos"_s, u"firefox"_s, u"mesa"_s, u"example-viewer"_s, u"logout-screen-plus"_s, u"example-tool"_s}));
+        QCOMPARE(titles(row(u"qt6"_s) + 1, 3), QStringList({u"qt6-base"_s, u"qt6-declarative"_s, u"qt6-wayland"_s}));
+        QCOMPARE(picked(), chosen);
+        QCOMPARE(state(u"firefox"_s), Qt::Unchecked);
+
+        m_updates->setBySize(false);
+        QCOMPARE(titles(0, m_updates->rowCount()), byName);
+
+        m_updates->setBySize(true);
+        load(u"held.plan.json"_s);
+        QCOMPARE(titles(1, 1), QStringList{u"linux-cachyos"_s});
+    }
+
     // As when a check ends while a person chooses.
     void aChoiceStaysInANewPlanForWhatHasNotChanged()
     {

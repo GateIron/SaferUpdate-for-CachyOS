@@ -276,6 +276,30 @@ TestCase {
         }
     }
 
+    function test_theOrderIsKept() {
+        waitForPlan("held.plan.json");
+        open("Ready to Install");
+        const sort = scrollTo(item("sort"));
+        compare(sort.displayText, "Name");
+        compare(choice("example-tool"), 1);
+
+        sort.forceActiveFocus();
+        keyClick(Qt.Key_Down);
+
+        compare(sort.displayText, "Size");
+        tryVerify(() => choice("linux-cachyos") === 1);
+
+        cleanup();
+        init();
+        waitForPlan("held.plan.json");
+        compare(item("sort").displayText, "Size");
+        tryVerify(() => choice("linux-cachyos") === 1);
+
+        item("sort").forceActiveFocus();
+        keyClick(Qt.Key_Up);
+        tryVerify(() => choice("example-tool") === 1);
+    }
+
     function test_nothingSelectedSaysWhyItCannotInstall() {
         waitForPlan("waiting.plan.json");
         compare(backend.status.kind, Status.Waiting);
@@ -361,7 +385,7 @@ TestCase {
         const text = pasted();
         verify(/^SaferUpdate \d+\.\d+\.\d+\n/.test(text), text);
         const inOrder = ["Update Installed", "Installed 27 updates.", "Checked ", "Ready to Install (6 of 6 selected)\n  example-tool  1.3-2 → 1.4-1\n      From the AUR.",
-            "Core Components Held for Safety Validation (4 of 6 selected)\n  kwin  6.8.4-1 → 6.8.5-1\n      Held as dependent on qt6-base.",
+            "Core Components Held for Safety Validation (4 of 6 selected)\n  kwin  6.8.4-1 → 6.8.5-1  976.6 KiB\n      Held as dependent on qt6-base.",
             "AUR Updates Held for Malware Risk (0 of 3 selected", "Blocked (4 updates)", "reports of system-breaking failure, issues #1199",
             "An unrecognized setting in /etc/saferupdate.conf is ignored", "Also selected, because it is needed: qt6."];
         let at = 0;

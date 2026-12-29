@@ -28,6 +28,7 @@ use crate::plan::{ForeignUpdate, HoldReason, Missing};
 use crate::rules::BuildLimits;
 use rustix::fs::{Mode, OFlags};
 use rustix::process::{Pid, Signal, kill_process_group};
+use std::env::consts::ARCH;
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, Write};
@@ -42,6 +43,7 @@ use std::time::{Duration, Instant};
 const GIT: &str = "/usr/bin/git";
 const GPG: &str = "/usr/bin/gpg";
 const MAKEPKG: &str = "/usr/bin/makepkg";
+const CURL: &str = "/usr/bin/curl";
 /// What makepkg builds with as an account that is not root, from
 /// base-devel.
 const FAKEROOT: &str = "/usr/bin/fakeroot";
@@ -50,6 +52,14 @@ const SYSTEMCTL: &str = "/usr/bin/systemctl";
 
 /// git's empty tree, which a first build's changes are shown against.
 const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+
+/// How long the servers of the builds' sources have to say how large each
+/// is, together and each.
+const ASKING: Duration = Duration::from_secs(20);
+const ANSWERING: &str = "10";
+
+/// The largest size of a source believed, in bytes: 1 TiB.
+const LARGEST_SOURCE: u64 = 1 << 40;
 
 /// How often a build is looked in on, for an end, a cancel or its time.
 const POLL: Duration = Duration::from_millis(200);
@@ -270,6 +280,55 @@ impl Builder {
         Ok(Build::Made { packages, commit })
     }
 
+    /// Bytes in the file at each of `urls`, where its server says. Anyone who
+    /// can change a package in the AUR names these, so the build account
+    /// asks.
+    pub(super) fn ask_sizes(&self, urls: &[String]) -> io::Result<Vec<Option<u64>>> {
+        // No package's directory: a name does not start with a dot.
+        let place = Place {
+            deadline: Instant::now() + ASKING,
+            ..self.prepare(".sizes")?
+        };
+        let mut args = vec![
+            "--disable",
+            "--silent",
+            "--globoff",
+            "--head",
+            "--location",
+            "--max-redirs",
+            "5",
+            "--proto",
+            "=https",
+            "--proto-redir",
+            "=https",
+            "--max-time",
+            ANSWERING,
+            "--parallel",
+            // All at once, so that curl ends in the time one server has: it
+            // writes what they said only as it ends.
+            "--parallel-immediate",
+            "--parallel-max",
+            "100",
+            "--write-out",
+            "%{urlnum} %{response_code} %header{content-length}\n",
+        ];
+        for url in urls {
+            args.extend(["--output", "/dev/null", "--url", url]);
+        }
+        let mut output = tempfile::tempfile()?;
+        let asked = self.run(&place, &place.home, CURL, &args, &output);
+        let mut said = String::new();
+        output.rewind()?;
+        output.read_to_string(&mut said)?;
+        // curl fails when any server does not answer; the others' answers
+        // count.
+        match (sizes(&said, urls.len()), asked) {
+            (Some(sizes), _) => Ok(sizes),
+            (None, Err(error)) => Err(error),
+            (None, Ok(())) => Err(io::Error::other("curl said nothing of them")),
+        }
+    }
+
     /// The build account's directory, and a new one in it for `base`.
     fn prepare(&self, base: &str) -> io::Result<Place> {
         let builds = self.root.join("builds");
@@ -377,6 +436,8 @@ impl Builder {
                     "--pipe",
                     "--collect",
                     "--service-type=exec",
+                    // An argument may be an address an AUR package names.
+                    "--expand-environment=no",
                 ])
                 .arg(format!("--unit={unit}"))
                 .arg(format!("--uid={}", self.account.name))
@@ -457,6 +518,34 @@ impl Builder {
     }
 }
 
+/// The size curl `said` of each of `count` addresses: a line for each, with
+/// its number, the server's answer and the size it gave. A last line cut
+/// short is none. None when no line is of an address, as when curl did not
+/// run.
+fn sizes(said: &str, count: usize) -> Option<Vec<Option<u64>>> {
+    let mut sizes = vec![None; count];
+    let mut any = false;
+    for line in said
+        .split_inclusive('\n')
+        .filter_map(|line| line.strip_suffix('\n'))
+    {
+        let mut fields = line.split(' ');
+        let number = fields.next().and_then(|number| number.parse().ok());
+        let Some(size) = number.and_then(|number: usize| sizes.get_mut(number)) else {
+            continue;
+        };
+        any = true;
+        if fields.next() == Some("200") {
+            // Some servers give a size of zero for one they do not know.
+            *size = fields
+                .next()
+                .and_then(|size| size.parse().ok())
+                .filter(|size| (1..=LARGEST_SOURCE).contains(size));
+        }
+    }
+    any.then_some(sizes)
+}
+
 /// Whether the file `name` is the package `planned`, by name and version:
 /// `<name>-<version>-<arch>.pkg.tar.<compression>`.
 fn is_package(name: &OsStr, (package, version): (&str, &str)) -> bool {
@@ -496,12 +585,14 @@ fn find_account(passwd: &str, name: &str) -> Option<Account> {
 
 /// What a build's `.SRCINFO` says, as far as it matters here.
 #[derive(Debug, Default, PartialEq, Eq)]
-struct Srcinfo {
+pub(super) struct Srcinfo {
     epoch: Option<String>,
     pkgver: String,
     pkgrel: String,
     /// The fingerprints of the keys its sources are signed with.
     keys: Vec<String>,
+    /// Its sources on this computer's architecture.
+    pub(super) sources: Vec<String>,
 }
 
 impl Srcinfo {
@@ -513,7 +604,7 @@ impl Srcinfo {
         Ok(Self::parse(&text))
     }
 
-    fn parse(text: &str) -> Self {
+    pub(super) fn parse(text: &str) -> Self {
         let mut info = Self::default();
         for line in text.lines() {
             let Some((key, value)) = line.trim().split_once(" = ") else {
@@ -524,13 +615,17 @@ impl Srcinfo {
                 "pkgver" => value.clone_into(&mut info.pkgver),
                 "pkgrel" => value.clone_into(&mut info.pkgrel),
                 "validpgpkeys" => info.keys.push(value.to_owned()),
+                "source" => info.sources.push(value.to_owned()),
+                key if key.strip_prefix("source_") == Some(ARCH) => {
+                    info.sources.push(value.to_owned());
+                }
                 _ => {}
             }
         }
         info
     }
 
-    fn version(&self) -> String {
+    pub(super) fn version(&self) -> String {
         match &self.epoch {
             Some(epoch) if epoch != "0" => format!("{epoch}:{}-{}", self.pkgver, self.pkgrel),
             _ => format!("{}-{}", self.pkgver, self.pkgrel),
@@ -540,7 +635,7 @@ impl Srcinfo {
 
 #[cfg(test)]
 mod tests {
-    use super::{Account, Builder, Place, Srcinfo, find_account, is_package};
+    use super::{Account, Builder, Place, Srcinfo, find_account, is_package, sizes};
     use crate::apply::Cancel;
     use crate::foreign::is_component;
     use crate::rules::BuildLimits;
@@ -607,6 +702,24 @@ mod tests {
     }
 
     #[test]
+    fn servers_that_do_not_answer_are_asked_all_the_same() {
+        let dir = tempfile::tempdir().unwrap();
+        let (builder, _) = builder(&dir, Duration::from_secs(60), Cancel::new());
+        // One no one listens at, and more that say nothing than curl asks at
+        // once by itself.
+        let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut urls = vec!["https://127.0.0.1:1/a".to_owned()];
+        urls.resize(99, format!("https://{}/b", silent.local_addr().unwrap()));
+
+        let sizes = builder.ask_sizes(&urls).unwrap();
+
+        assert_eq!(sizes, [None; 99]);
+        silent.set_nonblocking(true).unwrap();
+        let asked = std::iter::from_fn(|| silent.accept().ok()).count();
+        assert_eq!(asked, 98, "none waits for another");
+    }
+
+    #[test]
     fn a_link_left_in_the_build_s_directory_is_replaced() {
         let dir = tempfile::tempdir().unwrap();
         let elsewhere = tempfile::tempdir().unwrap();
@@ -658,6 +771,29 @@ mod tests {
             })
         );
         assert_eq!(find_account(passwd, "nobody"), None);
+    }
+
+    #[test]
+    fn only_a_size_a_server_gives_in_full_is_believed() {
+        // As curl says it, in whatever order they answer.
+        let said = "2 404 153\n0 200 5244921\n1 200 \n4 000 \n3 200 0\n9 200 1\nnonsense\n\
+                    5 200 9000000000000000000\n6 200 12";
+
+        assert_eq!(
+            sizes(said, 7),
+            Some(vec![Some(5_244_921), None, None, None, None, None, None])
+        );
+        assert_eq!(sizes("Failed to connect to the system bus\n", 2), None);
+    }
+
+    #[test]
+    fn srcinfo_gives_the_sources_on_this_architecture() {
+        let info = Srcinfo::parse(&format!(
+            "\tsource = a.patch\n\tsource_{} = https://example.com/a\n\tsource_other = b\n",
+            std::env::consts::ARCH
+        ));
+
+        assert_eq!(info.sources, ["a.patch", "https://example.com/a"]);
     }
 
     #[test]

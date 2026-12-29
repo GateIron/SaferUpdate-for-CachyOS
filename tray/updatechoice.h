@@ -25,6 +25,8 @@ class UpdateChoice : public QAbstractListModel
     QML_UNCREATABLE("Read from the plan")
 
     Q_PROPERTY(int count READ rowCount NOTIFY rowsChanged)
+    // In each category the largest download first, not by name.
+    Q_PROPERTY(bool bySize READ bySize WRITE setBySize NOTIFY bySizeChanged)
     Q_PROPERTY(Qt::CheckState checkState READ checkState NOTIFY selectionChanged)
     // In packages, what is chosen and what could be.
     Q_PROPERTY(int selectedCount READ selectedCount NOTIFY selectionChanged)
@@ -52,6 +54,8 @@ public:
         // Under the title, as rich text: how much of a category is chosen,
         // or a line for each reason a choice waits.
         DetailRole,
+        // How much it downloads, or empty when that is not known.
+        SizeRole,
         CheckStateRole,
         // Whether it can be chosen.
         SelectableRole,
@@ -78,6 +82,8 @@ public:
     QVariant data(const QModelIndex &index, int role = Qt::DisplayRole) const override;
     QHash<int, QByteArray> roleNames() const override;
 
+    bool bySize() const;
+    void setBySize(bool bySize);
     Qt::CheckState checkState() const;
     int selectedCount() const;
     int selectableCount() const;
@@ -109,6 +115,7 @@ public:
 
 Q_SIGNALS:
     void rowsChanged();
+    void bySizeChanged();
     void selectionChanged();
 
 private:
@@ -174,7 +181,9 @@ private:
     void change(const Selection &chosen, const Selection &cleared);
     QString names(const Selection &choices) const;
 
+    QList<Row> allRows() const;
     QList<Row> rowsUnder(const Row &row) const;
+    QString categorySize(Category category) const;
     QString categoryTitle(Category category) const;
     QString categoryDetail(Category category) const;
     Qt::CheckState stateOf(const Selection &choices) const;
@@ -183,5 +192,6 @@ private:
     QList<Row> m_rows;
     Selection m_selected;
     QString m_consequences;
+    bool m_bySize = false;
     std::array<bool, Categories> m_open;
 };

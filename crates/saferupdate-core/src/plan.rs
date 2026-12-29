@@ -219,6 +219,24 @@ impl Plan {
         &self.warnings
     }
 
+    /// Notes of each archived build whether `downloaded` says that the file
+    /// at its address is, and of each update from the AUR how much `size`
+    /// says it downloads.
+    pub(crate) fn note_downloads(
+        &mut self,
+        downloaded: impl Fn(&str) -> bool,
+        size: impl Fn(&ForeignUpdate) -> Option<u64>,
+    ) {
+        for entry in &mut self.archived {
+            entry.downloaded = downloaded(&entry.build.url);
+        }
+        for entry in &mut self.foreign {
+            if entry.update.origin == Origin::Aur {
+                entry.update.size = size(&entry.update);
+            }
+        }
+    }
+
     /// Notes something that could not be checked or honoured while
     /// planning.
     pub fn warn(&mut self, warning: String) {
@@ -381,6 +399,10 @@ pub struct PendingUpgrade {
     /// Bytes still to download, which is none once it is in the package
     /// cache.
     pub download_size: u64,
+    /// Bytes its file has, downloaded or not. A plan from before this was
+    /// listed has none.
+    #[serde(default)]
+    pub size: u64,
     /// What installing it changes.
     #[serde(flatten)]
     pub change: Change,
@@ -1090,6 +1112,9 @@ pub struct ArchivedBuild {
     pub url: String,
     /// When the archive received it, in seconds since the Unix epoch.
     pub published: i64,
+    /// Bytes its file has, as closely as the archive's listing says.
+    #[serde(default)]
+    pub size: Option<u64>,
 }
 
 /// An update to a package that no repository in pacman's configuration
@@ -1139,6 +1164,13 @@ pub struct ForeignUpdate {
     /// Since when it is flagged out of date in the AUR, if it is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub out_of_date: Option<i64>,
+    /// Bytes it downloads, where that is known: its sources, for one built
+    /// here.
+    #[serde(default)]
+    pub size: Option<u64>,
+    /// Whether that is downloaded already.
+    #[serde(default)]
+    pub downloaded: bool,
     /// Its package, downloaded and its signature checked, for one from
     /// GateIron's releases. Temporary, with [`Origin::GateIron`].
     #[serde(skip)]
@@ -1305,6 +1337,9 @@ pub struct ArchivedEntry {
     /// from before these were listed has none.
     #[serde(default)]
     pub fits: Vec<String>,
+    /// Whether it is in the package cache.
+    #[serde(default)]
+    pub downloaded: bool,
 }
 
 /// An update to a foreign package, and what is decided for it.

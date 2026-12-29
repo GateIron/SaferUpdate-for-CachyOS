@@ -3,6 +3,7 @@
 
 pragma ComponentBehavior: Bound
 
+import QtCore
 import QtQuick
 import QtQuick.Controls as QQC2
 import QtQuick.Layouts
@@ -24,15 +25,26 @@ ColumnLayout {
 
     spacing: Kirigami.Units.smallSpacing
 
+    Settings {
+        id: kept
+
+        property bool bySize: false
+
+        category: "Updates"
+    }
+    Binding {
+        section.updates.bySize: kept.bySize
+    }
+
     RowLayout {
         Layout.fillWidth: true
         // Over the boxes of the categories, whose arrows come first.
         Layout.leftMargin: Kirigami.Units.iconSizes.medium + spacing
-        visible: section.updates.selectableCount > 0
         spacing: Kirigami.Units.smallSpacing
 
         Box {
             objectName: "allBox"
+            visible: section.updates.selectableCount > 0
             Layout.alignment: Qt.AlignTop
             checkState: section.updates.checkState
             Accessible.name: allTitle.text
@@ -41,6 +53,7 @@ ColumnLayout {
         }
         ColumnLayout {
             Layout.fillWidth: true
+            visible: section.updates.selectableCount > 0
             spacing: 0
 
             QQC2.Label {
@@ -69,6 +82,22 @@ ColumnLayout {
                 wrapMode: Text.Wrap
             }
         }
+        Item {
+            Layout.fillWidth: true
+            visible: section.updates.selectableCount === 0
+        }
+        QQC2.Label {
+            id: sortLabel
+
+            text: KI18n.i18nc("@label:listbox", "Sort by:")
+        }
+        QQC2.ComboBox {
+            objectName: "sort"
+            model: [KI18n.i18nc("@item:inlistbox sort by", "Name"), KI18n.i18nc("@item:inlistbox sort by", "Size")]
+            currentIndex: kept.bySize ? 1 : 0
+            Accessible.name: sortLabel.text
+            onActivated: index => kept.bySize = index === 1
+        }
     }
 
     Repeater {
@@ -82,6 +111,7 @@ ColumnLayout {
             required property int kind
             required property string title
             required property string detail
+            required property string size
             required property int checkState
             required property bool selectable
             required property int members
@@ -124,22 +154,33 @@ ColumnLayout {
                 enabled: row.selectable
                 checkState: row.checkState
                 Accessible.name: row.title
-                Accessible.description: Clipboard.plain(row.detail)
+                Accessible.description: [row.size, Clipboard.plain(row.detail)].filter(text => text !== "").join("\n")
                 onClicked: row.choose()
             }
             ColumnLayout {
                 Layout.fillWidth: true
                 spacing: 0
 
-                QQC2.Label {
+                RowLayout {
                     Layout.fillWidth: true
-                    text: row.title
-                    textFormat: Text.PlainText
-                    font.bold: row.isCategory
-                    wrapMode: Text.Wrap
+                    spacing: Kirigami.Units.largeSpacing
 
-                    TapHandler {
-                        onTapped: row.choose()
+                    QQC2.Label {
+                        Layout.fillWidth: true
+                        text: row.title
+                        textFormat: Text.PlainText
+                        font.bold: row.isCategory
+                        wrapMode: Text.Wrap
+
+                        TapHandler {
+                            onTapped: row.choose()
+                        }
+                    }
+                    QQC2.Label {
+                        Layout.alignment: Qt.AlignTop
+                        visible: text !== ""
+                        text: row.size
+                        textFormat: Text.PlainText
                     }
                 }
                 QQC2.Label {

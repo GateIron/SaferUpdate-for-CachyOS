@@ -23,7 +23,8 @@
         "qt6-declarative",
         "qt6-wayland"
       ],
-      "also": []
+      "also": [],
+      "size": 1000000
     },
     {
       "name": "qt6-declarative",
@@ -44,7 +45,8 @@
       "needs": [
         "qt6-base"
       ],
-      "also": []
+      "also": [],
+      "size": 1000000
     },
     {
       "name": "qt6-wayland",
@@ -65,7 +67,8 @@
       "needs": [
         "qt6-base"
       ],
-      "also": []
+      "also": [],
+      "size": 1000000
     }
   ],
   "sets": [

@@ -118,6 +118,14 @@ pub trait Aur {
     ///
     /// When the AUR cannot be read.
     fn providers(&mut self, name: &str) -> Result<Vec<AurPackage>, Unavailable>;
+
+    /// The `.SRCINFO` of the source package `base`, which describes its
+    /// build, or none when the AUR has none.
+    ///
+    /// # Errors
+    ///
+    /// When the AUR cannot be read.
+    fn srcinfo(&mut self, base: &str) -> Result<Option<String>, Unavailable>;
 }
 
 /// An item in a news feed.

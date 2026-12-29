@@ -96,6 +96,7 @@ impl Archive for Recorded<'_> {
                     package.name, build.version
                 ),
                 published: build.offered.as_second(),
+                size: None,
             })
             .collect())
     }
@@ -141,6 +142,10 @@ impl Aur for Nothing {
 
     fn providers(&mut self, _: &str) -> Result<Vec<AurPackage>, Unavailable> {
         Ok(Vec::new())
+    }
+
+    fn srcinfo(&mut self, base: &str) -> Result<Option<String>, Unavailable> {
+        Err(Unavailable::new(base, "not replayed"))
     }
 }
 

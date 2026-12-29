@@ -17,7 +17,8 @@
       "needs": [
         "python-zstandard"
       ],
-      "also": []
+      "also": [],
+      "size": 78000000
     },
     {
       "name": "mesa",
@@ -31,7 +32,8 @@
       "status": "install",
       "may_be_picked": true,
       "needs": [],
-      "also": []
+      "also": [],
+      "size": 31000000
     },
     {
       "name": "python-zstandard",
@@ -46,7 +48,8 @@
       "status": "install",
       "may_be_picked": true,
       "needs": [],
-      "also": []
+      "also": [],
+      "size": 500000
     }
   ],
   "sets": []

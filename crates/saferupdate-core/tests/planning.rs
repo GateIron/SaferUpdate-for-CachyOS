@@ -43,6 +43,7 @@ fn a_plain_upgrade_installs() {
                 repository: "extra".to_owned(),
                 build_date: BUILD_DATE,
                 download_size: DOWNLOAD_SIZE,
+                size: DOWNLOAD_SIZE,
                 change: Change::Upgrade {
                     from: "1.0-1".to_owned(),
                 },

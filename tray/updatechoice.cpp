@@ -5,6 +5,7 @@
 
 #include "holds.h"
 
+#include <KFormat>
 #include <KLocalizedString>
 
 #include <QDate>
@@ -15,6 +16,7 @@
 #include <QTextDocumentFragment>
 
 #include <algorithm>
+#include <numeric>
 
 using namespace Qt::StringLiterals;
 
@@ -84,6 +86,68 @@ QList<QList<UpdateChoice::Update>> installedTogether(const QList<UpdateChoice::U
     return groups;
 }
 
+// What updates download, in bytes.
+struct Download {
+    // What is not downloaded yet.
+    qint64 left = 0;
+    // All of it, downloaded or not.
+    qint64 size = 0;
+    // Whether every update says how much it is.
+    bool known = true;
+
+    // What a person sees of it, or 0 when it is not known.
+    qint64 shown() const
+    {
+        return left > 0 ? left : known ? size : 0;
+    }
+
+    QString text() const
+    {
+        if (shown() == 0) {
+            return {};
+        }
+        const QString size = KFormat().formatByteSize(double(shown()), 1);
+        if (left == 0) {
+            return i18nc("@info %1 is a size", "Downloaded (%1)", size);
+        }
+        return known ? size : i18nc("@info %1 is a size", "At least %1", size);
+    }
+};
+
+Download download(const QList<UpdateChoice::Update> &updates)
+{
+    Download all;
+    QSet<QString> builds;
+    for (const UpdateChoice::Update &update : updates) {
+        // The packages of one build from the AUR share its download.
+        const QString build = update.entry.value(u"base").toString();
+        if (!build.isEmpty() && builds.contains(build)) {
+            continue;
+        }
+        builds << build;
+        const qint64 size = update.entry.value(u"size").toInteger();
+        const qint64 left = update.entry.value(u"downloaded").toBool() ? 0 : update.entry.value(u"download_size").toInteger(size);
+        all.left += left;
+        all.size += std::max(size, left);
+        all.known = all.known && (size > 0 || left > 0);
+    }
+    return all;
+}
+
+// The places in items, the largest download first where bySize says so.
+template<typename Item>
+QList<int> inOrder(const QList<Item> &items, bool bySize, const std::function<Download(const Item &)> &downloadOf)
+{
+    QList<int> order(items.size());
+    std::iota(order.begin(), order.end(), 0);
+    if (bySize) {
+        std::ranges::stable_sort(order, std::ranges::greater(), [&items, &downloadOf](int place) {
+            return downloadOf(items.at(place)).shown();
+        });
+    }
+    return order;
+}
+
 // A list that stays a line or two long, however many there are.
 QString shortList(QStringList names)
 {
@@ -144,6 +208,8 @@ QVariant UpdateChoice::data(const QModelIndex &index, int role) const
             return categoryTitle(row.category);
         case DetailRole:
             return categoryDetail(row.category);
+        case SizeRole:
+            return categorySize(row.category);
         case CheckStateRole:
             return stateOf(choices);
         case SelectableRole:
@@ -165,6 +231,8 @@ QVariant UpdateChoice::data(const QModelIndex &index, int role) const
             return QString(name(package) + u"  " + package.version);
         case DetailRole:
             return QString();
+        case SizeRole:
+            return download({package}).text();
         case CheckStateRole:
             return stateOf({row.choice});
         case SelectableRole:
@@ -182,6 +250,8 @@ QVariant UpdateChoice::data(const QModelIndex &index, int role) const
         return choice.version.isEmpty() ? choice.title : choice.title + u"  " + choice.version;
     case DetailRole:
         return choice.lines.join(u"<br/>");
+    case SizeRole:
+        return download(choice.packages).text();
     case CheckStateRole:
         return stateOf({row.choice});
     case SelectableRole:
@@ -201,11 +271,29 @@ QHash<int, QByteArray> UpdateChoice::roleNames() const
         {KindRole, "kind"},
         {TitleRole, "title"},
         {DetailRole, "detail"},
+        {SizeRole, "size"},
         {CheckStateRole, "checkState"},
         {SelectableRole, "selectable"},
         {MembersRole, "members"},
         {OpenRole, "open"},
     };
+}
+
+bool UpdateChoice::bySize() const
+{
+    return m_bySize;
+}
+
+void UpdateChoice::setBySize(bool bySize)
+{
+    if (bySize == m_bySize) {
+        return;
+    }
+    beginResetModel();
+    m_bySize = bySize;
+    m_rows = allRows();
+    endResetModel();
+    Q_EMIT bySizeChanged();
 }
 
 Qt::CheckState UpdateChoice::checkState() const
@@ -388,16 +476,7 @@ void UpdateChoice::setUpdates(const QList<Update> &updates, const QJsonArray &se
     m_choices = choices;
     m_selected = keeping(chosen);
     m_consequences.clear();
-    m_rows.clear();
-    for (int category = Ready; category < Categories; ++category) {
-        const Row row{Kind::Category, Category(category)};
-        if (!in(row.category).isEmpty()) {
-            m_rows << row;
-            if (m_open.at(category)) {
-                m_rows << rowsUnder(row);
-            }
-        }
-    }
+    m_rows = allRows();
     endResetModel();
     Q_EMIT rowsChanged();
     Q_EMIT selectionChanged();
@@ -588,12 +667,30 @@ void UpdateChoice::toggleOpen(int row)
     Q_EMIT rowsChanged();
 }
 
+QList<UpdateChoice::Row> UpdateChoice::allRows() const
+{
+    QList<Row> rows;
+    for (int category = Ready; category < Categories; ++category) {
+        const Row row{Kind::Category, Category(category)};
+        if (!in(row.category).isEmpty()) {
+            rows << row;
+            if (m_open.at(category)) {
+                rows << rowsUnder(row);
+            }
+        }
+    }
+    return rows;
+}
+
 // The rows under row as they are while it is open.
 QList<UpdateChoice::Row> UpdateChoice::rowsUnder(const Row &row) const
 {
     QList<Row> under;
     if (row.kind == Kind::Category) {
-        for (int choice = 0; choice < m_choices.size(); ++choice) {
+        const QList<int> choices = inOrder<Choice>(m_choices, m_bySize, [](const Choice &choice) {
+            return download(choice.packages);
+        });
+        for (const int choice : choices) {
             if (m_choices.at(choice).category == row.category) {
                 const Row next{Kind::Choice, row.category, choice};
                 under << next;
@@ -603,7 +700,10 @@ QList<UpdateChoice::Row> UpdateChoice::rowsUnder(const Row &row) const
             }
         }
     } else if (row.kind == Kind::Choice && m_choices.at(row.choice).packages.size() > 1) {
-        for (int package = 0; package < m_choices.at(row.choice).packages.size(); ++package) {
+        const QList<int> packages = inOrder<Update>(m_choices.at(row.choice).packages, m_bySize, [](const Update &package) {
+            return download({package});
+        });
+        for (const int package : packages) {
             under << Row{Kind::Package, row.category, row.choice, package};
         }
     }
@@ -647,7 +747,8 @@ QString UpdateChoice::text() const
             }
             const Choice &choice = m_choices.at(row.choice);
             for (const Update &package : choice.packages) {
-                lines << u"  %1  %2"_s.arg(name(package), package.version);
+                const QString size = download({package}).text();
+                lines << u"  %1  %2"_s.arg(name(package), package.version) + (size.isEmpty() ? QString() : u"  "_s + size);
             }
             for (const QString &line : choice.lines) {
                 lines << u"      "_s + QTextDocumentFragment::fromHtml(line).toPlainText();
@@ -801,6 +902,16 @@ QString UpdateChoice::categoryDetail(Category category) const
     const QString count = category == Blocked ? i18ncp("@info", "%1 update", "%1 updates", packages)
                                               : i18nc("@info how many updates are chosen", "%1 of %2 selected", packagesIn(choices & m_selected), packages);
     return more.isEmpty() ? count : i18nc("@info two notes, side by side", "%1 · %2", count, more);
+}
+
+QString UpdateChoice::categorySize(Category category) const
+{
+    QList<Update> updates;
+    const Selection choices = in(category);
+    for (const int choice : choices) {
+        updates << m_choices.at(choice).packages;
+    }
+    return download(updates).text();
 }
 
 #include "moc_updatechoice.cpp"

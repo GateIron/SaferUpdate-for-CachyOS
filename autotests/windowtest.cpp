@@ -9,9 +9,11 @@
 #include <KLocalizedQmlContext>
 #include <KLocalizedString>
 
+#include <QFile>
 #include <QQmlContext>
 #include <QQmlEngine>
 #include <QQmlExtensionPlugin>
+#include <QTemporaryDir>
 #include <QtQuickTest>
 
 Q_IMPORT_QML_PLUGIN(com_gateiron_saferupdatePlugin)
@@ -48,6 +50,10 @@ private:
 int main(int argc, char *argv[])
 {
     qputenv("QT_QPA_PLATFORM", "offscreen");
+    // What the window keeps is the tests' own.
+    const QTemporaryDir config;
+    qputenv("XDG_CONFIG_HOME", QFile::encodeName(config.path()));
+    QCoreApplication::setOrganizationDomain(u"gateiron.com"_s);
     KLocalizedString::setApplicationDomain("saferupdate-tray");
     const PrivateBus bus;
     Setup setup(bus.address());

@@ -1087,6 +1087,7 @@ impl Recorded {
             repository: repository.to_owned(),
             url: format!("https://archive.example/{repository}/{name}-{version}-any.pkg.tar.zst"),
             published: date,
+            size: None,
         };
         let depends = depends.iter().map(|&depend| depend.to_owned()).collect();
         self.archive.builds.push((build, depends));
@@ -1101,6 +1102,7 @@ impl Recorded {
             repository: repository.to_owned(),
             url: url.to_owned(),
             published: date,
+            size: None,
         };
         self.archive.builds.push((build, package.depends.clone()));
         self
@@ -1376,6 +1378,10 @@ impl Aur for RecordedAur {
             })
             .cloned()
             .collect())
+    }
+
+    fn srcinfo(&mut self, base: &str) -> Result<Option<String>, Unavailable> {
+        Err(Unavailable::new(base, "not recorded"))
     }
 }
 

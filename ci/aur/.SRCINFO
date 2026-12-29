@@ -1,6 +1,6 @@
 pkgbase = saferupdate
 	pkgdesc = Installs the updates CachyOS offers, holding back those known or likely to stop it starting
-	pkgver = 0.8.8
+	pkgver = 0.8.9
 	pkgrel = 1
 	url = https://github.com/GateIron/SaferUpdate-for-CachyOS
 	arch = x86_64
@@ -29,7 +29,7 @@ pkgbase = saferupdate
 	depends = qt6-base
 	depends = qt6-declarative
 	depends = zstd
-	source = saferupdate-0.8.8.tar.gz::https://github.com/GateIron/SaferUpdate-for-CachyOS/archive/refs/tags/v0.8.8.tar.gz
+	source = saferupdate-0.8.9.tar.gz::https://github.com/GateIron/SaferUpdate-for-CachyOS/archive/refs/tags/v0.8.9.tar.gz
 	sha256sums = SKIP
 
 pkgname = saferupdate

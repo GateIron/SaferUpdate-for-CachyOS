@@ -131,6 +131,10 @@ rest. A key a source is signed with is fetched from the keyservers by its
 full fingerprint, as paru does; any other kind of key fails the build.
 A build whose `.SRCINFO` does not agree with its PKGBUILD waits.
 
+To show how much an update downloads, a check reads its `.SRCINFO` and asks
+the server of each source it names, over https, how large the file is: once
+for each build, as the same account in the same sandbox.
+
 This guards your account and the system against a PKGBUILD while it
 builds. It does not review what it builds, and what it builds installs as
 root: a malicious package is malicious whoever builds it. So nothing

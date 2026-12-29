@@ -698,6 +698,24 @@ fn an_archived_build_installs_in_place_of_one_that_waits() {
     assert_eq!(sandbox.installed("linux-test").as_deref(), Some("2-1"));
 }
 
+#[test]
+#[ignore = "installs packages: root in a throwaway container only"]
+fn a_plan_says_whether_an_archived_build_is_downloaded() {
+    let _serial = installing();
+    let (sandbox, mut recorded) = walkback(&[]);
+    let rules = Rules::default();
+    let mut downloaded = || {
+        let plan = update(&sandbox, &rules).plan(recorded.sources()).unwrap();
+        plan.archived()[0].downloaded
+    };
+
+    let before = downloaded();
+    fs::write(sandbox.path("cache/linux-test-2-1-any.pkg.tar.zst"), "").unwrap();
+
+    assert!(!before);
+    assert!(downloaded());
+}
+
 /// Nothing else waits, and the library installs without what its tool needs.
 #[test]
 #[ignore = "installs packages: root in a throwaway container only"]
@@ -1516,6 +1534,26 @@ fn aur_sandbox() -> (Sandbox, Recorded) {
     build_account(&sandbox);
     let recorded = Recorded::new().in_aur("app", "2-1", &[], &[]);
     (sandbox, recorded)
+}
+
+#[test]
+#[ignore = "installs packages: root in a throwaway container only"]
+fn a_plan_gives_the_size_an_update_from_the_aur_was_found_to_download() {
+    let _serial = installing();
+    let (sandbox, recorded) = aur_sandbox();
+    let mut recorded = recorded.pushed("app", 5);
+    let rules = Rules::default();
+    let sizes = sandbox.target.aur_sizes();
+    let mut size_when_kept_for = |last_modified: i64| {
+        let kept =
+            format!(r#"{{"app": {{"last_modified": {last_modified}, "size": 4096, "at": 0}}}}"#);
+        fs::write(&sizes, kept).unwrap();
+        let plan = update(&sandbox, &rules).plan(recorded.sources()).unwrap();
+        plan.foreign()[0].update.size
+    };
+
+    assert_eq!(size_when_kept_for(5), Some(4_096));
+    assert_eq!(size_when_kept_for(4), None);
 }
 
 #[test]

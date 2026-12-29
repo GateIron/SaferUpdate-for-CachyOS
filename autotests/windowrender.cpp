@@ -168,6 +168,15 @@ const QList<State> states{
          toggle(window, u"Ready to Install"_s, "toggleOpen");
          toggle(window, u"qt6"_s, "toggleOpen");
      }},
+    {"by-size",
+     [](MockService &mock) {
+         mock.setPlan(u"held.plan.json"_s);
+     },
+     [](QQuickWindow *window) {
+         toggle(window, u"Ready to Install"_s, "toggleOpen");
+         window->findChild<QObject *>(u"sort"_s)->setProperty("currentIndex", 1);
+         invoke(window, "sort", "activated", Q_ARG(int, 1));
+     }},
     {"also-selected",
      [](MockService &mock) {
          mock.setPlan(u"held.plan.json"_s);
@@ -412,6 +421,7 @@ int main(int argc, char *argv[])
     const PrivateBus bus;
 
     QApplication app(argc, argv);
+    QApplication::setOrganizationDomain(u"gateiron.com"_s);
     KLocalizedString::setApplicationDomain("saferupdate-tray");
     return render(state,
                   stateNumber,

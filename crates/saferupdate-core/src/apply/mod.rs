@@ -30,6 +30,7 @@ mod mirrors;
 mod preflight;
 mod progress;
 mod restart;
+mod sizes;
 mod snapshots;
 mod sync;
 mod verify;
@@ -46,13 +47,13 @@ use crate::learned::Learned;
 use crate::offered::FirstOffered;
 use crate::pacman::{Pacman, cache_servers, configured_alpm, link_local_db};
 use crate::plan::{
-    Change, ForeignChange, ForeignUpdate, HoldReason, Missing, Need, Plan, PlanEntry, Rebuild,
-    Status,
+    Change, ForeignChange, ForeignUpdate, HoldReason, Missing, Need, Origin, Plan, PlanEntry,
+    Rebuild, Status,
 };
 use crate::planner::{self, Local, Pick};
 use crate::record::{self, Changes, Held, LastRun, Outcome, Removed, Review};
 use crate::rules::Rules;
-use crate::sources::{Acknowledged, Aur, AurPackage, Maintainers, Seen, Sources};
+use crate::sources::{Acknowledged, Aur, AurPackage, Maintainers, Seen, Sources, Unavailable};
 use alpm::{Depend, TransFlag};
 use aur::Builder;
 use cancel::{Stopped, watch};
@@ -65,6 +66,7 @@ use preflight::Room;
 use progress::Reporter;
 use rustix::fs::{FlockOperation, flock};
 use rustix::process::{Pid, Signal, kill_process_group};
+use sizes::Sizes;
 use std::collections::BTreeSet;
 use std::fmt;
 use std::fs::{self, File};
@@ -77,6 +79,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use sync::{BareLock, Replaced, Swap};
 use verify::Expected;
+
+/// How long a check reads what updates from the AUR download, before it
+/// asks how large that is.
+const READING_SOURCES: Duration = Duration::from_secs(20);
 
 /// Where a run finds the system it updates and keeps its own state. Tests
 /// point all of it into a sandbox.
@@ -159,6 +165,12 @@ impl Target {
     #[must_use]
     pub fn learned(&self) -> PathBuf {
         self.state_dir.join("learned.json")
+    }
+
+    /// Where what each update from the AUR downloads is kept.
+    #[must_use]
+    pub fn aur_sizes(&self) -> PathBuf {
+        self.state_dir.join("aur-sizes.json")
     }
 
     /// Where what the last run's builds said is kept.
@@ -480,11 +492,14 @@ impl<'a> Update<'a> {
     /// # Errors
     ///
     /// [`Error::Refused`] when a run is going, and any error planning meets.
-    pub fn plan(&self, sources: Sources<'_>) -> Result<Plan, Error> {
+    pub fn plan(&self, mut sources: Sources<'_>) -> Result<Plan, Error> {
         let mut run = Run::new(self);
         let config = self.target.config()?;
         let _lock = RunLock::take(&self.target.state_dir)?;
-        run.plan(&config, sources)
+        let mut plan = run.plan(&config, sources.reborrow())?;
+        run.find_downloads(&config, &mut plan, sources.aur);
+        run.stop_if_asked()?;
+        Ok(plan)
     }
 
     /// Plans with `sources`, then tests the mirrors with packages the plan
@@ -776,6 +791,58 @@ impl<'u> Run<'u> {
         self.plan = Some(plan.clone());
         self.stop_if_asked()?;
         Ok(plan)
+    }
+
+    /// Finds what of `plan` is downloaded, and how much what builds here
+    /// downloads: for a person to see, so what cannot be found is left out.
+    fn find_downloads(&self, config: &Config, plan: &mut Plan, aur: &mut dyn Aur) {
+        let path = self.target.aur_sizes();
+        let before = Sizes::load(&path);
+        let mut sizes = before.clone();
+        if let Ok(builder) = &self.builder {
+            let updates: Vec<&ForeignUpdate> = plan
+                .foreign()
+                .iter()
+                .map(|entry| &entry.update)
+                .filter(|update| update.origin == Origin::Aur)
+                .collect();
+            let until = Instant::now() + READING_SOURCES;
+            sizes.learn(
+                &updates,
+                now(),
+                &mut |base| {
+                    if self.cancel.is_requested() || Instant::now() > until {
+                        return Err(Unavailable::new(base, "no time is left"));
+                    }
+                    aur.srcinfo(base)
+                },
+                |urls| {
+                    builder
+                        .ask_sizes(urls)
+                        .inspect_err(|error| {
+                            eprintln!(
+                                "cannot ask how large the sources of AUR packages are: {error}"
+                            );
+                        })
+                        .ok()
+                },
+            );
+        }
+        if sizes != before
+            && let Err(error) = sizes.save(&path)
+        {
+            eprintln!("{}: {error}", path.display());
+        }
+        plan.note_downloads(
+            |url| {
+                let file = url.rsplit('/').next().unwrap_or(url);
+                config
+                    .cache_dir
+                    .iter()
+                    .any(|cache| Path::new(cache).join(file).is_file())
+            },
+            |update| sizes.of(update),
+        );
     }
 
     /// Takes the run's lock and starts following pacman's log, and returns
@@ -2075,6 +2142,8 @@ mod tests {
             comaintainers: std::collections::BTreeSet::new(),
             last_modified: 0,
             out_of_date: None,
+            size: None,
+            downloaded: false,
             file: None,
         }
     }

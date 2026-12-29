@@ -296,6 +296,8 @@ fn update(
         comaintainers: answer.comaintainers.clone(),
         last_modified: answer.last_modified,
         out_of_date: answer.out_of_date,
+        size: None,
+        downloaded: false,
         file: None,
     }
 }

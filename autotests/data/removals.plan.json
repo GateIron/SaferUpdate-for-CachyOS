@@ -15,7 +15,8 @@
       "status": "install",
       "may_be_picked": true,
       "needs": [],
-      "also": []
+      "also": [],
+      "size": 1500000
     },
     {
       "name": "example-player",
@@ -40,7 +41,8 @@
       },
       "may_be_picked": true,
       "needs": [],
-      "also": []
+      "also": [],
+      "size": 900000
     }
   ],
   "removals": [

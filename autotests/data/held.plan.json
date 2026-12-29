@@ -1,7 +1,7 @@
 {
   "format_version": 1,
   "created": 1798196880,
-  "download_size": 109000000,
+  "download_size": 78000000,
   "packages": [
     {
       "name": "firefox",
@@ -15,7 +15,8 @@
       "status": "install",
       "may_be_picked": true,
       "needs": [],
-      "also": []
+      "also": [],
+      "size": 78000000
     },
     {
       "name": "kwin",
@@ -36,7 +37,8 @@
       "needs": [
         "qt6-base"
       ],
-      "also": []
+      "also": [],
+      "size": 1000000
     },
     {
       "name": "linux-cachyos",
@@ -56,14 +58,15 @@
       "needs": [
         "linux-cachyos-headers"
       ],
-      "also": []
+      "also": [],
+      "size": 150000000
     },
     {
       "name": "linux-cachyos-headers",
       "version": "7.3.9-1",
       "repository": "cachyos-core-v3",
       "build_date": 1798018200,
-      "download_size": 1000000,
+      "download_size": 29000000,
       "replaces": [],
       "change": "upgrade",
       "from": "7.3.6-1",
@@ -76,7 +79,8 @@
       "needs": [
         "linux-cachyos"
       ],
-      "also": []
+      "also": [],
+      "size": 29000000
     },
     {
       "name": "linux-cachyos-lts",
@@ -97,21 +101,23 @@
       },
       "may_be_picked": false,
       "needs": [],
-      "also": []
+      "also": [],
+      "size": 1000000
     },
     {
       "name": "mesa",
       "version": "1:26.0.2-1",
       "repository": "cachyos-extra-v3",
       "build_date": 1798018200,
-      "download_size": 31000000,
+      "download_size": 0,
       "replaces": [],
       "change": "upgrade",
       "from": "1:26.0.1-1",
       "status": "install",
       "may_be_picked": true,
       "needs": [],
-      "also": []
+      "also": [],
+      "size": 31000000
     },
     {
       "name": "nvidia-utils",
@@ -131,14 +137,15 @@
       },
       "may_be_picked": false,
       "needs": [],
-      "also": []
+      "also": [],
+      "size": 1000000
     },
     {
       "name": "qt6-base",
       "version": "6.13.0-1",
       "repository": "extra",
       "build_date": 1798018200,
-      "download_size": 1000000,
+      "download_size": 16900000,
       "replaces": [],
       "change": "upgrade",
       "from": "6.12.1-2",
@@ -153,14 +160,15 @@
         "qt6-declarative",
         "qt6-wayland"
       ],
-      "also": []
+      "also": [],
+      "size": 16900000
     },
     {
       "name": "qt6-declarative",
       "version": "6.13.0-1",
       "repository": "extra",
       "build_date": 1798018200,
-      "download_size": 1000000,
+      "download_size": 14200000,
       "replaces": [],
       "change": "upgrade",
       "from": "6.12.1-1",
@@ -174,14 +182,15 @@
       "needs": [
         "qt6-base"
       ],
-      "also": []
+      "also": [],
+      "size": 14200000
     },
     {
       "name": "qt6-wayland",
       "version": "6.13.0-1",
       "repository": "extra",
       "build_date": 1798018200,
-      "download_size": 1000000,
+      "download_size": 1300000,
       "replaces": [],
       "change": "upgrade",
       "from": "6.12.1-1",
@@ -195,7 +204,8 @@
       "needs": [
         "qt6-base"
       ],
-      "also": []
+      "also": [],
+      "size": 1300000
     }
   ],
   "archived": [
@@ -209,7 +219,9 @@
       "offered_waits": {
         "kind": "new_boot_build",
         "qualifies": 1798968600
-      }
+      },
+      "size": 158400000,
+      "downloaded": false
     }
   ],
   "foreign": [
@@ -236,7 +248,9 @@
           "dependency": "qt6-base>=6.13",
           "waits_for": "qt6-base"
         }
-      ]
+      ],
+      "size": 202275320,
+      "downloaded": false
     },
     {
       "name": "example-tool",
@@ -248,7 +262,9 @@
       "status": "install",
       "may_be_picked": true,
       "needs": [],
-      "also": []
+      "also": [],
+      "size": null,
+      "downloaded": false
     },
     {
       "name": "example-helper",
@@ -269,7 +285,9 @@
       "needs": [
         "example-codec"
       ],
-      "also": []
+      "also": [],
+      "size": null,
+      "downloaded": false
     },
     {
       "name": "example-codec",
@@ -289,7 +307,9 @@
       },
       "may_be_picked": true,
       "needs": [],
-      "also": []
+      "also": [],
+      "size": 5244921,
+      "downloaded": false
     },
     {
       "name": "example-builder",
@@ -305,7 +325,9 @@
       },
       "may_be_picked": false,
       "needs": [],
-      "also": []
+      "also": [],
+      "size": null,
+      "downloaded": false
     },
     {
       "name": "example-viewer",
@@ -323,7 +345,9 @@
       "status": "install",
       "may_be_picked": true,
       "needs": [],
-      "also": []
+      "also": [],
+      "size": 11192076,
+      "downloaded": false
     },
     {
       "name": "logout-screen-plus",
@@ -335,7 +359,9 @@
       "status": "install",
       "may_be_picked": true,
       "needs": [],
-      "also": []
+      "also": [],
+      "size": 310000,
+      "downloaded": true
     },
     {
       "name": "example-gateiron-tool",
@@ -351,7 +377,9 @@
       },
       "may_be_picked": false,
       "needs": [],
-      "also": []
+      "also": [],
+      "size": null,
+      "downloaded": false
     }
   ],
   "sets": [

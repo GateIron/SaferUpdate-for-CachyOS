@@ -113,10 +113,11 @@ Cancel. Both changes come with PropertiesChanged.
          record in LastRun. They are given as a JSON list of objects, each
          the name and version the plan kept gives, and reasons, every one it
          gives for the update to wait: its own reason, then those in also.
-         None waits for a time. One picked that the plan locks (may_be_picked
-         false) or that does not fit the rest stays, and so does one whose
-         version changed since, unless the new version would install by
-         itself; the record's errors say why. Asks for the action
+         None given with reasons waits for a time. One given with none that
+         waits by now stays, and so does one whose version changed since, with
+         what is built on it; one that the plan locks (may_be_picked false);
+         and one that does not fit the rest. The record's errors say why. Asks
+         for the action
          install-set-aside when any reason needs a person's approval, or else
          update. Fails with org.freedesktop.DBus.Error.InvalidArgs, installing
          nothing, when the list is empty, or when one approved no longer waits

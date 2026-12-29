@@ -50,6 +50,9 @@ enum class Concern {
 // by its name.
 Concern concern(const QJsonObject &reason, const QHash<QString, QJsonObject> &why);
 
+// Whether a package from the AUR waits for a trait that malware there has had.
+bool isRiskFactor(const QJsonObject &reason);
+
 // The packages a package waits for, any of several it could use, or one;
 // none when it waits on its own account.
 QStringList waitsFor(const QJsonObject &reason);

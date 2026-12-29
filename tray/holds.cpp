@@ -186,6 +186,12 @@ Holds::Breakdown Holds::breakDown(const QList<Held> &held)
     return breakdown;
 }
 
+bool Holds::isRiskFactor(const QJsonObject &reason)
+{
+    static const QSet<QString> factors{u"flagged"_s, u"maintainer_changed"_s, u"co_maintainers_added"_s, u"orphaned"_s, u"on_probation"_s};
+    return factors.contains(kind(reason));
+}
+
 Holds::Concern Holds::concern(const QJsonObject &reason, const QHash<QString, QJsonObject> &why)
 {
     QStringList next = waitsFor(reason);
@@ -298,6 +304,9 @@ QString Holds::describe(const QString &name, const QJsonObject &reason)
     }
     if (const QString why = removing(reason); !why.isEmpty()) {
         return why;
+    }
+    if (kind == u"not_picked") {
+        return i18nc("@info why a package waits", "It was not selected.");
     }
     if (kind == u"aur_unread") {
         return i18nc("@info why a package waits", "Not installed because the source became unreachable. We will try again next time.");

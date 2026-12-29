@@ -72,19 +72,25 @@ Kirigami.ScrollablePage {
         return texts;
     }
 
+    function isIn(item: Item, root: Item): bool {
+        while (item && item !== root) {
+            item = item.parent;
+        }
+        return item !== null;
+    }
+
     // Scrolls just enough to show what the keyboard has moved to.
     function reveal(item: Item) {
-        let above = item;
-        while (above && above !== content) {
-            above = above.parent;
-        }
         // What takes text has the focus the same, however it came by it.
-        if (!above || (item as T.Control)?.visualFocus === false) {
+        if (!isIn(item, content) || (item as T.Control)?.visualFocus === false || (choices.scrolled > 0 && isIn(item, choices.heading))) {
             return;
         }
         const margin = Kirigami.Units.gridUnit;
-        const top = item.mapToItem(flickable.contentItem, 0, 0).y - margin;
-        const bottom = top + item.height + 2 * margin;
+        // The table's heading covers what is under it at the top.
+        const covered = isIn(item, choices.heading) ? 0 : isIn(item, choices) ? choices.heading.height : 0;
+        const place = item.mapToItem(flickable.contentItem, 0, 0).y;
+        const top = place - margin - covered;
+        const bottom = place + item.height + margin;
         const lowest = Math.max(flickable.originY, flickable.originY + flickable.contentHeight - flickable.height);
         const shown = Math.min(top, Math.max(flickable.contentY, bottom - flickable.height));
         flickable.contentY = Math.max(flickable.originY, Math.min(lowest, shown));
@@ -94,14 +100,28 @@ Kirigami.ScrollablePage {
     onFocusedChanged: reveal(focused)
 
     title: KI18n.i18nc("@title", "Updates")
+    // No wider than a line is easy to follow across.
+    leftPadding: Math.max(Kirigami.Units.gridUnit, Math.round((width - Kirigami.Units.gridUnit * 48) / 2))
+    rightPadding: leftPadding
 
     actions: [
         Kirigami.Action {
+            id: checkAction
+
             objectName: "checkAction"
             text: KI18n.i18nc("@action:button", "Check Now")
             icon.name: "view-refresh"
             enabled: page.idle && !page.updatingItself && !page.client.pending
             onTriggered: page.client.check()
+            // Drawn as a button, not flat as the title bar draws its own.
+            displayComponent: QQC2.Button {
+                objectName: "checkButton"
+                // With the action itself it would stay down once clicked.
+                text: checkAction.text
+                icon.name: checkAction.icon.name
+                enabled: checkAction.enabled
+                onClicked: checkAction.trigger()
+            }
         },
         Kirigami.Action {
             objectName: "copyAction"
@@ -165,6 +185,7 @@ Kirigami.ScrollablePage {
         visible: page.idle && updates.selectableCount > 0
         updates: page.plan.updates
         client: page.client
+        sidePadding: page.leftPadding
     }
 
     Component {
@@ -277,16 +298,19 @@ Kirigami.ScrollablePage {
             wrapMode: Text.Wrap
         }
         ChoiceSection {
+            id: choices
+
             objectName: "choices"
             Layout.fillWidth: true
             visible: page.idle && updates.count > 0
             updates: page.plan.updates
+            scrolled: page.flickable.contentY - page.topPadding - y
         }
         PackageRows {
             objectName: "removalRows"
             Layout.fillWidth: true
-            // With what is recommended; what else is chosen says its own.
-            visible: page.idle && packages.count > 0 && page.plan.updates.recommended
+            // With all that is validated; what else is chosen says its own.
+            visible: page.idle && packages.count > 0 && page.plan.updates.everyValidated
             title: KI18n.i18nc("@label", "To be removed, being in the way:")
             packages: page.plan.removals
         }

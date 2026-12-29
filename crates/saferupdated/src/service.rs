@@ -310,7 +310,7 @@ impl Service {
             Action::InstallSetAside
         };
         let _call = self.admit(connection, &header, action).await?;
-        let picks = picked.into_iter().map(|picked| picked.pick).collect();
+        let picks = picked.into_iter().map(Pick::from).collect();
         self.install_shown(&emitter, approved.clone(), |update| {
             update.with_approved(approved).with_picks(picks)
         })
@@ -908,8 +908,8 @@ fn last_update(target: &Target) -> Option<i64> {
 /// it does.
 #[derive(Deserialize)]
 struct Picked {
-    #[serde(flatten)]
-    pick: Pick,
+    name: String,
+    version: String,
     #[serde(default)]
     reasons: Vec<HoldReason>,
 }
@@ -921,10 +921,20 @@ impl Picked {
         reasons
             .filter(|reason| reason.may_be_approved())
             .map(|reason| Held {
-                name: self.pick.name.clone(),
-                version: self.pick.version.clone(),
+                name: self.name.clone(),
+                version: self.version.clone(),
                 reason: reason.clone(),
             })
+    }
+}
+
+impl From<Picked> for Pick {
+    fn from(picked: Picked) -> Self {
+        Self {
+            told_waits: !picked.reasons.is_empty(),
+            name: picked.name,
+            version: picked.version,
+        }
     }
 }
 

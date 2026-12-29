@@ -4,16 +4,17 @@
 // What a person can choose among the updates, and what comes with it.
 
 #include "plan.h"
+#include "testdata.h"
 #include "updatechoice.h"
 
 #include <KLocalizedString>
 
 #include <QAbstractItemModelTester>
-#include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLocale>
+#include <QSignalSpy>
 #include <QTest>
 
 using namespace Qt::StringLiterals;
@@ -23,18 +24,11 @@ class ChoiceTest : public QObject
     Q_OBJECT
 
 private:
-    // The window's test plan called file.
-    static QString plan(const QString &file)
-    {
-        QFile json(QStringLiteral(TEST_DATA_DIR) + u'/' + file);
-        return json.open(QIODevice::ReadOnly) ? QString::fromUtf8(json.readAll()) : QString();
-    }
-
     // The same with change made to each of its packages, archived builds
     // and foreign updates.
     void load(const QString &file, const std::function<void(QJsonObject &)> &change)
     {
-        QJsonObject changed = QJsonDocument::fromJson(plan(file).toUtf8()).object();
+        QJsonObject changed = QJsonDocument::fromJson(testData(file).toUtf8()).object();
         for (const QString &list : {u"packages"_s, u"archived"_s, u"foreign"_s}) {
             QJsonArray entries = changed[list].toArray();
             for (QJsonValueRef value : entries) {
@@ -55,16 +49,15 @@ private:
 
     void load(const QString &file)
     {
-        m_plan->load(plan(file));
+        m_plan->load(testData(file));
         QVERIFY(m_plan->valid());
     }
 
-    // The row titled title, with any version after it left out.
+    // The first row titled title.
     int row(const QString &title) const
     {
         for (int row = 0; row < m_updates->rowCount(); ++row) {
-            const QString shown = m_updates->index(row).data(UpdateChoice::TitleRole).toString();
-            if (shown.section(u"  "_s, 0, 0) == title) {
+            if (m_updates->index(row).data(UpdateChoice::TitleRole).toString() == title) {
                 return row;
             }
         }
@@ -81,15 +74,25 @@ private:
         return value(title, UpdateChoice::CheckStateRole).value<Qt::CheckState>();
     }
 
+    static QStringList named(const QString &picked)
+    {
+        QStringList names;
+        const QJsonArray updates = QJsonDocument::fromJson(picked.toUtf8()).array();
+        for (const QJsonValue &update : updates) {
+            names << update[u"name"].toString() + u' ' + update[u"version"].toString();
+        }
+        names.sort();
+        return names;
+    }
+
     QStringList picked() const
     {
-        QStringList picked;
-        const QJsonArray updates = QJsonDocument::fromJson(m_updates->picked().toUtf8()).array();
-        for (const QJsonValue &update : updates) {
-            picked << update[u"name"].toString() + u' ' + update[u"version"].toString();
-        }
-        picked.sort();
-        return picked;
+        return named(m_updates->picked());
+    }
+
+    QStringList validated() const
+    {
+        return named(m_updates->pickedValidated());
     }
 
     Plan *m_plan = nullptr;
@@ -128,7 +131,7 @@ private Q_SLOTS:
         QCOMPARE(state(u"Ready to Install"_s), Qt::Checked);
         QCOMPARE(state(m_core), Qt::Unchecked);
         QCOMPARE(m_updates->coreSkipped(), 0);
-        QCOMPARE(m_updates->aurSkipped(), 0);
+        QCOMPARE(m_updates->aurRisky() + m_updates->aurUnproven(), 0);
         QCOMPARE(m_updates->consequences(), QString());
         QCOMPARE(picked(),
                  QStringList({u"example-tool 1.4-1"_s,
@@ -167,7 +170,7 @@ private Q_SLOTS:
         QCOMPARE(m_updates->selectedCount(), 10);
         QCOMPARE(m_updates->consequences(), u"Also selected, because it is needed: qt6."_s);
         QCOMPARE(m_updates->coreSkipped(), 1);
-        QCOMPARE(m_updates->aurSkipped(), 1);
+        QCOMPARE(m_updates->aurRisky(), 1);
 
         m_updates->toggle(row(u"kwin"_s));
         QCOMPARE(m_updates->consequences(), QString());
@@ -251,7 +254,7 @@ private Q_SLOTS:
 
     void olderBuildsAreChosenTogetherOnlyWhenTheyMustBe()
     {
-        QJsonObject older = QJsonDocument::fromJson(plan(u"held.plan.json"_s).toUtf8()).object();
+        QJsonObject older = QJsonDocument::fromJson(testData(u"held.plan.json"_s).toUtf8()).object();
         const auto build = [](const QString &name, const QJsonArray &fits = {}) {
             return QJsonObject{{u"name"_s, name}, {u"version"_s, u"1-1"_s}, {u"fits"_s, fits}};
         };
@@ -278,7 +281,7 @@ private Q_SLOTS:
     // one that installs by itself before one that waits.
     void aNewPackageBringsWhatNeedsItThroughAnother()
     {
-        QJsonObject chain = QJsonDocument::fromJson(plan(u"ready.plan.json"_s).toUtf8()).object();
+        QJsonObject chain = QJsonDocument::fromJson(testData(u"ready.plan.json"_s).toUtf8()).object();
         const auto update = [](const QString &name, const QString &change, const QString &needs, bool waits = false) {
             QJsonObject update{{u"name"_s, name},
                                {u"version"_s, u"2-1"_s},
@@ -310,7 +313,7 @@ private Q_SLOTS:
     void eachPackageThatSkipsAWaitCounts()
     {
         const auto on = [this](const QDate &day) {
-            QJsonObject probation = QJsonDocument::fromJson(plan(u"held.plan.json"_s).toUtf8()).object();
+            QJsonObject probation = QJsonDocument::fromJson(testData(u"held.plan.json"_s).toUtf8()).object();
             QJsonArray foreign;
             for (const QString &name : {u"tool"_s, u"tool-data"_s}) {
                 const QJsonObject reason{{u"kind"_s, u"on_probation"_s}, {u"qualifies"_s, day.startOfDay().toSecsSinceEpoch()}};
@@ -329,12 +332,92 @@ private Q_SLOTS:
         };
         load(on(QDate::currentDate().addDays(3)));
         m_updates->toggle(row(u"tool"_s));
-        QCOMPARE(m_updates->aurSkipped(), 2);
+        QCOMPARE(m_updates->aurRisky(), 2);
 
         load(on(QDate::currentDate()));
         m_updates->toggle(row(u"tool"_s));
         QCOMPARE(state(u"tool"_s), Qt::Checked);
-        QCOMPARE(m_updates->aurSkipped(), 0);
+        QCOMPARE(m_updates->aurRisky() + m_updates->aurUnproven(), 0);
+    }
+
+    void aTraitOfMalwareIsToldFromAWaitAlone()
+    {
+        const auto waitingFor = [this](const QString &kind) {
+            load(u"held.plan.json"_s, [&kind](QJsonObject &entry) {
+                if (entry[u"name"] == u"example-codec"_s) {
+                    entry[u"reason"] = QJsonObject{{u"kind"_s, kind}, {u"qualifies"_s, QDate::currentDate().addDays(3).startOfDay().toSecsSinceEpoch()}};
+                    entry[u"change"] = u"upgrade"_s;
+                    entry[u"from"] = u"0.2-1"_s;
+                }
+            });
+            m_updates->toggle(row(u"example-codec"_s));
+        };
+        for (const QString &kind : {u"flagged"_s, u"maintainer_changed"_s, u"co_maintainers_added"_s, u"orphaned"_s, u"on_probation"_s}) {
+            waitingFor(kind);
+            QVERIFY2(m_updates->aurRisky() == 1 && m_updates->aurUnproven() == 0, qPrintable(kind));
+        }
+        for (const QString &kind : {u"new_from_aur"_s, u"record_lost"_s}) {
+            waitingFor(kind);
+            QVERIFY2(m_updates->aurRisky() == 0 && m_updates->aurUnproven() == 1, qPrintable(kind));
+        }
+    }
+
+    void onlyWhatIsChosenCanBeInstalledAsValidated()
+    {
+        load(u"held.plan.json"_s);
+        QVERIFY(m_updates->everyValidated());
+        QCOMPARE(m_updates->validatedCount(), 6);
+        QCOMPARE(validated(), picked());
+
+        m_updates->toggle(row(u"example-app-bin"_s));
+        QVERIFY2(m_updates->everyValidated(), "what waits is chosen beside all that is validated");
+        QCOMPARE(m_updates->validatedCount(), 6);
+
+        m_updates->toggleOpen(row(u"Ready to Install"_s));
+        m_updates->toggle(row(u"firefox"_s));
+        QVERIFY(!m_updates->everyValidated());
+        QCOMPARE(m_updates->validatedCount(), 5);
+        QCOMPARE(validated(),
+                 QStringList(
+                     {u"example-tool 1.4-1"_s, u"example-viewer 3.2-1"_s, u"linux-cachyos 7.3.8-1"_s, u"logout-screen-plus 0.8.0-1"_s, u"mesa 1:26.0.2-1"_s}));
+
+        m_updates->toggle(row(m_core) + 2);
+        QCOMPARE(state(u"linux-cachyos"_s), Qt::Unchecked);
+        QVERIFY2(!validated().join(u' ').contains(u"linux-cachyos"_s), "the build chosen is the one that waits");
+
+        m_updates->toggle(row(u"Ready to Install"_s));
+        m_updates->toggle(row(u"Ready to Install"_s));
+        QCOMPARE(m_updates->validatedCount(), 0);
+        QCOMPARE(m_updates->pickedValidated(), u"[]"_s);
+    }
+
+    // One that installs by itself, but not without one that waits, and one
+    // that is there only for one that waits.
+    void whatGoesWithOneThatWaitsIsNotValidated()
+    {
+        const auto update = [](const QString &name, const QString &change, const QJsonArray &needs, bool waits) {
+            QJsonObject update{{u"name"_s, name},
+                               {u"version"_s, u"2-1"_s},
+                               {u"change"_s, change},
+                               {u"from"_s, u"1-1"_s},
+                               {u"status"_s, waits ? u"hold"_s : u"install"_s},
+                               {u"needs"_s, needs},
+                               {u"may_be_picked"_s, true}};
+            if (waits) {
+                update[u"reason"] = QJsonObject{{u"kind"_s, u"not_picked"_s}};
+            }
+            return update;
+        };
+        QJsonObject tied = QJsonDocument::fromJson(testData(u"ready.plan.json"_s).toUtf8()).object();
+        tied[u"packages"] = QJsonArray{update(u"alone"_s, u"upgrade"_s, {}, false),
+                                       update(u"new"_s, u"dependency"_s, {}, false),
+                                       update(u"on-waiting"_s, u"upgrade"_s, {u"waiting"_s}, false),
+                                       update(u"waiting"_s, u"upgrade"_s, {u"new"_s}, true)};
+        load(tied);
+        m_updates->toggle(row(u"waiting"_s));
+
+        QCOMPARE(picked(), QStringList({u"alone 2-1"_s, u"new 2-1"_s, u"on-waiting 2-1"_s, u"waiting 2-1"_s}));
+        QCOMPARE(validated(), QStringList(u"alone 2-1"_s));
     }
 
     void everythingGoesFromAllToNoneToRecommended()
@@ -510,7 +593,7 @@ private Q_SLOTS:
         const auto titles = [this](int first, int count) {
             QStringList titles;
             for (int row = first; row < first + count; ++row) {
-                titles << m_updates->index(row).data(UpdateChoice::TitleRole).toString().section(u"  "_s, 0, 0);
+                titles << m_updates->index(row).data(UpdateChoice::TitleRole).toString();
             }
             return titles;
         };
@@ -531,6 +614,52 @@ private Q_SLOTS:
         m_updates->setBySize(true);
         load(u"held.plan.json"_s);
         QCOMPARE(titles(1, 1), QStringList{u"linux-cachyos"_s});
+
+        m_updates->setReversed(true);
+        QCOMPARE(titles(1, 6), QStringList({u"logout-screen-plus"_s, u"example-viewer"_s, u"mesa"_s, u"firefox"_s, u"linux-cachyos"_s, u"example-tool"_s}));
+
+        m_updates->setBySize(false);
+        QCOMPARE(
+            titles(0, 7),
+            QStringList({u"Ready to Install"_s, u"mesa"_s, u"logout-screen-plus"_s, u"linux-cachyos"_s, u"firefox"_s, u"example-viewer"_s, u"example-tool"_s}));
+    }
+
+    void aRowSaysItsVersionApart()
+    {
+        load(u"held.plan.json"_s);
+        m_updates->toggleOpen(row(u"Ready to Install"_s));
+
+        QCOMPARE(value(u"firefox"_s, UpdateChoice::VersionRole).toString(), u"146.0-1 → 146.0.1-1"_s);
+        QCOMPARE(value(m_core, UpdateChoice::VersionRole).toString(), QString());
+        m_updates->toggleOpen(row(u"qt6"_s));
+        QVERIFY(value(u"qt6-wayland"_s, UpdateChoice::VersionRole).toString().endsWith(u"6.13.0-1"_s));
+    }
+
+    void everySecondRowUnderACategoryIsShaded()
+    {
+        load(u"held.plan.json"_s);
+        const auto alternates = [this] {
+            bool shaded = false;
+            for (int row = 0; row < m_updates->rowCount(); ++row) {
+                const QModelIndex index = m_updates->index(row);
+                shaded = !shaded && index.data(UpdateChoice::KindRole).value<UpdateChoice::Kind>() != UpdateChoice::Kind::Category;
+                if (index.data(UpdateChoice::ShadedRole).toBool() != shaded) {
+                    return false;
+                }
+            }
+            return true;
+        };
+        QVERIFY(alternates());
+        QSignalSpy changed(m_updates, &UpdateChoice::dataChanged);
+
+        const int opened = row(u"qt6"_s);
+        m_updates->toggleOpen(opened);
+
+        QVERIFY(alternates());
+        QVERIFY(std::ranges::any_of(changed, [this, opened](const QList<QVariant> &change) {
+            return change.at(2).value<QList<int>>().contains(UpdateChoice::ShadedRole) && change.at(0).toModelIndex().row() <= opened + 1
+                && change.at(1).toModelIndex().row() == m_updates->rowCount() - 1;
+        }));
     }
 
     // As when a check ends while a person chooses.
@@ -579,7 +708,7 @@ private Q_SLOTS:
     // whether it may be, or what it needs.
     void aPlanFromAnOlderVersionKeepsWhatWaitsLocked()
     {
-        QJsonObject older = QJsonDocument::fromJson(plan(u"waiting.plan.json"_s).toUtf8()).object();
+        QJsonObject older = QJsonDocument::fromJson(testData(u"waiting.plan.json"_s).toUtf8()).object();
         older.remove(u"sets"_s);
         QJsonArray packages = older[u"packages"].toArray();
         for (QJsonValueRef package : packages) {

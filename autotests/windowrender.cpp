@@ -26,12 +26,14 @@
 #include <QQuickWindow>
 #include <QStandardPaths>
 #include <QTemporaryDir>
+#include <QThread>
 #include <QTimer>
 #include <QtMath>
 
 #include <algorithm>
 #include <cstdio>
 #include <functional>
+#include <memory>
 
 Q_IMPORT_QML_PLUGIN(com_gateiron_saferupdatePlugin)
 
@@ -56,20 +58,28 @@ void invoke(QQuickWindow *window, const char *objectName, const char *method, Ar
     }
 }
 
-// Calls method on the updates' row whose title is or starts with title, as a
+// Calls method on the updates' first row titled title, as a
 // click in the window would.
 void toggle(QQuickWindow *window, const QString &title, const char *method)
 {
     const auto *section = window->findChild<QObject *>(u"choices"_s);
     auto *updates = section ? section->property("updates").value<UpdateChoice *>() : nullptr;
     for (int row = 0; updates && row < updates->rowCount(); ++row) {
-        const QString shown = updates->index(row).data(UpdateChoice::TitleRole).toString();
-        if (shown == title || shown.startsWith(title + u"  "_s)) {
+        if (updates->index(row).data(UpdateChoice::TitleRole).toString() == title) {
             QMetaObject::invokeMethod(updates, method, Q_ARG(int, row));
             return;
         }
     }
     qWarning("no row is titled %s", qPrintable(title));
+}
+
+// The table with something of everything in it, in a window that wide.
+void chooseAt(QQuickWindow *window, int width)
+{
+    window->setWidth(width);
+    toggle(window, u"Ready to Install"_s, "toggleOpen");
+    toggle(window, u"qt6"_s, "toggleOpen");
+    toggle(window, u"example-app-bin"_s, "toggle");
 }
 
 const QList<State> states{
@@ -174,8 +184,7 @@ const QList<State> states{
      },
      [](QQuickWindow *window) {
          toggle(window, u"Ready to Install"_s, "toggleOpen");
-         window->findChild<QObject *>(u"sort"_s)->setProperty("currentIndex", 1);
-         invoke(window, "sort", "activated", Q_ARG(int, 1));
+         invoke(window, "sortBySize", "clicked");
      }},
     {"also-selected",
      [](MockService &mock) {
@@ -204,9 +213,28 @@ const QList<State> states{
          mock.setPlan(u"held.plan.json"_s);
      },
      [](QQuickWindow *window) {
-         window->setWidth(window->minimumWidth());
-         toggle(window, u"qt6"_s, "toggleOpen");
-         toggle(window, u"example-app-bin"_s, "toggle");
+         chooseAt(window, window->minimumWidth());
+     }},
+    {"narrow",
+     [](MockService &mock) {
+         mock.setPlan(u"held.plan.json"_s);
+     },
+     [](QQuickWindow *window) {
+         chooseAt(window, window->minimumWidth() * 3 / 2);
+     }},
+    {"medium",
+     [](MockService &mock) {
+         mock.setPlan(u"held.plan.json"_s);
+     },
+     [](QQuickWindow *window) {
+         chooseAt(window, window->minimumWidth() * 7 / 4);
+     }},
+    {"wide",
+     [](MockService &mock) {
+         mock.setPlan(u"held.plan.json"_s);
+     },
+     [](QQuickWindow *window) {
+         chooseAt(window, window->minimumWidth() * 7 / 2);
      }},
     {"nothing-selected",
      [](MockService &mock) {
@@ -311,7 +339,7 @@ int render(const State &state, int number, const QString &busAddress, const QStr
     problems = &found;
     previousHandler = qInstallMessageHandler(collect);
 
-    MockService mock(busAddress, QStringLiteral(TEST_DATA_DIR));
+    MockService mock(busAddress);
     Backend backend(QDBusConnection::systemBus(), QDBusConnection::sessionBus());
     QQmlApplicationEngine engine;
     KLocalization::setupLocalizedContext(&engine);
@@ -385,12 +413,21 @@ int main(int argc, char *argv[])
     // Each state in the look, in a process of its own.
     if (!parser.isSet(stateOption)) {
         int failed = 0;
-        for (int state = 1; state <= states.size(); ++state) {
-            QProcess child;
-            child.setProcessChannelMode(QProcess::ForwardedChannels);
-            child.start(QString::fromLocal8Bit(argv[0]), {u"--out"_s, out, u"--state"_s, QString::number(state), u"--look"_s, QString::number(lookNumber)});
-            if (!child.waitForFinished(120000) || child.exitStatus() != QProcess::NormalExit || child.exitCode() != 0) {
-                ++failed;
+        // The looks are tests of their own, which run at once.
+        const int atOnce = std::max(1, QThread::idealThreadCount() / int(looks.size()) - 1);
+        for (int first = 1; first <= states.size(); first += atOnce) {
+            std::vector<std::unique_ptr<QProcess>> children;
+            for (int state = first; state < first + atOnce && state <= states.size(); ++state) {
+                auto child = std::make_unique<QProcess>();
+                child->setProcessChannelMode(QProcess::ForwardedChannels);
+                child->start(QString::fromLocal8Bit(argv[0]),
+                             {u"--out"_s, out, u"--state"_s, QString::number(state), u"--look"_s, QString::number(lookNumber)});
+                children.push_back(std::move(child));
+            }
+            for (const auto &child : children) {
+                if (!child->waitForFinished(120000) || child->exitStatus() != QProcess::NormalExit || child->exitCode() != 0) {
+                    ++failed;
+                }
             }
         }
         std::printf("%lld renders in %s\n", states.size() - failed, qPrintable(out));

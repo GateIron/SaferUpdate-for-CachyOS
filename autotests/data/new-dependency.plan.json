@@ -1,0 +1,43 @@
+{
+  "format_version": 1,
+  "created": 1798196880,
+  "download_size": 0,
+  "packages": [],
+  "removals": [],
+  "foreign": [
+    {
+      "name": "example-app",
+      "version": "2.0-1",
+      "change": "upgrade",
+      "from": "1.0-1",
+      "origin": "aur",
+      "built": "here",
+      "maintainer": "maintainer",
+      "status": "hold",
+      "reason": {"kind": "record_lost", "qualifies": 1799400600},
+      "may_be_picked": true,
+      "needs": ["example-codec"],
+      "also": [],
+      "size": 1048576,
+      "downloaded": false
+    },
+    {
+      "name": "example-codec",
+      "version": "0.3-1",
+      "change": "dependency",
+      "dependency": "example-codec>=0.3",
+      "needed_by": "example-app",
+      "origin": "aur",
+      "built": "here",
+      "maintainer": "maintainer",
+      "status": "hold",
+      "reason": {"kind": "new_from_aur", "dependency": "example-codec>=0.3", "needed_by": "example-app", "qualifies": 1799400600},
+      "may_be_picked": true,
+      "needs": [],
+      "also": [],
+      "size": 5244921,
+      "downloaded": false
+    }
+  ],
+  "sets": []
+}

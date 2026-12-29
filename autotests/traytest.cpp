@@ -122,7 +122,7 @@ public:
 private Q_SLOTS:
     void initTestCase()
     {
-        m_mock = std::make_unique<MockService>(m_busAddress, QStringLiteral(TEST_DATA_DIR));
+        m_mock = std::make_unique<MockService>(m_busAddress);
         m_notifications = std::make_unique<Notifications>(m_busAddress);
     }
 

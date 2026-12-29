@@ -7,19 +7,68 @@ import QtQuick.Layouts
 import org.kde.ki18n
 import org.kde.kirigami as Kirigami
 
-// What the last click changed besides, what the choice risks, and the button
-// that installs it.
+// What the last click changed besides, what the choice risks, and the buttons
+// that install it: all of it, or what of it is validated.
 QQC2.ToolBar {
     id: bar
 
     required property UpdateChoice updates
     required property ServiceClient client
+    required property real sidePadding
     readonly property int selected: updates.selectedCount
+    readonly property int validated: updates.validatedCount
+    // Why nothing can be installed, whatever would do it, or empty.
+    readonly property string obstacle: client.pending ? KI18n.i18nc("@info:tooltip", "Waiting for an answer to the last request.")
+                                     : client.settingsProblem !== "" ? KI18n.i18nc("@info:tooltip", "Updates are paused until the settings are put right.")
+                                     : selected === 0 ? KI18n.i18nc("@info:tooltip", "No updates are selected.") : ""
+
+    // Says on hover what it does, or why it cannot, which a disabled button
+    // would not by itself.
+    component InstallButton: Item {
+        id: holder
+
+        required property string name
+        // Why it cannot, or empty.
+        required property string obstacle
+        required property string help
+        property alias text: button.text
+        property alias icon: button.icon
+        property bool primary: false
+
+        signal clicked()
+
+        implicitWidth: button.implicitWidth
+        implicitHeight: button.implicitHeight
+
+        HoverHandler {
+            id: hover
+        }
+        QQC2.Button {
+            id: button
+
+            objectName: holder.name
+            anchors.fill: parent
+            enabled: holder.obstacle === ""
+            highlighted: holder.primary
+            // Plasma's style draws the highlight only of a default button.
+            Accessible.defaultButton: holder.primary
+            Accessible.description: tip.text
+            onClicked: holder.clicked()
+        }
+        QQC2.ToolTip {
+            id: tip
+
+            objectName: holder.name + "Tip"
+            text: holder.obstacle || holder.help
+            visible: hover.hovered || button.visualFocus
+            delay: Kirigami.Units.toolTipDelay
+        }
+    }
 
     position: QQC2.ToolBar.Footer
     // In line with the page above.
-    leftPadding: Kirigami.Units.gridUnit
-    rightPadding: Kirigami.Units.gridUnit
+    leftPadding: sidePadding
+    rightPadding: sidePadding
     topPadding: Kirigami.Units.largeSpacing
     bottomPadding: Kirigami.Units.largeSpacing
 
@@ -37,10 +86,17 @@ QQC2.ToolBar {
         QQC2.Label {
             objectName: "malwareWarning"
             Layout.fillWidth: true
-            visible: bar.updates.aurSkipped > 0
-            text: KI18n.i18ncp("@info", "%1 selected AUR update has not been validated, and may contain malware.",
-                               "%1 selected AUR updates have not been validated, and may contain malware.", bar.updates.aurSkipped)
-            color: Kirigami.Theme.negativeTextColor
+            visible: bar.updates.aurRisky > 0
+            text: KI18n.i18ncp("@info", "%1 selected AUR update has traits associated with an increased risk of malware, and has not completed its validation period. Waiting for validation reduces the risk of malware.",
+                               "%1 selected AUR updates have traits associated with an increased risk of malware, and have not completed their validation period. Waiting for validation reduces the risk of malware.", bar.updates.aurRisky)
+            wrapMode: Text.Wrap
+        }
+        QQC2.Label {
+            objectName: "unprovenWarning"
+            Layout.fillWidth: true
+            visible: bar.updates.aurUnproven > 0
+            text: KI18n.i18ncp("@info", "%1 selected AUR update has not completed its validation period. Waiting for validation reduces the risk of malware.",
+                               "%1 selected AUR updates have not completed their validation period. Waiting for validation reduces the risk of malware.", bar.updates.aurUnproven)
             wrapMode: Text.Wrap
         }
         QQC2.Label {
@@ -57,39 +113,27 @@ QQC2.ToolBar {
             }
         }
         // A disabled button takes no hover, so the item around it says why.
-        Item {
+        RowLayout {
             Layout.alignment: Qt.AlignRight
-            implicitWidth: button.implicitWidth
-            implicitHeight: button.implicitHeight
+            spacing: Kirigami.Units.largeSpacing
 
-            HoverHandler {
-                id: hover
+            InstallButton {
+                name: "installSelected"
+                text: KI18n.i18nc("@action:button", "Install Selected")
+                obstacle: bar.obstacle || (bar.selected > bar.validated ? "" : KI18n.i18nc("@info:tooltip", "Every selected update is validated."))
+                help: KI18n.i18nc("@info:tooltip", "Includes selected updates with known risk factors.")
+                onClicked: bar.client.install(bar.updates.picked())
             }
-            QQC2.Button {
-                id: button
-
-                objectName: "updateButton"
-                anchors.fill: parent
-                text: bar.selected > 0 ? KI18n.i18ncp("@action:button", "Install %1 Update", "Install %1 Updates", bar.selected)
-                                       : KI18n.i18nc("@action:button", "Install Updates")
+            InstallButton {
+                name: "installValidated"
+                text: KI18n.i18nc("@action:button", "Install Validated")
                 icon.name: "system-software-update"
-                highlighted: true
-                enabled: !bar.client.pending && bar.client.settingsProblem === "" && bar.selected > 0
-                onClicked: {
-                    if (bar.updates.recommended) {
-                        bar.client.update(false);
-                    } else {
-                        bar.client.install(bar.updates.picked());
-                    }
-                }
-            }
-            QQC2.ToolTip {
-                objectName: "updateBlocked"
-                text: bar.client.pending ? KI18n.i18nc("@info:tooltip", "Waiting for an answer to the last request.")
-                    : bar.client.settingsProblem !== "" ? KI18n.i18nc("@info:tooltip", "Updates are paused until the settings are put right.")
-                    : KI18n.i18nc("@info:tooltip", "No updates are selected.")
-                visible: hover.hovered && !button.enabled
-                delay: Kirigami.Units.toolTipDelay
+                primary: true
+                obstacle: bar.obstacle || (bar.validated > 0 ? "" : KI18n.i18nc("@info:tooltip", "No selected update is validated."))
+                help: KI18n.i18nc("@info:tooltip", "Of selected updates, install the lower risk ones.")
+                // Not the update of every night, which would add what has
+                // become ready since this was shown.
+                onClicked: bar.client.install(bar.updates.pickedValidated())
             }
         }
     }

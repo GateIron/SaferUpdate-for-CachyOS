@@ -36,7 +36,7 @@ public Q_SLOTS:
     void qmlEngineAvailable(QQmlEngine *engine)
     {
         KLocalization::setupLocalizedContext(engine);
-        auto *mock = new MockService(m_busAddress, QStringLiteral(TEST_DATA_DIR), engine);
+        auto *mock = new MockService(m_busAddress, engine);
         auto *backend = new Backend(QDBusConnection::systemBus(), QDBusConnection::sessionBus(), engine);
         engine->rootContext()->setContextProperty(u"mock"_s, mock);
         engine->rootContext()->setContextProperty(u"backend"_s, backend);

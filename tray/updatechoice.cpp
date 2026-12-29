@@ -134,16 +134,27 @@ Download download(const QList<UpdateChoice::Update> &updates)
     return all;
 }
 
-// The places in items, the largest download first where bySize says so.
+// The places in items, which are by name: that way or the other, or by the
+// size of the download, those of no known size last.
 template<typename Item>
-QList<int> inOrder(const QList<Item> &items, bool bySize, const std::function<Download(const Item &)> &downloadOf)
+QList<int> inOrder(const QList<Item> &items, bool bySize, bool reversed, const std::function<Download(const Item &)> &downloadOf)
 {
     QList<int> order(items.size());
     std::iota(order.begin(), order.end(), 0);
     if (bySize) {
-        std::ranges::stable_sort(order, std::ranges::greater(), [&items, &downloadOf](int place) {
+        const auto size = [&items, &downloadOf](int place) {
             return downloadOf(items.at(place)).shown();
+        };
+        std::ranges::stable_sort(order, [&size, reversed](int one, int other) {
+            const qint64 first = size(one);
+            const qint64 second = size(other);
+            if (first == 0 || second == 0) {
+                return first > second;
+            }
+            return reversed ? first < second : first > second;
         });
+    } else if (reversed) {
+        std::ranges::reverse(order);
     }
     return order;
 }
@@ -200,12 +211,21 @@ QVariant UpdateChoice::data(const QModelIndex &index, int role) const
     if (role == KindRole) {
         return QVariant::fromValue(row.kind);
     }
+    if (role == ShadedRole) {
+        int above = index.row();
+        while (m_rows.at(above).kind != Kind::Category) {
+            --above;
+        }
+        return (index.row() - above) % 2 == 1;
+    }
     if (row.kind == Kind::Category) {
         const Selection choices = in(row.category);
         switch (role) {
         case Qt::DisplayRole:
         case TitleRole:
             return categoryTitle(row.category);
+        case VersionRole:
+            return QString();
         case DetailRole:
             return categoryDetail(row.category);
         case SizeRole:
@@ -228,7 +248,9 @@ QVariant UpdateChoice::data(const QModelIndex &index, int role) const
         switch (role) {
         case Qt::DisplayRole:
         case TitleRole:
-            return QString(name(package) + u"  " + package.version);
+            return name(package);
+        case VersionRole:
+            return package.version;
         case DetailRole:
             return QString();
         case SizeRole:
@@ -247,7 +269,9 @@ QVariant UpdateChoice::data(const QModelIndex &index, int role) const
     switch (role) {
     case Qt::DisplayRole:
     case TitleRole:
-        return choice.version.isEmpty() ? choice.title : choice.title + u"  " + choice.version;
+        return choice.title;
+    case VersionRole:
+        return choice.version;
     case DetailRole:
         return choice.lines.join(u"<br/>");
     case SizeRole:
@@ -270,12 +294,14 @@ QHash<int, QByteArray> UpdateChoice::roleNames() const
     return {
         {KindRole, "kind"},
         {TitleRole, "title"},
+        {VersionRole, "version"},
         {DetailRole, "detail"},
         {SizeRole, "size"},
         {CheckStateRole, "checkState"},
         {SelectableRole, "selectable"},
         {MembersRole, "members"},
         {OpenRole, "open"},
+        {ShadedRole, "shaded"},
     };
 }
 
@@ -286,14 +312,29 @@ bool UpdateChoice::bySize() const
 
 void UpdateChoice::setBySize(bool bySize)
 {
-    if (bySize == m_bySize) {
+    reorder(m_bySize, bySize);
+}
+
+bool UpdateChoice::reversed() const
+{
+    return m_reversed;
+}
+
+void UpdateChoice::setReversed(bool reversed)
+{
+    reorder(m_reversed, reversed);
+}
+
+void UpdateChoice::reorder(bool &setting, bool value)
+{
+    if (setting == value) {
         return;
     }
     beginResetModel();
-    m_bySize = bySize;
+    setting = value;
     m_rows = allRows();
     endResetModel();
-    Q_EMIT bySizeChanged();
+    Q_EMIT orderChanged();
 }
 
 Qt::CheckState UpdateChoice::checkState() const
@@ -316,6 +357,22 @@ bool UpdateChoice::recommended() const
     return m_selected == matching(&Choice::installs);
 }
 
+UpdateChoice::Selection UpdateChoice::validated() const
+{
+    const Selection waiting = m_selected - matching(&Choice::installs);
+    return withoutStrays(m_selected - withDependents(waiting));
+}
+
+int UpdateChoice::validatedCount() const
+{
+    return packagesIn(validated());
+}
+
+bool UpdateChoice::everyValidated() const
+{
+    return validated() == matching(&Choice::installs);
+}
+
 QString UpdateChoice::consequences() const
 {
     return m_consequences;
@@ -326,9 +383,14 @@ int UpdateChoice::coreSkipped() const
     return total(m_selected, &Choice::skipsCore);
 }
 
-int UpdateChoice::aurSkipped() const
+int UpdateChoice::aurRisky() const
 {
-    return total(m_selected, &Choice::skipsAur);
+    return total(m_selected, &Choice::aurRisky);
+}
+
+int UpdateChoice::aurUnproven() const
+{
+    return total(m_selected, &Choice::aurUnproven);
 }
 
 int UpdateChoice::readyCount() const
@@ -432,6 +494,7 @@ void UpdateChoice::setUpdates(const QList<Update> &updates, const QJsonArray &se
             }
             bool skipsCore = false;
             bool skipsAur = false;
+            bool risky = false;
             const QList<QJsonObject> own = reasons(package);
             for (const QJsonObject &reason : own) {
                 // What waits only for another of the set is shown with it.
@@ -451,9 +514,11 @@ void UpdateChoice::setUpdates(const QList<Update> &updates, const QJsonArray &se
                 const bool skips = others.isEmpty() && (until.isValid() || !reason.contains(u"qualifies"));
                 skipsCore = skipsCore || (skips && concern == Holds::Concern::Core);
                 skipsAur = skipsAur || (skips && concern == Holds::Concern::Aur);
+                risky = risky || (skips && Holds::isRiskFactor(reason));
             }
             choice.skipsCore += int(skipsCore);
-            choice.skipsAur += int(skipsAur);
+            choice.aurRisky += int(skipsAur && risky);
+            choice.aurUnproven += int(skipsAur && !risky);
         }
         // The most serious first, and each line once.
         std::ranges::stable_sort(lines, {}, &QPair<Holds::Concern, QString>::first);
@@ -664,6 +729,7 @@ void UpdateChoice::toggleOpen(int row)
         endInsertRows();
     }
     Q_EMIT dataChanged(index(row), index(row), {OpenRole});
+    Q_EMIT dataChanged(index(row), index(rowCount() - 1), {ShadedRole});
     Q_EMIT rowsChanged();
 }
 
@@ -687,7 +753,7 @@ QList<UpdateChoice::Row> UpdateChoice::rowsUnder(const Row &row) const
 {
     QList<Row> under;
     if (row.kind == Kind::Category) {
-        const QList<int> choices = inOrder<Choice>(m_choices, m_bySize, [](const Choice &choice) {
+        const QList<int> choices = inOrder<Choice>(m_choices, m_bySize, m_reversed, [](const Choice &choice) {
             return download(choice.packages);
         });
         for (const int choice : choices) {
@@ -700,7 +766,7 @@ QList<UpdateChoice::Row> UpdateChoice::rowsUnder(const Row &row) const
             }
         }
     } else if (row.kind == Kind::Choice && m_choices.at(row.choice).packages.size() > 1) {
-        const QList<int> packages = inOrder<Update>(m_choices.at(row.choice).packages, m_bySize, [](const Update &package) {
+        const QList<int> packages = inOrder<Update>(m_choices.at(row.choice).packages, m_bySize, m_reversed, [](const Update &package) {
             return download({package});
         });
         for (const int package : packages) {
@@ -712,9 +778,19 @@ QList<UpdateChoice::Row> UpdateChoice::rowsUnder(const Row &row) const
 
 QString UpdateChoice::picked() const
 {
+    return described(m_selected);
+}
+
+QString UpdateChoice::pickedValidated() const
+{
+    return described(validated());
+}
+
+QString UpdateChoice::described(const Selection &choices) const
+{
     QJsonArray picked;
     for (int choice = 0; choice < m_choices.size(); ++choice) {
-        if (!m_selected.contains(choice)) {
+        if (!choices.contains(choice)) {
             continue;
         }
         for (const Update &package : m_choices.at(choice).packages) {

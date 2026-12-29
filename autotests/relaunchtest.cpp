@@ -32,7 +32,7 @@ public:
 private Q_SLOTS:
     void init()
     {
-        m_mock = std::make_unique<MockService>(m_busAddress, QStringLiteral(TEST_DATA_DIR));
+        m_mock = std::make_unique<MockService>(m_busAddress);
         m_mock->reset();
         m_mock->setPlan(u"ready.plan.json"_s);
         m_dir = std::make_unique<QTemporaryDir>();

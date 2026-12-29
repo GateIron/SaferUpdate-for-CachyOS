@@ -55,10 +55,10 @@ stop either, mask its timer (`systemctl mask saferupdate-check.timer`,
 machine was off is made up only once the last update is three days old.
 
 The window lists every update with a box beside it: what is ready, checked;
-what waits, by the risk in it; and what cannot install. Installing them as
-they come is the same update as every night's. Any that waits can be checked
-too, and one that is ready left out, and then exactly what is checked installs,
-with an administrator's password for one that waits. What an
+what waits, by the risk in it; and what cannot install. Any that waits can
+be checked too, and one that is ready left out. Install Validated installs
+what is checked and ready, and Install Selected all that is checked, with an
+administrator's password for one that waits. What an
 update needs is checked with it. Packages that only work at one
 version of each other are one choice: those built from one source, a pacman
 group that updates at once, a kernel with its modules.

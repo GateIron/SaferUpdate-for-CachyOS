@@ -877,6 +877,7 @@ fn the_record_says_why_an_update_picked_was_left_out() {
     let picks = ["editor", "tool"].map(|name| Pick {
         name: name.to_owned(),
         version: "2-1".to_owned(),
+        told_waits: true,
     });
     let (sender, progress) = mpsc::channel();
     let rules = Rules::default();

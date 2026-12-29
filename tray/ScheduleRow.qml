@@ -27,6 +27,9 @@ RowLayout {
         id: toggle
 
         objectName: "scheduleSwitch"
+        // Its text wraps rather than widen a narrow window's page.
+        Layout.fillWidth: true
+        Layout.maximumWidth: Math.ceil(implicitWidth)
         text: row.sentence[0].trim()
         checked: row.client.scheduleEnabled
         enabled: !row.client.pending

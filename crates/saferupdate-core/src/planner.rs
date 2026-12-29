@@ -34,7 +34,6 @@ use crate::rules::{self, Deciding, Decisions, Graph, Rules, Ties};
 use crate::sources::{Maintainers, NewsItem, Sources};
 use alpm::{Dep, Depend, Version};
 use alpm_utils::depends::satisfies_dep;
-use serde::{Deserialize, Serialize};
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -267,12 +266,14 @@ pub struct Local {
 }
 
 /// An update a person picked, as it was shown to them.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Pick {
     /// The package's name.
     pub name: String,
     /// The version that would be installed.
     pub version: String,
+    /// Whether the person was told that it waits.
+    pub told_waits: bool,
 }
 
 impl Local {
@@ -650,18 +651,48 @@ impl<M: PackageManager> Planning<'_, '_, M> {
     }
 
     /// The choice of a person who picked `picks`, of what `recommended`
-    /// settled. A build other than the one picked installs only if it would
-    /// have unpicked: what the person was shown of it is not what it is now.
+    /// settled. Only the build they were shown installs: another could bring
+    /// what they were not. One shown ready stays if it waits by now.
     fn picked(&self, picks: &[Pick], recommended: &Settled) -> Choice {
         let waits = recommended.held();
         let versions: BTreeMap<&str, &str> = self.versions().collect();
-        let mut picked: BTreeSet<&str> = picks
+        let archived: BTreeSet<(String, String)> = recommended
+            .archived
             .iter()
-            .map(|pick| (pick.name.as_str(), pick.version.as_str()))
+            .map(|entry| (entry.build.name.clone(), entry.build.version.clone()))
             .filter(|(name, version)| {
-                versions.get(name) == Some(version) || !waits.contains_key(*name)
+                picks
+                    .iter()
+                    .any(|pick| pick.name == *name && pick.version == *version)
             })
-            .map(|(name, _)| name)
+            .collect();
+        let (as_shown, changed): (Vec<&Pick>, Vec<&Pick>) = picks
+            .iter()
+            .filter(|pick| !archived.contains(&(pick.name.clone(), pick.version.clone())))
+            .partition(|pick| {
+                versions.get(pick.name.as_str()) == Some(&pick.version.as_str())
+                    && (pick.told_waits || !waits.contains_key(&pick.name))
+            });
+        // No one chose to do without what stays because it changed, so what
+        // is built on that stays too.
+        let changed = changed
+            .into_iter()
+            .map(|pick| {
+                let reason = waits.get(&pick.name).cloned();
+                (pick.name.clone(), reason.unwrap_or(HoldReason::NotPicked))
+            })
+            .collect();
+        let mut stays = self.rules.with_followers(self.graph, &changed);
+        let updates = self.found.updates.clone();
+        for entry in rules::foreign(self.graph, &stays, updates, &[], Ties::BuiltOn) {
+            if let Status::Hold { reason } = entry.status {
+                stays.entry(entry.update.name).or_insert(reason);
+            }
+        }
+        let mut picked: BTreeSet<&str> = as_shown
+            .into_iter()
+            .map(|pick| pick.name.as_str())
+            .filter(|name| !stays.contains_key(*name))
             .collect();
         // A build again for a library that waits is not among what a person
         // is shown, and comes with the library.
@@ -674,24 +705,21 @@ impl<M: PackageManager> Planning<'_, '_, M> {
                 picked.insert(&update.name);
             }
         }
-        let archived: BTreeSet<(String, String)> = recommended
-            .archived
-            .iter()
-            .map(|entry| (entry.build.name.clone(), entry.build.version.clone()))
-            .filter(|(name, version)| {
-                picks
-                    .iter()
-                    .any(|pick| pick.name == *name && pick.version == *version)
-            })
-            .collect();
         let rest = versions
             .into_keys()
             .filter(|name| !picked.contains(name))
             .map(|name| {
-                // One it waited for may be picked. One picked as another
-                // build waits as that does.
-                let named = picks.iter().any(|pick| pick.name == name);
-                let reason = waits.get(name).filter(|reason| named || !reason.follows());
+                let still_waits = |reason: &HoldReason| match reason {
+                    HoldReason::HeldDependency { held, .. } => {
+                        !held.iter().any(|other| picked.contains(other.as_str()))
+                    }
+                    _ => reason
+                        .waits_for()
+                        .is_none_or(|other| !picked.contains(other)),
+                };
+                let reason = stays
+                    .get(name)
+                    .or_else(|| waits.get(name).filter(|reason| still_waits(reason)));
                 let reason = reason.cloned().unwrap_or(HoldReason::NotPicked);
                 (name.to_owned(), reason)
             })
@@ -726,7 +754,7 @@ impl<M: PackageManager> Planning<'_, '_, M> {
         picks
             .iter()
             .filter(|pick| !installs.contains(pick.name.as_str()))
-            .map(|Pick { name, version }| {
+            .map(|Pick { name, version, .. }| {
                 let archived = recommended
                     .archived
                     .iter()

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "mockservice.h"
+#include "testdata.h"
 
 #include "saferupdateadaptor.h"
 
@@ -29,10 +30,9 @@ QString named(const QString &updates)
 }
 }
 
-MockService::MockService(const QString &address, const QString &dataDir, QObject *parent)
+MockService::MockService(const QString &address, QObject *parent)
     : QObject(parent)
     , m_bus(QDBusConnection::connectToBus(address, u"mock-service"_s))
-    , m_dataDir(dataDir)
 {
     reset();
     new SaferUpdateAdaptor(this);
@@ -354,12 +354,5 @@ void MockService::propertiesChanged(const QVariantMap &changed, const QStringLis
 
 QString MockService::read(const QString &file) const
 {
-    if (file.isEmpty()) {
-        return {};
-    }
-    QFile data(m_dataDir + u'/' + file);
-    if (!data.open(QIODevice::ReadOnly)) {
-        qFatal("cannot read %s", qPrintable(data.fileName()));
-    }
-    return QString::fromUtf8(data.readAll());
+    return file.isEmpty() ? QString() : testData(file);
 }

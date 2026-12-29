@@ -101,12 +101,11 @@ TestCase {
         return found;
     }
 
-    // The first row of the choices whose title is, or starts with, title.
+    // The first row of the choices titled title.
     function choice(title) {
         const updates = backend.plan.updates;
         for (let row = 0; row < updates.count; ++row) {
-            const shown = updates.data(updates.index(row, 0), UpdateChoice.TitleRole);
-            if (shown === title || shown.startsWith(title + "  ")) {
+            if (updates.data(updates.index(row, 0), UpdateChoice.TitleRole) === title) {
                 return row;
             }
         }
@@ -132,7 +131,8 @@ TestCase {
     // Its box, scrolled into sight.
     function box(title) {
         const row = scrollTo(item("choiceRows").itemAt(choice(title)));
-        const found = Array.from(row.children).find(child => child instanceof QQC2.CheckBox);
+        const find = root => root instanceof QQC2.CheckBox ? root : Array.from(root.children).reduce((found, child) => found || find(child), null);
+        const found = find(row);
         verify(found && found.visible, title + " has a box");
         return found;
     }
@@ -169,12 +169,13 @@ TestCase {
         compare(item("allDetail").text, "3 of 3 selected · Recommended");
         verify(!item("skipWarning").visible);
         verify(!item("malwareWarning").visible);
-        const update = item("updateButton");
-        verify(update.visible);
-        compare(update.text, "Install 3 Updates");
-        verify(update.enabled);
-        mouseClick(update);
-        tryCompare(mock, "calls", ["Update(false)"]);
+        verify(!item("unprovenWarning").visible);
+        verify(!item("installSelected").enabled, "it would do the same");
+        const validated = item("installValidated");
+        verify(validated.visible);
+        verify(validated.enabled);
+        mouseClick(validated);
+        tryCompare(mock, "calls", ["Install(firefox 146.0.1-1, mesa 1:26.0.2-1, python-zstandard 0.25.0-1)"]);
         tryCompare(item("progress"), "visible", true);
         verify(!item("choices").visible);
         verify(!item("installBar").visible);
@@ -213,7 +214,7 @@ TestCase {
         }
     }
 
-    function test_pickingInstallsWhatIsSelectedAndNoMore() {
+    function test_theTwoButtonsInstallNothingThatIsNotSelected() {
         waitForPlan("held.plan.json");
         mouseClick(box("example-app-bin"));
         compare(item("consequences").text, "Also selected, because it is needed: qt6.");
@@ -223,20 +224,131 @@ TestCase {
         compare(item("allDetail").text, "10 of 15 selected");
         compare(box("example-app-bin").checkState, Qt.Checked);
         compare(box("qt6").checkState, Qt.Checked);
-        const update = item("updateButton");
-        compare(update.text, "Install 10 Updates");
+        compare(item("malwareWarning").text, "1 selected AUR update has traits associated with an increased risk of malware, and has not completed its validation period. Waiting for validation reduces the risk of malware.");
+        verify(Qt.colorEqual(item("malwareWarning").color, item("skipWarning").color), "neither risk looks the worse");
+        const selected = item("installSelected");
+        const validated = item("installValidated");
+        verify(selected.enabled);
+        verify(validated.enabled);
         mouseClick(box("example-app-bin"));
         verify(!item("malwareWarning").visible);
         verify(!item("consequences").visible);
         verify(item("skipWarning").visible, "qt6 is still selected");
         mouseClick(scrollTo(item("allBox")));
         mouseClick(scrollTo(item("allBox")));
-        verify(!update.enabled);
-        compare(update.text, "Install Updates");
+        verify(!selected.enabled);
+        verify(!validated.enabled);
         mouseClick(box("qt6"));
-        compare(update.text, "Install 3 Updates");
-        mouseClick(update);
-        tryCompare(mock, "calls", ["Install(qt6-base 6.13.0-1, qt6-declarative 6.13.0-1, qt6-wayland 6.13.0-1)"]);
+        verify(selected.enabled);
+        verify(!validated.enabled, "nothing selected is validated");
+        open("Ready to Install");
+        mouseClick(box("firefox"));
+        verify(validated.enabled);
+        mouseClick(validated);
+        tryCompare(mock, "calls", ["Install(firefox 146.0.1-1)"]);
+    }
+
+    function test_installSelectedInstallsAllThatIs() {
+        waitForPlan("held.plan.json");
+        mouseClick(scrollTo(item("allBox")));
+        mouseClick(scrollTo(item("allBox")));
+        mouseClick(box("qt6"));
+        open("Ready to Install");
+        mouseClick(box("firefox"));
+        mouseClick(item("installSelected"));
+        tryCompare(mock, "calls", ["Install(firefox 146.0.1-1, qt6-base 6.13.0-1, qt6-declarative 6.13.0-1, qt6-wayland 6.13.0-1)"]);
+    }
+
+    function test_checkNowIsAButton() {
+        waitForPlan("held.plan.json");
+        const check = item("checkButton");
+        tryVerify(() => check.visible && check.width > 0);
+        verify(!check.flat);
+        mouseClick(check);
+        tryCompare(mock, "calls", ["Check"]);
+        mock.finish();
+        tryCompare(check, "enabled", true);
+        verify(!check.checked, "it does not stay down");
+    }
+
+    function test_theRowUnderThePointerIsLit() {
+        waitForPlan("held.plan.json");
+        const kwin = scrollTo(item("choiceRows").itemAt(choice("kwin")));
+        mouseMove(window.contentItem, 1, 1);
+        const before = kwin.color.toString();
+        mouseMove(kwin, kwin.width / 2, kwin.height / 2);
+        tryVerify(() => kwin.color.toString() !== before);
+    }
+
+    function test_aNewDependencyHasNoTraitToWarnOf() {
+        waitForPlan("new-dependency.plan.json");
+        mouseClick(box("example-app"));
+        verify(!item("malwareWarning").visible);
+        verify(item("unprovenWarning").visible);
+        compare(item("unprovenWarning").text, "2 selected AUR updates have not completed their validation period. Waiting for validation reduces the risk of malware.");
+    }
+
+    function test_theButtonsSayWhatTheyDo() {
+        waitForPlan("held.plan.json");
+        const says = (button, text) => {
+            mouseMove(item(button));
+            tryCompare(item(button + "Tip"), "visible", true);
+            compare(item(button + "Tip").text, text);
+        };
+        says("installSelected", "Every selected update is validated.");
+        says("installValidated", "Of selected updates, install the lower risk ones.");
+        mouseClick(box("qt6"));
+        says("installSelected", "Includes selected updates with known risk factors.");
+    }
+
+    // The table's heading stays over its rows, and only over them.
+    function test_theHeadingStaysInSight() {
+        waitForPlan("many-held.plan.json");
+        const flickable = window.pageStack.currentItem.flickable;
+        const heading = item("tableHeading");
+        const top = () => heading.mapToItem(flickable, 0, 0).y;
+        waitForRendering(heading, 1000);
+        const before = top();
+        verify(before > 0);
+        flickable.contentY += before + 200;
+        fuzzyCompare(top(), 0, 1);
+        const selected = item("allDetail").text;
+        mouseClick(heading, 5, heading.height / 2);
+        compare(item("allDetail").text, selected, "a click does not reach the row under it");
+
+        flickable.contentY = 1000;
+        for (const name of ["allBox", "sortByName", "sortBySize"]) {
+            item(name).forceActiveFocus(Qt.TabFocusReason);
+            compare(flickable.contentY, 1000, "what is in sight does not scroll");
+        }
+        const choices = item("choices");
+        flickable.contentY = flickable.contentHeight - flickable.height;
+        verify(top() + heading.height <= choices.mapToItem(flickable, 0, choices.height).y + 1);
+    }
+
+    function test_aClickAnywhereOnARowChooses() {
+        waitForPlan("held.plan.json");
+        const kwin = scrollTo(item("choiceRows").itemAt(choice("kwin")));
+        mouseClick(kwin, kwin.width * 0.6, kwin.height / 2);
+        compare(box("kwin").checkState, Qt.Checked);
+        mouseClick(box("kwin"));
+        compare(box("kwin").checkState, Qt.Unchecked, "one click on the box is one click");
+    }
+
+    // In the middle, and no wider than a line is easy to follow across.
+    function test_aWideWindowDoesNotStretchTheTable() {
+        waitForPlan("held.plan.json");
+        window.width = Kirigami.Units.gridUnit * 80;
+        const choices = item("choices");
+        tryVerify(() => choices.width === Kirigami.Units.gridUnit * 48);
+        const page = window.pageStack.currentItem;
+        fuzzyCompare(choices.mapToItem(page, choices.width / 2, 0).x, page.width / 2, Kirigami.Units.gridUnit);
+        window.width = window.minimumWidth;
+        tryCompare(choices, "width", window.minimumWidth - 2 * Kirigami.Units.gridUnit);
+        for (const name of ["installSelected", "installValidated", "checkButton", "sortBySize"]) {
+            const left = () => item(name).mapToItem(window.contentItem, 0, 0).x;
+            tryVerify(() => left() >= 0 && left() + item(name).width <= window.width, 5000, name);
+        }
     }
 
     function test_aBoxWorksFromTheKeyboard() {
@@ -265,8 +377,10 @@ TestCase {
             if (!isIn(focused, flickable.contentItem)) {
                 return true;
             }
+            const heading = item("tableHeading");
+            const covered = isIn(focused, heading) || !isIn(focused, item("choices")) ? 0 : heading.mapToItem(flickable, 0, heading.height).y;
             const top = focused.mapToItem(flickable, 0, 0).y;
-            return top >= 0 && top + focused.height <= flickable.height;
+            return top >= Math.max(0, covered) && top + focused.height <= flickable.height;
         };
         for (const key of [Qt.Key_Tab, Qt.Key_Backtab, Qt.Key_Backtab]) {
             for (let press = 0; press < 40; ++press) {
@@ -279,24 +393,28 @@ TestCase {
     function test_theOrderIsKept() {
         waitForPlan("held.plan.json");
         open("Ready to Install");
-        const sort = scrollTo(item("sort"));
-        compare(sort.displayText, "Name");
+        verify(item("sortByName").sorted);
         compare(choice("example-tool"), 1);
 
-        sort.forceActiveFocus();
-        keyClick(Qt.Key_Down);
+        mouseClick(item("sortBySize"));
 
-        compare(sort.displayText, "Size");
+        verify(item("sortBySize").sorted && item("sortBySize").largestFirst);
         tryVerify(() => choice("linux-cachyos") === 1);
 
         cleanup();
         init();
         waitForPlan("held.plan.json");
-        compare(item("sort").displayText, "Size");
+        verify(item("sortBySize").sorted);
         tryVerify(() => choice("linux-cachyos") === 1);
 
-        item("sort").forceActiveFocus();
-        keyClick(Qt.Key_Up);
+        item("sortBySize").forceActiveFocus();
+        keyClick(Qt.Key_Space);
+        verify(!item("sortBySize").largestFirst);
+        tryVerify(() => choice("logout-screen-plus") === 1);
+
+        item("sortByName").forceActiveFocus();
+        keyClick(Qt.Key_Space);
+        verify(!item("sortByName").largestFirst);
         tryVerify(() => choice("example-tool") === 1);
     }
 
@@ -304,11 +422,12 @@ TestCase {
         waitForPlan("waiting.plan.json");
         compare(backend.status.kind, Status.Waiting);
         compare(item("allDetail").text, "0 of 3 selected · Recommended");
-        const update = item("updateButton");
-        verify(!update.enabled);
-        mouseMove(update);
-        tryCompare(item("updateBlocked"), "visible", true);
-        compare(item("updateBlocked").text, "No updates are selected.");
+        for (const name of ["installSelected", "installValidated"]) {
+            verify(!item(name).enabled);
+            mouseMove(item(name));
+            tryCompare(item(name + "Tip"), "visible", true);
+            compare(item(name + "Tip").text, "No updates are selected.");
+        }
     }
 
     function test_whatIsBlockedCannotBeSelected() {
@@ -317,7 +436,8 @@ TestCase {
         open("Blocked");
         verify(!box("nvidia-settings").enabled);
         mouseClick(scrollTo(item("allBox")));
-        compare(item("updateButton").text, "Install 123 Updates");
+        compare(item("allDetail").text, "123 of 123 selected");
+        verify(!item("installValidated").enabled);
     }
 
     // However long the list, its button and what it risks stay in sight.
@@ -433,19 +553,23 @@ TestCase {
         compare(choice("example-player"), choice("Updates That Remove a Package") + 1);
         compare(updates.data(updates.index(choice("example-player"), 0), UpdateChoice.DetailRole),
                 "Requires removal of example-codec, which appears to have nothing depending on it. But we cannot confirm it is unused.");
-        compare(item("updateButton").text, "Install 1 Update");
         mouseClick(box("example-player"));
-        verify(!item("removalRows").visible, "it goes with what is recommended");
         verify(!item("skipWarning").visible, "it skips no wait");
-        mouseClick(item("updateButton"));
+        verify(item("removalRows").visible);
+        open("Ready to Install");
+        mouseClick(box("geocode-glib"));
+        verify(!item("removalRows").visible, "it goes with what is validated");
+        mouseClick(box("geocode-glib"));
+        mouseClick(item("installSelected"));
         tryCompare(mock, "calls", ["Install(example-player 2.0-1, geocode-glib 3.26.4-6)"]);
     }
 
-    function test_theLastRunSaysWhatItRemoved() {
+    function test_theLastRunSaysWhatItRemovedAndWhatWasLeftOut() {
         waitForLastRun("removals.last-run.json");
         const sentence = item("lastRunSentence");
         verify(sentence.text.indexOf("Removed <a href=\"removals\">1 package</a> that was in the way.") >= 0, sentence.text);
         compare(details(backend.lastRun.removals), ["Unused and incompatible with software to be installed."]);
+        compare(details(backend.lastRun.held), ["It was not selected."]);
         sentence.linkActivated("removals");
         const dialog = item("listDialog");
         tryCompare(dialog, "opened", true);
@@ -458,13 +582,13 @@ TestCase {
         waitForPlan("held.plan.json");
         mouseClick(box("example-helper"));
         mock.refuseNext("org.freedesktop.DBus.Error.AccessDenied");
-        mouseClick(item("updateButton"));
+        mouseClick(item("installSelected"));
         tryCompare(item("callError"), "visible", true);
         verify(item("callError").text.startsWith("This needs an administrator's password."), item("callError").text);
         compare(box("example-helper").checkState, Qt.Checked);
 
         mock.refuseNext("com.gateiron.SaferUpdate1.Error.Cancelled");
-        mouseClick(item("updateButton"));
+        mouseClick(item("installSelected"));
         tryCompare(item("callError"), "visible", false);
         compare(box("example-helper").checkState, Qt.Checked);
     }
@@ -666,7 +790,7 @@ TestCase {
         compare(item("settingsProblem").text, problem);
         compare(backend.status.kind, Status.Problem);
         compare(backend.status.summary, "Updates are paused: invalid settings");
-        verify(!item("updateButton").enabled);
+        verify(!item("installValidated").enabled);
         verify(item("checkAction").enabled);
         item("checkAction").trigger();
         tryCompare(mock, "calls", ["Check"]);
@@ -678,7 +802,7 @@ TestCase {
         window.show();
         tryCompare(item("settingsProblem"), "visible", false);
         tryCompare(backend.status, "kind", Status.UpdatesReady);
-        verify(item("updateButton").enabled);
+        verify(item("installValidated").enabled);
     }
 
     function test_settingsRevertedOrLeft() {
@@ -688,7 +812,7 @@ TestCase {
         tryCompare(message, "visible", true);
         item("closeProblem").trigger();
         tryCompare(message, "visible", false);
-        verify(!item("updateButton").enabled, "closing the message puts nothing right");
+        verify(!item("installValidated").enabled, "closing the message puts nothing right");
         mock.setSettingsProblem("Invalid settings prevented our updates. The config is at /etc/saferupdate.conf if you intended manual edits. (line 4)");
         tryCompare(message, "visible", true);
         item("revertSettings").trigger();
@@ -723,8 +847,8 @@ TestCase {
 
     function test_failedUpdateIsTheRecordsToTell() {
         waitForPlan("ready.plan.json");
-        mouseClick(item("updateButton"));
-        tryCompare(mock, "calls", ["Update(false)"]);
+        mouseClick(item("installValidated"));
+        tryCompare(item("progress"), "visible", true);
         mock.setLastRun("failed.last-run.json");
         mock.finish("Failed");
         tryCompare(item("runErrors"), "visible", true);
@@ -747,6 +871,7 @@ TestCase {
         time.valueModified();
         tryCompare(mock, "calls", ["SetSchedule(true, 03:00)", "SetSchedule(true, 03:30)"], 3000);
         tryCompare(backend.client, "scheduleTime", 3 * 60 + 30);
+        tryCompare(backend.client, "pending", false);
 
         mouseClick(toggle);
         tryCompare(mock, "calls", ["SetSchedule(true, 03:00)", "SetSchedule(true, 03:30)", "SetSchedule(false)"]);

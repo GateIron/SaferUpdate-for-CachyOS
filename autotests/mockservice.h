@@ -30,8 +30,8 @@ class MockService : public QObject, protected QDBusContext
 
 public:
     // Registers the service on the bus at address, and reads the files
-    // setPlan() and setLastRun() name from dataDir.
-    MockService(const QString &address, const QString &dataDir, QObject *parent = nullptr);
+    // setPlan() and setLastRun() name.
+    MockService(const QString &address, QObject *parent = nullptr);
     ~MockService() override;
 
     QString state() const;
@@ -112,7 +112,6 @@ private:
     QString read(const QString &file) const;
 
     QDBusConnection m_bus;
-    const QString m_dataDir;
     QString m_state;
     QString m_plan;
     QString m_lastRun;

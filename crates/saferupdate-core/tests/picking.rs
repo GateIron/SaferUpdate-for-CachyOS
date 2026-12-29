@@ -22,16 +22,33 @@ fn pick(name: &str, version: &str) -> Pick {
     Pick {
         name: name.to_owned(),
         version: version.to_owned(),
+        told_waits: true,
     }
 }
 
-/// The plan for `machine` when a person picked `picks`, by name and version.
-fn picked_from(machine: &Machine, sources: &mut Recorded, picks: &[(&str, &str)]) -> Plan {
+/// The plan for `machine` when a person picked `picks`, by name and version,
+/// each told of as waiting or ready, and why each of them that does not install was
+/// left out.
+fn picked_as(
+    told_waits: bool,
+    machine: &Machine,
+    sources: &mut Recorded,
+    picks: &[(&str, &str)],
+) -> (Plan, Vec<String>) {
+    let picks = picks.iter().map(|(name, version)| Pick {
+        told_waits,
+        ..pick(name, version)
+    });
     let mut local = Local {
-        picks: Some(picks.iter().map(|(name, at)| pick(name, at)).collect()),
+        picks: Some(picks.collect()),
         ..Local::default()
     };
-    machine.plan_settled(&Rules::default(), sources, &mut local)
+    let plan = machine.plan_settled(&Rules::default(), sources, &mut local);
+    (plan, local.left_out)
+}
+
+fn picked_from(machine: &Machine, sources: &mut Recorded, picks: &[(&str, &str)]) -> Plan {
+    picked_as(true, machine, sources, picks).0
 }
 
 fn picked(machine: &Machine, picks: &[(&str, &str)]) -> Plan {
@@ -117,6 +134,30 @@ fn a_wait_ends_for_the_build_picked() {
 }
 
 #[test]
+fn one_left_out_with_what_it_waits_for_says_so() {
+    let machine = upgraded(
+        &[
+            pkg("systemd", "262-1"),
+            pkg("app", "1-1"),
+            pkg("editor", "1-1"),
+        ],
+        [
+            pkg("systemd", "263-1").built(days_ago(2)),
+            pkg("app", "2-1").depends("systemd"),
+            pkg("editor", "2-1"),
+        ],
+    );
+
+    let plan = picked(&machine, &[("editor", "2-1")]);
+
+    installs(&plan, "editor");
+    assert!(matches!(
+        holds(&plan, "app"),
+        HoldReason::DependsOnHeld { waits_for, .. } if waits_for == "systemd"
+    ));
+}
+
+#[test]
 fn a_build_newer_than_the_one_picked_waits_as_it_would_have() {
     let picks = [("systemd", "262.9-1"), ("systemd-libs", "262.9-1")];
 
@@ -128,11 +169,81 @@ fn a_build_newer_than_the_one_picked_waits_as_it_would_have() {
     ));
 }
 
+/// It could bring what was not shown.
 #[test]
-fn a_newer_build_of_one_that_was_ready_installs() {
-    let machine = upgraded(&[pkg("editor", "1-1")], [pkg("editor", "3-1")]);
+fn a_newer_build_of_one_that_was_ready_stays_with_what_is_built_on_it() {
+    let machine = upgraded(
+        &[pkg("editor", "1-1"), pkg("lib", "1-1"), pkg("tool", "1-1")],
+        [
+            pkg("editor", "2-1").depends("lib"),
+            pkg("lib", "3-1").depends("new"),
+            pkg("new", "1-1"),
+            pkg("tool", "2-1"),
+        ],
+    );
+    let picks = [("editor", "2-1"), ("lib", "2-1"), ("tool", "2-1")];
 
-    installs(&picked(&machine, &[("editor", "2-1")]), "editor");
+    let (plan, left_out) = picked_as(false, &machine, &mut Recorded::new(), &picks);
+
+    installs(&plan, "tool");
+    assert_eq!(holds(&plan, "lib"), &HoldReason::NotPicked);
+    assert!(matches!(
+        holds(&plan, "editor"),
+        HoldReason::DependsOnHeld { waits_for, .. } if waits_for == "lib"
+    ));
+    let [editor, lib] = &left_out[..] else {
+        panic!("two are left out: {left_out:?}");
+    };
+    assert!(editor.starts_with("editor 2-1 was left out: "), "{editor}");
+    assert_eq!(
+        lib,
+        "lib 2-1 changed since it was selected, and was left out"
+    );
+}
+
+/// The AUR's builds are not in the repositories, and wait as theirs do.
+#[test]
+fn a_build_from_elsewhere_stays_with_what_changed_too() {
+    let machine = Machine::new()
+        .installed([pkg("lib", "1-1"), pkg("player-bin", "1-1")])
+        .repo("extra", [pkg("lib", "3-1")]);
+    let left_out = |lib| {
+        let mut aur = Recorded::new().in_aur("player-bin", "2-1", &["lib"], &[]);
+        let picks = [("lib", lib), ("player-bin", "2-1")];
+        picked_as(false, &machine, &mut aur, &picks).1.len()
+    };
+
+    assert_eq!(left_out("3-1"), 0);
+    assert_eq!(left_out("2-1"), 2);
+}
+
+/// The new series it is built on came once it was shown ready.
+#[test]
+fn what_was_ready_and_waits_by_now_does_not_install() {
+    let picks = [("app", "2-1")];
+
+    let (plan, left_out) = picked_as(false, &new_systemd(), &mut Recorded::new(), &picks);
+
+    assert!(matches!(
+        holds(&plan, "app"),
+        HoldReason::DependsOnHeld { .. }
+    ));
+    assert_eq!(left_out.len(), 1, "{left_out:?}");
+}
+
+#[test]
+fn an_earlier_build_picked_brings_no_newer_one_that_is_ready_by_now() {
+    let machine = upgraded(&kernel("7.3.8-1"), kernel("7.4.0-3"));
+    installs(&machine.plan(), "linux-a");
+    let older = [("linux-a", "7.4.0-1"), ("linux-a-headers", "7.4.0-1")];
+
+    let (plan, left_out) = picked_as(false, &machine, &mut Recorded::new(), &older);
+
+    assert_eq!(holds(&plan, "linux-a"), &HoldReason::NotPicked);
+    assert_eq!(
+        left_out[0],
+        "linux-a 7.4.0-1 changed since it was selected, and was left out"
+    );
 }
 
 /// By itself it waits with what it is built on, as any build of it might
@@ -493,12 +604,7 @@ fn a_library_brings_the_build_again_of_what_needs_it() {
 
 /// Why each of `picks` that does not install was left out, on `machine`.
 fn left_out(machine: &Machine, sources: &mut Recorded, picks: &[(&str, &str)]) -> Vec<String> {
-    let mut local = Local {
-        picks: Some(picks.iter().map(|(name, at)| pick(name, at)).collect()),
-        ..Local::default()
-    };
-    machine.plan_settled(&Rules::default(), sources, &mut local);
-    local.left_out
+    picked_as(true, machine, sources, picks).1
 }
 
 #[test]
@@ -518,11 +624,6 @@ fn what_was_picked_and_does_not_install_is_told_of() {
     let told = |picks: &[(&str, &str)]| left_out(&machine, &mut Recorded::new(), picks);
 
     assert_eq!(told(&[("systemd", "263-1"), ("tool", "2-1")]), [""; 0]);
-    assert_eq!(
-        told(&[("tool", "1.9-1")]),
-        [""; 0],
-        "a newer build installs"
-    );
     let changed = told(&[("systemd", "262.9-1"), ("tool", "2-1")]);
     assert_eq!(
         changed,

@@ -12,7 +12,9 @@
     {"name": "geocode-glib-common", "version": "3.26.4-5", "because": {"kind": "conflict", "with": "geocode-glib"}}
   ],
   "archived": [],
-  "held": [],
+  "held": [
+    {"name": "example-player", "version": "2.0-1", "reason": {"kind": "not_picked"}}
+  ],
   "errors": [],
   "restart": false
 }

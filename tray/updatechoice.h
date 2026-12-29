@@ -25,20 +25,28 @@ class UpdateChoice : public QAbstractListModel
     QML_UNCREATABLE("Read from the plan")
 
     Q_PROPERTY(int count READ rowCount NOTIFY rowsChanged)
-    // In each category the largest download first, not by name.
-    Q_PROPERTY(bool bySize READ bySize WRITE setBySize NOTIFY bySizeChanged)
+    // In each category the largest download first, not by name, and either
+    // of them the other way around.
+    Q_PROPERTY(bool bySize READ bySize WRITE setBySize NOTIFY orderChanged)
+    Q_PROPERTY(bool reversed READ reversed WRITE setReversed NOTIFY orderChanged)
     Q_PROPERTY(Qt::CheckState checkState READ checkState NOTIFY selectionChanged)
     // In packages, what is chosen and what could be.
     Q_PROPERTY(int selectedCount READ selectedCount NOTIFY selectionChanged)
     Q_PROPERTY(int selectableCount READ selectableCount NOTIFY selectionChanged)
     // Exactly what SaferUpdate would install by itself is chosen.
     Q_PROPERTY(bool recommended READ recommended NOTIFY selectionChanged)
+    // Of what is chosen, in packages, what would install by itself, and
+    // whether that is all that would.
+    Q_PROPERTY(int validatedCount READ validatedCount NOTIFY selectionChanged)
+    Q_PROPERTY(bool everyValidated READ everyValidated NOTIFY selectionChanged)
     // What the last click changed besides what was clicked, or empty.
     Q_PROPERTY(QString consequences READ consequences NOTIFY selectionChanged)
     // How many chosen would skip the wait of a core component, and how many
-    // that of a package from the AUR, in packages.
+    // that of a package from the AUR, with a trait malware there has had and
+    // with none known, in packages.
     Q_PROPERTY(int coreSkipped READ coreSkipped NOTIFY selectionChanged)
-    Q_PROPERTY(int aurSkipped READ aurSkipped NOTIFY selectionChanged)
+    Q_PROPERTY(int aurRisky READ aurRisky NOTIFY selectionChanged)
+    Q_PROPERTY(int aurUnproven READ aurUnproven NOTIFY selectionChanged)
 
 public:
     enum class Kind {
@@ -51,6 +59,8 @@ public:
     enum Role {
         KindRole = Qt::UserRole + 1,
         TitleRole,
+        // With the version it changes from, or empty for packages that differ.
+        VersionRole,
         // Under the title, as rich text: how much of a category is chosen,
         // or a line for each reason a choice waits.
         DetailRole,
@@ -62,6 +72,8 @@ public:
         // How many packages are in it, when it opens to list them, or 0.
         MembersRole,
         OpenRole,
+        // Every second row under a category.
+        ShadedRole,
     };
     Q_ENUM(Role)
 
@@ -84,13 +96,18 @@ public:
 
     bool bySize() const;
     void setBySize(bool bySize);
+    bool reversed() const;
+    void setReversed(bool reversed);
     Qt::CheckState checkState() const;
     int selectedCount() const;
     int selectableCount() const;
     bool recommended() const;
+    int validatedCount() const;
+    bool everyValidated() const;
     QString consequences() const;
     int coreSkipped() const;
-    int aurSkipped() const;
+    int aurRisky() const;
+    int aurUnproven() const;
 
     // How many install by themselves, wait and may be chosen, and cannot be.
     int readyCount() const;
@@ -110,12 +127,14 @@ public:
 
     // What is chosen, as the service's Install takes it.
     Q_INVOKABLE QString picked() const;
+    // The same, of only the validated.
+    Q_INVOKABLE QString pickedValidated() const;
     // Every category and what is in it, as plain text.
     Q_INVOKABLE QString text() const;
 
 Q_SIGNALS:
     void rowsChanged();
-    void bySizeChanged();
+    void orderChanged();
     void selectionChanged();
 
 private:
@@ -146,7 +165,8 @@ private:
         bool dependency = false;
         // How many of its packages would skip a wait.
         int skipsCore = 0;
-        int skipsAur = 0;
+        int aurRisky = 0;
+        int aurUnproven = 0;
         bool open = false;
     };
 
@@ -166,6 +186,8 @@ private:
     // choices and all they need, and choices and all that need them.
     Selection withNeeds(const Selection &choices) const;
     Selection withDependents(const Selection &choices) const;
+    // Of what is chosen, what installs by itself and needs nothing that waits.
+    Selection validated() const;
     // Whether both have a build of the same package.
     bool rivals(int one, int other) const;
     int packagesIn(const Selection &choices) const;
@@ -180,7 +202,9 @@ private:
     void cycle(const Selection &scope, const Selection &all);
     void change(const Selection &chosen, const Selection &cleared);
     QString names(const Selection &choices) const;
+    QString described(const Selection &choices) const;
 
+    void reorder(bool &setting, bool value);
     QList<Row> allRows() const;
     QList<Row> rowsUnder(const Row &row) const;
     QString categorySize(Category category) const;
@@ -193,5 +217,6 @@ private:
     Selection m_selected;
     QString m_consequences;
     bool m_bySize = false;
+    bool m_reversed = false;
     std::array<bool, Categories> m_open;
 };

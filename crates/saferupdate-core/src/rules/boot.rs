@@ -22,6 +22,9 @@ pub(super) type TrackerAnswer = Result<Vec<Issue>, Unavailable>;
 pub(super) struct BootRules {
     /// Days a build is out before it may install.
     pub(super) wait_days: u32,
+    /// Days a build is out before it may install when it builds again a
+    /// version already waiting, whose wait it otherwise takes over.
+    pub(super) replacement_wait_days: u32,
     /// What starts the machine besides the kernels.
     pub(super) packages: Vec<String>,
     pub(super) tracker: TrackerRules,
@@ -102,7 +105,7 @@ impl BootRules {
             let since = offered
                 .since(&package.name, &package.version)
                 .unwrap_or(now);
-            let qualifies = since + days(self.wait_days);
+            let qualifies = self.qualifies(&package.name, &package.version, since, offered);
             let reason = match tracker {
                 Ok(issues) => {
                     let reports =
@@ -125,9 +128,21 @@ impl BootRules {
         }
     }
 
-    /// Whether the wait of a build out since `since` is over by `now`.
-    pub(super) fn waited(&self, since: i64, now: i64) -> bool {
-        since + days(self.wait_days) <= now
+    /// When the wait of the build `version` of `package`, out since `since`,
+    /// ends. One that builds a version again takes over the wait of the
+    /// build it replaces, and is out for its own shorter one at least.
+    pub(super) fn qualifies(
+        &self,
+        package: &str,
+        version: &str,
+        since: i64,
+        offered: &FirstOffered,
+    ) -> i64 {
+        let own = since + days(self.wait_days);
+        offered.built_before(package, version).map_or(own, |first| {
+            let taken_over = first + days(self.wait_days);
+            own.min(taken_over.max(since + days(self.replacement_wait_days)))
+        })
     }
 }
 

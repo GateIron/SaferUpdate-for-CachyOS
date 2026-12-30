@@ -9,6 +9,7 @@
 
 [boot]
 wait_days = 14
+replacement_wait_days = 7
 packages = ["nvidia-utils"]
 
 [boot.tracker]

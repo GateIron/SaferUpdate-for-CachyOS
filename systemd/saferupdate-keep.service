@@ -1,0 +1,11 @@
+# SPDX-FileCopyrightText: 2026 GateIron, LLC
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+# Started with the nightly check, and run once the mirrors are ranked.
+[Unit]
+Description=Download the kernels and graphics drivers that wait
+After=saferupdate-check.service saferupdate-rank.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/saferupdate keep

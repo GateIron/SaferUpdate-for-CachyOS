@@ -724,7 +724,15 @@ impl Machine {
         let path = |name: &str| dir.path().join(name);
         self.write_local_db(&path("db"));
         write_sync_dbs(&path("db/sync"), &self.repos);
-        for dir in ["root", "cache", "gnupg", "hooks", "state", "power"] {
+        for dir in [
+            "root",
+            "cache",
+            "gnupg",
+            "hooks",
+            "state",
+            "power",
+            "saferupdate",
+        ] {
             fs::create_dir_all(path(dir)).unwrap();
         }
         fs::write(
@@ -783,6 +791,7 @@ pub fn target_in(dir: &Path) -> Target {
     Target {
         pacman_conf: path("pacman.conf"),
         state_dir: path("state"),
+        cache_dir: path("saferupdate"),
         mountinfo: path("mountinfo"),
         power_supplies: path("power"),
         build_account: "saferupdate-build".to_owned(),

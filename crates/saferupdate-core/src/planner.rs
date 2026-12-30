@@ -22,6 +22,7 @@
 use crate::Error;
 use crate::foreign;
 use crate::gateiron;
+use crate::kept::{Kept as KeptBuilds, KeptBuild};
 use crate::learned::Learned;
 use crate::offered::FirstOffered;
 use crate::plan::{
@@ -252,6 +253,11 @@ pub struct Local {
     /// Since when each release that may have to wait has been out, which
     /// planning brings up to date.
     pub first_offered: FirstOffered,
+    /// The builds kept while they wait.
+    pub kept: KeptBuilds,
+    /// Set by [`plan`]: the builds offered that wait and are worth keeping,
+    /// with no address yet.
+    pub worth_keeping: Vec<KeptBuild>,
     /// What packages need and do not say, of which planning keeps what is
     /// about the builds there are now.
     pub learned: Learned,
@@ -349,6 +355,7 @@ pub fn plan(
         now,
     };
     let mut settled = planning.settle(&Choice::Recommended)?;
+    let worth_keeping = rules.worth_keeping(&graph, &settled.resolution.holds);
     let mut left_out = Vec::new();
     let picking = if let Some(picks) = &local.picks {
         let choice = planning.picked(picks, &settled);
@@ -360,6 +367,7 @@ pub fn plan(
         Some(planning.picking(&settled))
     };
     local.left_out = left_out;
+    local.worth_keeping = worth_keeping;
     let (mut plan, more) = settled.into_plan(&offers, &news, created)?;
     if let Some((picking, sets)) = picking {
         plan = plan.with_picking(picking, sets);
@@ -578,6 +586,7 @@ impl<M: PackageManager> Planning<'_, '_, M> {
             self.graph,
             &mut self.sources,
             &self.local.first_offered,
+            &self.local.kept,
             self.now,
             held,
             self.news,

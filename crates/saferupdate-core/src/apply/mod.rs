@@ -25,6 +25,7 @@ mod handle;
 mod inhibit;
 mod interrupted;
 mod itself;
+mod keep;
 mod links;
 mod mirrors;
 mod preflight;
@@ -43,6 +44,7 @@ pub use snapshots::Snapshot;
 pub use verify::Difference;
 
 use crate::Error;
+use crate::kept::{Kept, KeptBuild};
 use crate::learned::Learned;
 use crate::offered::FirstOffered;
 use crate::pacman::{Pacman, cache_servers, configured_alpm, link_local_db};
@@ -94,6 +96,8 @@ pub struct Target {
     /// Where SaferUpdate keeps its state: the private copy of the sync
     /// databases, download speeds, and the last run's record.
     pub state_dir: PathBuf,
+    /// Where SaferUpdate keeps what it can download again.
+    pub cache_dir: PathBuf,
     /// The mounts this process sees, as the kernel lists them.
     pub mountinfo: PathBuf,
     /// The power supplies, as the kernel lists them.
@@ -114,6 +118,7 @@ impl Default for Target {
         Self {
             pacman_conf: PathBuf::from("/etc/pacman.conf"),
             state_dir: PathBuf::from("/var/lib/saferupdate"),
+            cache_dir: PathBuf::from("/var/cache/saferupdate"),
             mountinfo: PathBuf::from("/proc/self/mountinfo"),
             power_supplies: PathBuf::from("/sys/class/power_supply"),
             build_account: "saferupdate-build".to_owned(),
@@ -191,8 +196,21 @@ impl Target {
         self.state_dir.join("aur").join(base)
     }
 
+    /// Where the builds that wait are kept.
+    #[must_use]
+    pub fn kept(&self) -> PathBuf {
+        self.cache_dir.join("kept")
+    }
+
+    /// pacman's configuration, with the builds kept as its last cache, so
+    /// that libalpm finds each there when it installs.
     fn config(&self) -> Result<Config, Error> {
-        Config::with_opts(None, Some(self.pacman_conf.as_os_str()), None).map_err(Error::Config)
+        let mut config = Config::with_opts(None, Some(self.pacman_conf.as_os_str()), None)
+            .map_err(Error::Config)?;
+        config
+            .cache_dir
+            .push(format!("{}/", self.kept().to_string_lossy()));
+        Ok(config)
     }
 }
 
@@ -591,6 +609,27 @@ impl<'a> Update<'a> {
         Ok(())
     }
 
+    /// Plans with `sources`, then downloads the builds of what starts the
+    /// machine that wait and are not kept yet, so that each can install as
+    /// its own wait ends, and deletes those that can install no more.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Refused`] when a run is going, any error planning meets, and
+    /// when what is kept cannot be written or the download is stopped.
+    pub fn keep_waiting(&self, sources: Sources<'_>) -> Result<(), Error> {
+        let mut run = Run::new(self);
+        let config = self.target.config()?;
+        let _lock = RunLock::take(&self.target.state_dir)?;
+        // An update cut short installs again from what is kept.
+        if Installing::path(&self.target.state_dir).exists() {
+            return Ok(());
+        }
+        run.plan(&config, sources)?;
+        run.stop_if_asked()?;
+        run.keep_waiting(&config)
+    }
+
     fn stop_if_asked(&self) -> Result<(), Error> {
         if self.cancel.is_requested() {
             Err(Error::Cancelled)
@@ -648,6 +687,8 @@ struct Run<'u> {
     removed_before: Vec<Removed>,
     /// Why each update picked that does not install was left out.
     left_out: Vec<String>,
+    /// The builds offered that wait and are worth keeping.
+    worth_keeping: Vec<KeptBuild>,
 }
 
 impl<'u> Run<'u> {
@@ -668,6 +709,7 @@ impl<'u> Run<'u> {
             reviews: Vec::new(),
             removed_before: Vec::new(),
             left_out: Vec::new(),
+            worth_keeping: Vec::new(),
         }
     }
 
@@ -758,9 +800,12 @@ impl<'u> Run<'u> {
             approved: self.approved.to_vec(),
             picks: self.picks.map(<[Pick]>::to_vec),
             left_out: Vec::new(),
+            kept: Kept::load(&target.kept()),
+            worth_keeping: Vec::new(),
         };
         let mut plan = planner::plan(&mut pacman, rules, sources, &mut local, SystemTime::now())?;
         self.left_out = std::mem::take(&mut local.left_out);
+        self.worth_keeping = std::mem::take(&mut local.worth_keeping);
         if let Err(error) = local.maintainers.save(&target.maintainers()) {
             plan.warn(format!(
                 "cannot keep who maintains each package from the AUR in {}: {error}",
@@ -887,6 +932,9 @@ impl<'u> Run<'u> {
         }
         if !expected.is_empty() {
             self.install(&config, &plan, expected)?;
+            if let Err(error) = self.prune_kept(&config) {
+                self.report(Progress::Warning(chain(&error)));
+            }
         }
         // Once packages have installed, the builds start whatever was asked
         // before: a library installed without the rebuilds it needs leaves

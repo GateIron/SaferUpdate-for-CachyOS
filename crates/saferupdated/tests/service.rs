@@ -357,6 +357,7 @@ fn every_method_asks_polkit_for_its_own_action_about_the_caller() {
     assert_eq!(error_name(service.run_schedule()), denied);
     assert_eq!(error_name(service.rank_mirrors()), denied);
     assert_eq!(error_name(service.test_mirrors()), denied);
+    assert_eq!(error_name(service.keep_waiting()), denied);
     assert_eq!(error_name(service.acknowledge_news(&["id"])), denied);
     assert_eq!(error_name(service.install_set_aside("[]")), denied);
     let picks = r#"[{"name": "editor", "version": "2-1"}]"#;
@@ -376,6 +377,7 @@ fn every_method_asks_polkit_for_its_own_action_about_the_caller() {
             "com.gateiron.saferupdate.run-schedule",
             "com.gateiron.saferupdate.rank-mirrors",
             "com.gateiron.saferupdate.test-mirrors",
+            "com.gateiron.saferupdate.keep-waiting",
             "com.gateiron.saferupdate.acknowledge-news",
             "com.gateiron.saferupdate.install-set-aside",
             "com.gateiron.saferupdate.update",

@@ -223,6 +223,14 @@ that repository's database dates it, or, should it give no date, from when
 this machine first saw it. It ends as the day it ends on begins, local time,
 which is the day the window shows.
 
+Each night the kernels and graphics drivers that wait are downloaded to
+`/var/cache/saferupdate/kept`, so that each version installs as its own wait
+ends, however many newer ones have come out since. Once a version installs, the
+older ones are deleted. A version its packagers built again, `7.4.0-2` after
+`7.4.0-1`, takes over the wait of the build before it, and is itself out for 7
+days at least; the build before it no longer installs, unless the new one was
+made for another version of the graphics driver.
+
 ## Configuration
 
 The shipped rules are built into the program;

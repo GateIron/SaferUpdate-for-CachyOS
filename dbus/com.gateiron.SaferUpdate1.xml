@@ -86,6 +86,10 @@ Cancel. Both changes come with PropertiesChanged.
     <!-- Tests the mirrors with packages the last plan downloads, whatever
          the speed, and prefers a clearly faster one. -->
     <method name="TestMirrors"/>
+    <!-- Downloads the kernels and graphics drivers that wait and are not
+         kept yet, so that each can install as its own wait ends, and deletes
+         those that can install no more. Any other operation stops it. -->
+    <method name="KeepWaiting"/>
     <!-- Acknowledges the news items with these ids, from the plan's news,
          so that they hold the update no more; an id not in the plan's news
          is left out. The next Check plans without them. -->
@@ -152,7 +156,8 @@ Cancel. Both changes come with PropertiesChanged.
     <method name="RevertSettings"/>
 
     <!-- What runs: "idle", "checking", "countdown", "updating",
-         "updating_itself", "ranking_mirrors" or "testing_mirrors". -->
+         "updating_itself", "ranking_mirrors", "testing_mirrors" or
+         "keeping_updates". -->
     <property name="State" type="s" access="read"/>
     <!-- The last plan, as JSON (schema/plan.schema.json), or empty. -->
     <property name="Plan" type="s" access="read">

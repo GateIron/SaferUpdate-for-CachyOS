@@ -37,8 +37,6 @@ pub struct Settings {
     pub target: Target,
     /// The administrator's changes to the rules, read at every call.
     pub config: PathBuf,
-    /// Where answers from the web are kept between runs.
-    pub cache_dir: PathBuf,
     /// Where GateIron's releases are, when not on GitHub.
     pub releases: Option<PathBuf>,
     pub timer: Timer,
@@ -53,7 +51,7 @@ impl Settings {
     /// What `rules` read from the web.
     fn web(&self, rules: &Rules) -> Web {
         Web::new(rules)
-            .keeping_in(&self.cache_dir)
+            .keeping_in(&self.target.cache_dir)
             .with_releases_in(self.releases.as_deref())
     }
 }
@@ -231,6 +229,32 @@ impl Service {
             .await;
         self.end(operation, &emitter).await;
         Ok(tested?)
+    }
+
+    async fn keep_waiting(
+        &self,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] connection: &Connection,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+    ) -> Result<(), Error> {
+        let _call = self.admit(connection, &header, Action::KeepWaiting).await?;
+        let rules = self.rules(&emitter).await?;
+        let operation = self.begin(State::KeepingUpdates, &emitter).await?;
+        let settings = Arc::clone(&self.settings);
+        let cancel = operation.cancel();
+        // With no progress: what it downloads does not install yet.
+        let kept = blocking::unblock(move || {
+            Update::new(settings.target.clone(), &rules)
+                .with_cancel(cancel)
+                .keep_waiting(settings.web(&rules).sources())
+        })
+        .await;
+        self.end(operation, &emitter).await;
+        match kept {
+            // Stopped for another operation: the next night goes on.
+            Ok(()) | Err(saferupdate_core::Error::Cancelled) => Ok(()),
+            Err(error) => Err(error.into()),
+        }
     }
 
     async fn acknowledge_news(
@@ -553,7 +577,7 @@ impl Service {
     }
 
     async fn begin(&self, state: State, emitter: &SignalEmitter<'_>) -> Result<Operation, Error> {
-        let operation = self.activity.begin(state)?;
+        let operation = self.activity.begin_first(state).await?;
         self.state_changed(emitter).await?;
         Ok(operation)
     }
@@ -645,7 +669,7 @@ impl Service {
     /// [`Error::Cancelled`] when it was asked to stop, installed or not: so
     /// was whatever it goes before.
     async fn itself_first(&self, emitter: &SignalEmitter<'_>, rules: Rules) -> Result<bool, Error> {
-        if self.activity.state() != State::Idle {
+        if !matches!(self.activity.state(), State::Idle | State::KeepingUpdates) {
             return Ok(false);
         }
         // Another caller's look is as good.

@@ -4,8 +4,9 @@
 //! The walkback: the boot packages that wait take, together, the newest
 //! builds that qualify and fit. A build qualifies when it has been out long
 //! enough, with no report: the one offered, when only another package held
-//! it back, or one in CachyOS's archive newer than the one installed, with
-//! every package built from the same source. The builds fit when every
+//! it back, or one newer than the one installed that was kept here while it
+//! waited or is in CachyOS's archive, with every package built from the same
+//! source. The builds fit when every
 //! dependency on the machine holds once the upgrade is done, and the rules,
 //! applied again to what still waits, hold none of those that install. An
 //! NVIDIA module requires its exact driver version, so a kernel takes a
@@ -15,16 +16,15 @@
 //!
 //! The packages named in the rules choose first, then the kernels: the
 //! driver takes its newest build that every kernel has a build to fit, and
-//! each kernel the newest build that fits that driver. Each package has at
-//! most five choices (the build offered, the archive's last three, and
-//! staying), so the driver and two kernels make at most 125 combinations;
-//! they are tried in that order of preference, and the first that fits is
-//! taken.
+//! each kernel the newest build that fits that driver. The combinations are
+//! tried in that order of preference, and the first that fits is taken.
+//! Each package has a handful of choices, as only those that qualify count.
 
 use super::Decisions;
 use super::boot::BootRules;
 use super::graph::{Build, Graph, Keeps, Node};
-use crate::offered::FirstOffered;
+use crate::kept::{Kept, KeptBuild, exact_needs};
+use crate::offered::{FirstOffered, replaces};
 use crate::plan::{ArchivedBuild, HoldReason};
 use crate::planner::Replacement;
 use crate::sources::{Archive, Issue};
@@ -45,6 +45,8 @@ pub(super) struct Known<'k> {
     pub(super) issues: &'k [Issue],
     /// Since when each build offered here has been out.
     pub(super) offered: &'k FirstOffered,
+    /// The builds kept while they waited.
+    pub(super) kept: &'k Kept,
     pub(super) now: i64,
     /// The archived builds that may install, by name and version, when a
     /// person picked them.
@@ -65,8 +67,7 @@ struct Taken<'g> {
 enum Choice {
     /// The builds offered, which wait no longer.
     Offered,
-    /// Older builds from the archive, one for each member, in place of
-    /// those offered.
+    /// Older builds, one for each member, in place of those offered.
     Archived(Vec<ArchivedBuild>),
     /// Nothing: the installed builds stay.
     Stay,
@@ -86,18 +87,19 @@ impl BootRules {
     ) -> Decisions {
         let mut decided = nominated.clone();
         expand(&mut decided, &Keeps::new());
+        let mut builds = ArchivedBuilds {
+            kept: known.kept,
+            archive,
+            read: HashMap::new(),
+        };
         let units: Vec<Unit<'_>> = self
             .units(graph, &decided)
             .into_iter()
             .map(|members| Unit {
-                choices: self.choices(&members, archive, known),
+                choices: self.choices(&members, &mut builds, known),
                 members,
             })
             .collect();
-        let mut builds = ArchivedBuilds {
-            archive,
-            read: HashMap::new(),
-        };
         let walk = Walk {
             graph,
             nominated,
@@ -173,7 +175,7 @@ impl BootRules {
     fn choices(
         &self,
         members: &[&Node<'_>],
-        archive: &mut dyn Archive,
+        builds: &mut ArchivedBuilds<'_>,
         known: &Known<'_>,
     ) -> Vec<Choice> {
         let offered = &members[0].offer().package;
@@ -181,7 +183,8 @@ impl BootRules {
         // it was out: that stands in only for a build never offered here.
         let qualifies = |version: &str, dated: i64, or_since: i64| {
             let since = known.offered.since(&offered.name, version);
-            self.waited(since.unwrap_or(or_since), known.now)
+            let since = since.unwrap_or(or_since);
+            self.qualifies(&offered.name, version, since, known.offered) <= known.now
                 && self
                     .tracker
                     .reports(known.issues, version, dated)
@@ -191,82 +194,184 @@ impl BootRules {
         if qualifies(&offered.version, offered.build_date, known.now) {
             choices.push(Choice::Offered);
         }
-        let qualifying = self
-            .archived(members, archive)
-            .into_iter()
-            .filter(|builds| {
-                let listed = builds[0].published;
-                let picked = known.picked.is_none_or(|picked| {
-                    builds
-                        .iter()
-                        .all(|build| picked.contains(&(build.name.clone(), build.version.clone())))
-                });
-                picked && qualifies(&builds[0].version, listed, listed)
+        let qualifying = self.archived(members, builds).into_iter().filter(|builds| {
+            let listed = builds[0].published;
+            let picked = known.picked.is_none_or(|picked| {
+                builds
+                    .iter()
+                    .all(|build| picked.contains(&(build.name.clone(), build.version.clone())))
             });
+            picked && qualifies(&builds[0].version, listed, listed)
+        });
         choices.extend(qualifying.map(Choice::Archived));
         choices.push(Choice::Stay);
         choices
     }
 
-    /// The archived builds of packages built from the same source, newest
-    /// first: newer than the first one's installed, and kept for every
-    /// member.
+    /// The older builds of packages built from the same source, newest first:
+    /// newer than the first one's installed, had for every member, and not
+    /// built again since. A later build of the same version that needs
+    /// another exact version of something, as a kernel's module does of the
+    /// driver, was made to fit that, and the earlier one still counts.
     fn archived(
         &self,
         members: &[&Node<'_>],
-        archive: &mut dyn Archive,
+        builds: &mut ArchivedBuilds<'_>,
     ) -> Vec<Vec<ArchivedBuild>> {
-        let leader = members[0];
-        let repository = &leader.offer().package.repository;
-        let Some(installed) = leader.installed_version() else {
+        let leader = members[0].offer();
+        let Some(installed) = members[0].installed_version() else {
             return Vec::new();
         };
-        if !self.archive.repositories.contains(repository) {
-            return Vec::new();
-        }
-        let Ok(kept) = members
+        let repository = &leader.package.repository;
+        let is_archived = self.archive.repositories.contains(repository);
+        let had: Vec<Vec<ArchivedBuild>> = members
             .iter()
-            .map(|member| archive.builds(repository, member.name()))
-            .collect::<Result<Vec<_>, _>>()
-        else {
-            return Vec::new();
-        };
-        let mut newer: Vec<&ArchivedBuild> = kept[0]
+            .map(|member| builds.of(repository, member.name(), is_archived))
+            .collect();
+        let offered = &leader.package.version;
+        let mut newer: Vec<&ArchivedBuild> = had[0]
             .iter()
-            .filter(|build| vercmp(build.version.as_str(), installed) == Ordering::Greater)
+            .filter(|build| {
+                let version = build.version.as_str();
+                vercmp(version, installed) == Ordering::Greater
+                    && vercmp(version, offered.as_str()) == Ordering::Less
+            })
             .collect();
         newer.sort_by(|a, b| vercmp(b.version.as_str(), a.version.as_str()));
+        let of_every_member = |version: &str| -> Option<Vec<ArchivedBuild>> {
+            had.iter()
+                .map(|builds| builds.iter().find(|had| had.version == version).cloned())
+                .collect()
+        };
+        let own: Vec<&str> = members.iter().map(|member| member.name()).collect();
         newer
-            .into_iter()
+            .iter()
             .filter_map(|build| {
-                kept.iter()
-                    .map(|builds| {
-                        builds
-                            .iter()
-                            .find(|kept| kept.version == build.version)
-                            .cloned()
-                    })
-                    .collect()
+                let version = build.version.as_str();
+                let candidate = of_every_member(version)?;
+                let mut again = had[0]
+                    .iter()
+                    .map(|other| other.version.as_str())
+                    .chain([offered.as_str()])
+                    .filter(|other| replaces(other, version));
+                let is_replaced = again.any(|other| {
+                    let needs = builds.exact_needs(&candidate, &own);
+                    let needs_since = if other == offered {
+                        let depends = members.iter().flat_map(|member| member.offered().depends());
+                        Some(exact_needs(depends.map(ToString::to_string), &own).collect())
+                    } else {
+                        of_every_member(other).and_then(|since| builds.exact_needs(&since, &own))
+                    };
+                    needs.is_none() || needs_since.is_none() || needs == needs_since
+                });
+                (!is_replaced).then_some(candidate)
+            })
+            .collect()
+    }
+
+    /// The builds `graph` offers that are worth keeping, as `holds` says
+    /// they wait: of what starts the machine, with what is built from the
+    /// same source, and of what requires one of them at its exact version.
+    pub(super) fn worth_keeping(
+        &self,
+        graph: &Graph<'_>,
+        holds: &BTreeMap<String, HoldReason>,
+    ) -> Vec<KeptBuild> {
+        let ignored = |members: &[&Node<'_>]| {
+            members
+                .iter()
+                .any(|member| holds.get(member.name()) == Some(&HoldReason::Ignored))
+        };
+        let units: Vec<Vec<&Node<'_>>> = self
+            .units(graph, holds)
+            .into_iter()
+            .filter(|members| !ignored(members))
+            .collect();
+        let waiting: Vec<&Node<'_>> = units.into_iter().flatten().collect();
+        let mut worth: BTreeMap<&str, &Node<'_>> =
+            waiting.iter().map(|node| (node.name(), *node)).collect();
+        for node in graph.nodes() {
+            let waits = holds.contains_key(node.name());
+            if waits && waiting.iter().any(|held| node.offered().pins(held.name())) {
+                let together = graph.built_together(node);
+                if !ignored(&together) {
+                    worth.extend(together.into_iter().map(|node| (node.name(), node)));
+                }
+            }
+        }
+        worth
+            .into_values()
+            .map(|node| {
+                let offer = node.offer();
+                KeptBuild {
+                    build: ArchivedBuild {
+                        name: offer.package.name.clone(),
+                        version: offer.package.version.clone(),
+                        repository: offer.package.repository.clone(),
+                        url: String::new(),
+                        published: offer.published.unwrap_or(offer.package.build_date),
+                        size: None,
+                    },
+                    base: offer.relations.base.clone(),
+                    depends: offer.relations.depends.clone(),
+                    provides: offer.relations.provides.clone(),
+                }
             })
             .collect()
     }
 }
 
-/// How archived builds relate to other packages, read from the archive once
-/// each.
+/// The builds kept and those in the archive, with how each relates to other
+/// packages, read once.
 struct ArchivedBuilds<'s> {
+    kept: &'s Kept,
     archive: &'s mut dyn Archive,
     read: HashMap<String, Option<Build>>,
 }
 
 impl ArchivedBuilds<'_> {
-    /// `build`, read from the archive unless it was before, or none when it
-    /// cannot be.
+    /// The builds of `package` for `repository`: those kept, and those in the
+    /// archive, when it `is_archived` there, that are not. An archive that
+    /// cannot be read has none.
+    fn of(&mut self, repository: &str, package: &str, is_archived: bool) -> Vec<ArchivedBuild> {
+        let mut builds: Vec<ArchivedBuild> = self
+            .kept
+            .of(repository, package)
+            .map(|kept| kept.build.clone())
+            .collect();
+        if is_archived && let Ok(archived) = self.archive.builds(repository, package) {
+            for build in archived {
+                if !builds.iter().any(|kept| kept.version == build.version) {
+                    builds.push(build);
+                }
+            }
+        }
+        builds
+    }
+
+    /// The exact versions `unit` needs of packages other than its `own`, or
+    /// none when one of its builds cannot be read.
+    fn exact_needs(&mut self, unit: &[ArchivedBuild], own: &[&str]) -> Option<BTreeSet<String>> {
+        let mut needs = BTreeSet::new();
+        for build in unit {
+            let depends = self.read(build)?.depends().iter().map(ToString::to_string);
+            needs.extend(exact_needs(depends, own));
+        }
+        Some(needs)
+    }
+
+    /// `build`, read unless it was before, or none when it cannot be.
     fn read(&mut self, build: &ArchivedBuild) -> Option<&Build> {
-        let Self { archive, read } = self;
+        let Self {
+            kept,
+            archive,
+            read,
+        } = self;
         read.entry(build.url.clone())
             .or_insert_with(|| {
-                let relations = archive.relations(build).ok()?;
+                let relations = kept
+                    .relations(build)
+                    .or_else(|| archive.relations(build).ok())?;
                 Some(Build::archived(&build.version, &relations))
             })
             .as_ref()
@@ -433,7 +538,7 @@ impl<'w, E: Fn(&mut BTreeMap<String, HoldReason>, &Keeps<'_>)> Walk<'w, E> {
             // the rest.
             let follower = self
                 .rules
-                .archived(&members, builds.archive)
+                .archived(&members, builds)
                 .iter()
                 .filter_map(|from_archive| self.take(&members, from_archive, builds))
                 .find(|members| members.iter().all(|member| fits(&member.build)))?;

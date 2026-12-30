@@ -233,7 +233,7 @@ fn what_was_ready_and_waits_by_now_does_not_install() {
 
 #[test]
 fn an_earlier_build_picked_brings_no_newer_one_that_is_ready_by_now() {
-    let machine = upgraded(&kernel("7.3.8-1"), kernel("7.4.0-3"));
+    let machine = upgraded(&kernel("7.3.8-1"), kernel("7.4.2-1"));
     installs(&machine.plan(), "linux-a");
     let older = [("linux-a", "7.4.0-1"), ("linux-a-headers", "7.4.0-1")];
 
@@ -407,18 +407,18 @@ fn new_kernel() -> Machine {
         .installed([pkg("editor", "1-1")])
         .repo(
             "cachyos-v3",
-            kernel("7.4.0-3")
+            kernel("7.4.2-1")
                 .map(|package| package.built(days_ago(1)))
                 .into_iter()
                 .chain([pkg("editor", "2-1")]),
         )
 }
 
-const KERNEL: [(&str, &str); 2] = [("linux-a", "7.4.0-3"), ("linux-a-headers", "7.4.0-3")];
+const KERNEL: [(&str, &str); 2] = [("linux-a", "7.4.2-1"), ("linux-a-headers", "7.4.2-1")];
 
 #[test]
 fn a_kernel_reported_not_to_boot_cannot_be_picked() {
-    let mut reported = Recorded::new().issue(900, "linux-a 7.4.0-3 does not boot");
+    let mut reported = Recorded::new().issue(900, "linux-a 7.4.2-1 does not boot");
     let recommended = new_kernel().plan_with(&Rules::default(), &mut reported);
     let reason = holds(&recommended, "linux-a").clone();
     assert!(matches!(reason, HoldReason::ReportedBootBuild { .. }));
@@ -433,7 +433,7 @@ fn a_kernel_reported_not_to_boot_cannot_be_picked() {
 /// By itself the tool needs only the kernel installed.
 #[test]
 fn what_is_built_on_a_locked_update_can_still_be_picked() {
-    let mut reported = Recorded::new().issue(900, "linux-a 7.4.0-3 does not boot");
+    let mut reported = Recorded::new().issue(900, "linux-a 7.4.2-1 does not boot");
     let machine = new_kernel()
         .installed([pkg("tool", "1-1")])
         .repo("extra", [pkg("tool", "2-1").depends("linux-a")]);

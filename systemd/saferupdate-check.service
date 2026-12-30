@@ -1,10 +1,11 @@
 # SPDX-FileCopyrightText: 2026 GateIron, LLC
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-# The mirrors are ranked after the check, whether or not it succeeds.
+# After the check, whether or not it succeeds, the mirrors are ranked and the
+# kernels and graphics drivers that wait are downloaded.
 [Unit]
 Description=Check for updates
-Wants=saferupdate-rank.service
+Wants=saferupdate-rank.service saferupdate-keep.service
 
 [Service]
 Type=oneshot

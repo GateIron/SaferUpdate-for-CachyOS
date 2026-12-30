@@ -96,7 +96,7 @@ fn decisions(year: &[Night]) -> String {
             .collect();
         installs.extend(night.plan.archived().iter().map(|entry| {
             format!(
-                "{} {} from the archive",
+                "{} {}, an earlier build",
                 entry.build.name, entry.build.version
             )
         }));
@@ -375,7 +375,14 @@ fn nothing_installs_before_it_has_been_out_its_wait() {
                 if package.kernel || name == "nvidia-utils" {
                     boot_builds += 1;
                     let out = out_for(&|build| build == version);
-                    assert!(out >= 14 * DAY, "{name} {version} on {}", night.date());
+                    let pkgver = |build: &str| build.rsplit_once('-').map(|(v, _)| v.to_owned());
+                    let version_out = out_for(&|build| pkgver(build) == pkgver(version));
+                    let own_wait = if version_out > out { 7 } else { 14 };
+                    assert!(
+                        out >= own_wait * DAY && version_out >= 14 * DAY,
+                        "{name} {version} on {}",
+                        night.date()
+                    );
                 }
                 let watched = WATCHED.iter().find(|(watched, _)| *watched == name);
                 if let Some(&(_, parts)) = watched {
@@ -390,6 +397,34 @@ fn nothing_installs_before_it_has_been_out_its_wait() {
         }
         assert!(new_series >= WATCHED.len() / 2 && boot_builds >= 3);
     }
+}
+
+/// What it keeps while it waits installs as the archive's builds do.
+#[test]
+fn a_machine_whose_repositories_have_no_archive_installs_the_same() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("rules.toml");
+    fs::write(&path, "[boot.archive]\nrepositories = []\n").unwrap();
+    let rules = Rules::with_overrides(&path).unwrap();
+    let year = replay(&CORPUS, &rules, &nights(FIRST_NIGHT, LAST_NIGHT));
+    let installs = |year: &[Night]| -> Vec<(Date, String)> {
+        year.iter()
+            .flat_map(|night| {
+                let mut names: Vec<_> = night
+                    .installs()
+                    .map(|(name, version)| (night.date(), format!("{name} {version}")))
+                    .collect();
+                names.sort();
+                names
+            })
+            .collect()
+    };
+    let kernels = installs(&year)
+        .iter()
+        .filter(|(_, build)| build.starts_with("linux-cachyos "))
+        .count();
+    assert!(kernels > 40, "{kernels}");
+    assert_eq!(installs(&year), installs(&YEAR));
 }
 
 /// How long the machine went without a newer kernel it could have had: one

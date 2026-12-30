@@ -28,6 +28,10 @@
 # Days a build is out before it may install. Of the reports that a
 # build did not boot from Dec 2025 to Dec 2026, about 80% came within 14 days.
 wait_days = 14
+# A build of a version already out takes over the wait of the build before it,
+# and is itself out this many days at least. The build before it no longer
+# installs, unless the new one was made for another version of the driver.
+replacement_wait_days = 7
 # Besides the kernels. Every NVIDIA module requires its exact driver version,
 # so a new driver version waits with the kernels, and they with it; a
 # rebuild of the same version does not.

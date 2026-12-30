@@ -8,7 +8,9 @@
 //! one, and a build keeps its own once it is only in the archive.
 
 use crate::atomic;
+use alpm::vercmp;
 use serde::{Deserialize, Serialize};
+use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::io;
 use std::path::Path;
@@ -135,11 +137,36 @@ impl FirstOffered {
         let offered = self.packages.get(package)?.get(name)?;
         Some(offered.since)
     }
+
+    /// Since when the version of `package` that `build` builds again has
+    /// been out: its first build offered here, of a lower pkgrel.
+    #[must_use]
+    pub fn built_before(&self, package: &str, build: &str) -> Option<i64> {
+        self.packages
+            .get(package)?
+            .iter()
+            .filter(|(name, _)| replaces(build, name))
+            .map(|(_, offered)| offered.since)
+            .min()
+    }
+}
+
+/// Whether the build `new` is of the same version as the build `old`, of a
+/// higher pkgrel: the same release, built again, whether to put something
+/// right or to fit something it needs.
+#[must_use]
+pub fn replaces(new: &str, old: &str) -> bool {
+    match (new.rsplit_once('-'), old.rsplit_once('-')) {
+        (Some((new_version, _)), Some((old_version, _))) => {
+            new_version == old_version && vercmp(new, old) == Ordering::Greater
+        }
+        _ => false,
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{FirstOffered, Release};
+    use super::{FirstOffered, Release, replaces};
 
     const DAY: i64 = 86_400;
 
@@ -237,6 +264,21 @@ mod tests {
 
         assert_eq!(replaced(40), Some(1));
         assert_eq!(replaced(62), None);
+    }
+
+    #[test]
+    fn a_version_built_again_counts_from_its_first_build() {
+        let mut record = FirstOffered::default();
+        for (build, day) in [("7.4.0-1", 1), ("7.4.0-2", 5), ("7.4.0-10", 9)] {
+            record.update([mesa(build, Some(day))], day * DAY);
+        }
+
+        assert_eq!(record.built_before("mesa", "7.4.0-10"), Some(DAY));
+        assert_eq!(record.built_before("mesa", "7.4.0-1"), None);
+        assert_eq!(record.built_before("mesa", "1:7.4.0-10"), None);
+        assert_eq!(record.built_before("mesa", "7.4.1-2"), None);
+        assert!(replaces("7.4.0-10", "7.4.0-9"));
+        assert!(!replaces("7.4.0-9", "7.4.0-9"));
     }
 
     #[test]

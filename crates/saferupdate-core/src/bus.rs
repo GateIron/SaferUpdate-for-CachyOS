@@ -68,6 +68,10 @@ mod client {
         #[zbus(allow_interactive_auth)]
         fn test_mirrors(&self) -> zbus::Result<()>;
 
+        /// Downloads the updates that wait and are worth keeping.
+        #[zbus(allow_interactive_auth)]
+        fn keep_waiting(&self) -> zbus::Result<()>;
+
         /// Acknowledges the news items with these ids.
         #[zbus(allow_interactive_auth)]
         fn acknowledge_news(&self, ids: &[&str]) -> zbus::Result<()>;

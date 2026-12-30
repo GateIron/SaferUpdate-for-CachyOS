@@ -87,6 +87,7 @@ public Q_SLOTS:
     QString RunSchedule();
     void RankMirrors();
     void TestMirrors();
+    void KeepWaiting();
     void AcknowledgeNews(const QStringList &ids);
     void InstallSetAside(const QString &shown);
     void Install(const QString &picked);

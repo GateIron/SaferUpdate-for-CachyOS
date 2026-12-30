@@ -13,6 +13,7 @@ mod error;
 mod foreign;
 mod gateiron;
 pub mod hardware;
+pub mod kept;
 mod language;
 pub mod learned;
 pub mod offered;

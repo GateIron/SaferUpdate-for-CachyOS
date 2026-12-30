@@ -28,6 +28,7 @@ use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use jiff::{Timestamp, ToSpan};
 use saferupdate_core::Error;
+use saferupdate_core::kept;
 use saferupdate_core::offered::FirstOffered;
 use saferupdate_core::plan::{
     ArchivedBuild, Change, HoldReason, Need, PendingUpgrade, Plan, Status,
@@ -50,6 +51,8 @@ pub struct Night {
     pub plan: Plan,
     pub installed: BTreeMap<String, String>,
     pub first_offered: FirstOffered,
+    /// The builds kept as the night began.
+    pub kept: kept::Kept,
 }
 
 impl Night {
@@ -103,6 +106,14 @@ pub fn replay(corpus: &Corpus, rules: &Rules, nights: &[Timestamp]) -> Vec<Night
                 &mut local,
                 at,
             );
+            let kept = local.kept.clone();
+            for mut waiting in std::mem::take(&mut local.worth_keeping) {
+                let build = &mut waiting.build;
+                if !local.kept.has(&build.name, &build.version) {
+                    build.url = format!("{}-{}.pkg.tar.zst", build.name, build.version);
+                    local.kept.add(waiting);
+                }
+            }
             for (name, version) in installs(&plan) {
                 let package = packages
                     .iter()
@@ -115,10 +126,21 @@ pub fn replay(corpus: &Corpus, rules: &Rules, nights: &[Timestamp]) -> Vec<Night
                     .expect("what installs is in the corpus");
                 installed.insert(&package.name, build);
             }
+            local.kept.prune(
+                |name| {
+                    let package = packages.iter().find(|package| package.name == name)?;
+                    Some(kept::Standing {
+                        installed: installed.get(name)?.version.clone(),
+                        offered: newest(package, at)?.version.clone(),
+                    })
+                },
+                |build| rules.boot_wait_is_over(build, &local.first_offered, at.as_second()),
+            );
             Night {
                 at,
                 plan,
                 first_offered: local.first_offered.clone(),
+                kept,
                 installed: installed
                     .iter()
                     .map(|(name, build)| ((*name).to_owned(), build.version.clone()))
@@ -152,6 +174,7 @@ pub fn picked(corpus: &Corpus, rules: &Rules, year: &[Night], at: usize, picks: 
     let mut local = Local {
         picks: Some(picks),
         first_offered: night.first_offered.clone(),
+        kept: night.kept.clone(),
         ..Local::default()
     };
     plan(

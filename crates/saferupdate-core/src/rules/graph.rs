@@ -502,6 +502,13 @@ impl Build {
             .all(|dependency| build.satisfies(name, dependency))
     }
 
+    /// Whether this build requires an exact version of `name`.
+    pub(super) fn pins(&self, name: &str) -> bool {
+        self.depends.iter().any(|dependency| {
+            dependency.name() == name && matches!(dependency.depmodver(), DepModVer::Eq(_))
+        })
+    }
+
     /// Whether this build of `name` satisfies `dependency`.
     pub(super) fn satisfies(&self, name: &str, dependency: &Dep) -> bool {
         satisfies(dependency, name, &self.version, self.provides.iter())

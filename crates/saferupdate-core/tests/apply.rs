@@ -29,6 +29,7 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
+use std::sync::atomic::Ordering;
 use std::sync::{Mutex, MutexGuard, PoisonError, mpsc};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -714,6 +715,94 @@ fn a_plan_says_whether_an_archived_build_is_downloaded() {
 
     assert!(!before);
     assert!(downloaded());
+}
+
+/// A kernel and its module, offered ten days, and then replaced on the mirror
+/// by builds a day old.
+#[test]
+#[ignore = "installs packages: root in a throwaway container only"]
+fn a_build_kept_while_it_waited_installs_once_the_mirror_has_moved_on() {
+    let _serial = installing();
+    let builds = |version: &str, age| {
+        [
+            pkg("linux-test", version).kernel().built(days_ago(age)),
+            pkg("linux-test-module", version)
+                .base("linux-test")
+                .depends(&format!("linux-test={version}"))
+                .built(days_ago(age)),
+        ]
+    };
+    let sandbox = Machine::new()
+        .installed(builds("1-1", 30))
+        .mirror("core", builds("2-1", 10))
+        .sandbox(&[None], &[]);
+    let rules = Rules::default();
+    let keep = || {
+        update(&sandbox, &rules)
+            .keep_waiting(Recorded::new().sources())
+            .unwrap();
+        let mut files: Vec<String> = fs::read_dir(sandbox.target.kept())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name != "index.json")
+            .collect();
+        files.sort();
+        files
+    };
+    let files = |versions: &[&str]| -> Vec<String> {
+        let of = |name| {
+            versions
+                .iter()
+                .map(move |version| format!("{name}-{version}-any.pkg.tar.zst"))
+        };
+        of("linux-test").chain(of("linux-test-module")).collect()
+    };
+    assert_eq!(keep(), files(&["2-1"]));
+
+    fs::remove_dir_all(sandbox.path("mirror/core")).unwrap();
+    write_repo(&sandbox.path("mirror/core"), "core", &builds("3-1", 1));
+    assert_eq!(keep(), files(&["2-1", "3-1"]));
+    let sent = sandbox.servers[0].sent.load(Ordering::Relaxed);
+    assert_eq!(keep(), files(&["2-1", "3-1"]));
+    assert!(
+        sandbox.servers[0].sent.load(Ordering::Relaxed) - sent < 1000,
+        "nothing kept downloads again"
+    );
+
+    let conf = sandbox.path("saferupdate.conf");
+    fs::write(&conf, "[boot]\nwait_days = 9\n").unwrap();
+    let sooner = Rules::with_overrides(&conf).unwrap();
+    let record = update(&sandbox, &sooner).run(Recorded::new().sources());
+
+    assert_eq!(record.outcome, Outcome::Installed, "{record:#?}");
+    assert_eq!(
+        record.installed,
+        [
+            installed("linux-test", Some("1-1"), "2-1"),
+            installed("linux-test-module", Some("1-1"), "2-1")
+        ]
+    );
+    assert_eq!(keep(), files(&["3-1"]));
+}
+
+#[test]
+#[ignore = "installs packages: root in a throwaway container only"]
+fn a_build_no_trusted_key_signed_is_not_kept() {
+    let _serial = installing();
+    let sandbox = Machine::new()
+        .installed([pkg("linux-test", "1-1").kernel()])
+        .mirror(
+            "core",
+            [pkg("linux-test", "2-1").kernel().built(days_ago(1))],
+        )
+        .sandbox(&[None], &["RemoteFileSigLevel = Required"]);
+
+    update(&sandbox, &Rules::default())
+        .keep_waiting(Recorded::new().sources())
+        .unwrap();
+
+    let left = fs::read_dir(sandbox.target.kept()).unwrap().count();
+    assert_eq!(left, 1, "only the list");
 }
 
 /// Nothing else waits, and the library installs without what its tool needs.

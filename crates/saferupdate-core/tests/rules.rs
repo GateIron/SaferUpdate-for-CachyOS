@@ -7,6 +7,7 @@
 
 mod support;
 
+use saferupdate_core::kept::{Kept, KeptBuild};
 use saferupdate_core::learned::LearnedNeed;
 use saferupdate_core::offered::FirstOffered;
 use saferupdate_core::plan::{ArchivedBuild, HoldReason, Plan, Status};
@@ -653,7 +654,7 @@ fn a_new_kernel_waits_its_days_with_its_headers_on_its_own() {
         .installed([pkg("editor", "1.0-1")])
         .repo(
             KERNEL_REPO,
-            offered(kernel("linux-a", "7.4.0-3", None), days_ago(3))
+            offered(kernel("linux-a", "7.4.2-1", None), days_ago(3))
                 .into_iter()
                 .chain(offered(kernel("linux-b", "6.18.68-1", None), days_ago(20)))
                 .chain([pkg("editor", "1.1-1")]),
@@ -883,7 +884,7 @@ fn a_kernel_that_waits_holds_the_new_driver_version_its_module_needs() {
         .installed(driver("620.85.02-1"))
         .repo(
             KERNEL_REPO,
-            offered(kernel("linux-a", "7.4.0-3", Some("625.10.01")), days_ago(1))
+            offered(kernel("linux-a", "7.4.2-1", Some("625.10.01")), days_ago(1))
                 .into_iter()
                 .chain(offered(
                     kernel("linux-b", "6.18.68-1", Some("625.10.01")),
@@ -995,21 +996,21 @@ fn a_soname_only_the_held_package_has_ties_what_depends_on_it() {
 
 // --- Boot: the walkback to an archived build (boot-walkback.py).
 
-/// A kernel and its headers, installed at 7.3.8-1 and offered at 7.4.0-3,
+/// A kernel and its headers, installed at 7.3.8-1 and offered at 7.4.2-1,
 /// built yesterday.
 fn new_kernel() -> Machine {
     Machine::new()
         .installed(kernel("linux-a", "7.3.8-1", None))
         .repo(
             KERNEL_REPO,
-            offered(kernel("linux-a", "7.4.0-3", None), days_ago(1)),
+            offered(kernel("linux-a", "7.4.2-1", None), days_ago(1)),
         )
 }
 
 /// The archive's last three builds of the kernel and its headers, as it
 /// keeps them, published 20, 16 and 10 days ago.
 fn three_archived(recorded: Recorded) -> Recorded {
-    [("7.3.9-1", 20), ("7.4.0-1", 16), ("7.4.0-2", 10)]
+    [("7.3.9-1", 20), ("7.4.0-1", 16), ("7.4.1-1", 10)]
         .into_iter()
         .fold(recorded, |recorded, (version, age)| {
             recorded
@@ -1029,6 +1030,207 @@ fn archived_versions(plan: &Plan) -> Vec<(&str, &str)> {
         .iter()
         .map(|entry| (entry.build.name.as_str(), entry.build.version.as_str()))
         .collect()
+}
+
+/// The plan when 7.4.0-1 was out `first` days ago and 7.4.0-2, which builds
+/// it again, is offered since `again` days ago. The archive has the first.
+fn built_again(first: i64, again: i64) -> Plan {
+    let machine = |version, age| {
+        Machine::new()
+            .installed(kernel("linux-a", "7.3.8-1", None))
+            .repo(
+                KERNEL_REPO,
+                offered(kernel("linux-a", version, None), days_ago(age)),
+            )
+    };
+    let rules = Rules::default();
+    let mut local = Local::default();
+    machine("7.4.0-1", first).plan_at(
+        &rules,
+        &mut Recorded::new(),
+        &mut local,
+        days_ago(again + 1),
+    );
+    let mut recorded = ["linux-a", "linux-a-headers"]
+        .into_iter()
+        .fold(Recorded::new(), |recorded, name| {
+            recorded.archived(KERNEL_REPO, name, "7.4.0-1", days_ago(first), &[])
+        });
+    machine("7.4.0-2", again).plan_settled(&rules, &mut recorded, &mut local)
+}
+
+#[test]
+fn a_build_made_again_takes_over_the_wait_and_waits_seven_days_at_least() {
+    for (first, again, ends) in [
+        (9, 6, days_ago(9) + 14 * DAY),
+        (12, 3, days_ago(3) + 7 * DAY),
+    ] {
+        assert_eq!(
+            holds(&built_again(first, again), "linux-a"),
+            &HoldReason::NewBootBuild { qualifies: ends }
+        );
+    }
+    installs(&built_again(14, 7), "linux-a");
+}
+
+#[test]
+fn a_build_made_again_since_does_not_install_however_long_it_was_out() {
+    assert_eq!(archived_versions(&built_again(20, 3)), []);
+}
+
+/// 7.4.0-1, out 20 days, was built for the driver installed, and 7.4.0-2,
+/// out 3, for `driver`.
+fn module_built_again_for(new_driver: &str) -> Plan {
+    let installed = "nvidia-utils=620.85.02";
+    let machine = Machine::new()
+        .installed(kernel("linux-a", "7.3.8-1", Some("620.85.02")))
+        .installed(driver("620.85.02-1"))
+        .repo(
+            KERNEL_REPO,
+            offered(kernel("linux-a", "7.4.0-2", Some(new_driver)), days_ago(3))
+                .into_iter()
+                .chain(offered(driver(&format!("{new_driver}-1")), days_ago(3))),
+        );
+    let mut recorded = [
+        ("linux-a", vec![]),
+        ("linux-a-headers", vec!["linux-a"]),
+        ("linux-a-nvidia", vec!["linux-a=7.4.0-1", installed]),
+    ]
+    .into_iter()
+    .fold(Recorded::new(), |recorded, (name, depends)| {
+        recorded.archived(KERNEL_REPO, name, "7.4.0-1", days_ago(20), &depends)
+    });
+    machine.plan_with(&Rules::default(), &mut recorded)
+}
+
+#[test]
+fn a_kernel_built_again_for_a_new_driver_leaves_the_build_for_the_old_one() {
+    assert_eq!(
+        archived_versions(&module_built_again_for("625.10.01")),
+        [
+            ("linux-a", "7.4.0-1"),
+            ("linux-a-headers", "7.4.0-1"),
+            ("linux-a-nvidia", "7.4.0-1"),
+        ]
+    );
+    assert_eq!(archived_versions(&module_built_again_for("620.85.02")), []);
+}
+
+/// `versions` of a kernel and its headers, kept while they waited, each out
+/// since that many days ago.
+fn keeping(repository: &str, versions: &[(&str, i64)]) -> Kept {
+    let mut kept = Kept::default();
+    for &(version, age) in versions {
+        for (name, depends) in [("linux-a", ""), ("linux-a-headers", "linux-a")] {
+            kept.add(KeptBuild {
+                build: ArchivedBuild {
+                    name: name.to_owned(),
+                    version: version.to_owned(),
+                    repository: repository.to_owned(),
+                    url: format!("https://mirror.example/{name}-{version}-any.pkg.tar.zst"),
+                    published: days_ago(age),
+                    size: Some(1),
+                },
+                base: "linux-a".to_owned(),
+                depends: names_in(depends),
+                provides: Vec::new(),
+            });
+        }
+    }
+    kept
+}
+
+fn names_in(list: &str) -> Vec<String> {
+    list.split_whitespace().map(str::to_owned).collect()
+}
+
+/// No archive has this repository.
+#[test]
+fn each_build_kept_installs_as_its_own_wait_ends() {
+    let machine = Machine::new()
+        .installed(kernel("linux-a", "7.3.8-1", None))
+        .repo(
+            "other",
+            offered(kernel("linux-a", "7.4.2-1", None), days_ago(1)),
+        );
+    let versions = [("7.4.0-1", 16), ("7.4.1-1", 10)];
+    let plan = |days_on: i64| {
+        let mut local = Local {
+            kept: keeping("other", &versions),
+            ..Local::default()
+        };
+        let at = days_ago(-days_on);
+        machine.plan_at(&Rules::default(), &mut Recorded::new(), &mut local, at)
+    };
+
+    assert_eq!(
+        archived_versions(&plan(0)),
+        [("linux-a", "7.4.0-1"), ("linux-a-headers", "7.4.0-1")]
+    );
+    assert_eq!(
+        archived_versions(&plan(4)),
+        [("linux-a", "7.4.1-1"), ("linux-a-headers", "7.4.1-1")]
+    );
+}
+
+#[test]
+fn a_build_kept_and_archived_is_the_one_kept() {
+    let mut local = Local {
+        kept: keeping(KERNEL_REPO, &[("7.4.0-1", 16)]),
+        ..Local::default()
+    };
+
+    let plan = new_kernel().plan_settled(
+        &Rules::default(),
+        &mut three_archived(Recorded::new()),
+        &mut local,
+    );
+
+    assert_eq!(plan.archived().len(), 2);
+    for entry in plan.archived() {
+        assert!(entry.build.url.starts_with("https://mirror.example/"));
+    }
+}
+
+#[test]
+fn what_starts_the_machine_is_worth_keeping_with_what_fits_only_it() {
+    let worth_keeping = |ignored: &[&str]| {
+        let mut local = Local::default();
+        let machine = nvidia_machine("625.10.01-1", "625.10.01")
+            .installed([
+                pkg("lib32-nvidia-utils", "620.85.02-1").depends("nvidia-utils=620.85.02"),
+                pkg("qt6-base", "6.10.0-1"),
+            ])
+            .repo(
+                "multilib",
+                [
+                    pkg("lib32-nvidia-utils", "625.10.01-1").depends("nvidia-utils=625.10.01"),
+                    pkg("qt6-base", "6.11.0-1").built(days_ago(1)),
+                ],
+            );
+        let machine = ignored
+            .iter()
+            .fold(machine, |machine, name| machine.ignoring(name));
+        machine.plan_settled(&Rules::default(), &mut Recorded::new(), &mut local);
+        let names = local.worth_keeping.into_iter().map(|kept| kept.build.name);
+        names.collect::<Vec<_>>()
+    };
+
+    assert_eq!(
+        worth_keeping(&[]),
+        [
+            "lib32-nvidia-utils",
+            "linux-a",
+            "linux-a-headers",
+            "linux-a-nvidia",
+            "linux-b",
+            "linux-b-headers",
+            "linux-b-nvidia",
+            "nvidia-utils",
+            "opencl-nvidia",
+        ]
+    );
+    assert!(!worth_keeping(&["linux-b"]).contains(&"linux-b".to_owned()));
 }
 
 #[test]
@@ -1226,7 +1428,7 @@ fn a_kernel_gives_way_only_to_a_module_for_the_installed_driver_that_is_not_upgr
         .installed(driver("620.85.02-1"))
         .repo(
             KERNEL_REPO,
-            offered(kernel("linux-a", "7.4.0-3", Some("620.85.02")), days_ago(1))
+            offered(kernel("linux-a", "7.4.2-1", Some("620.85.02")), days_ago(1))
                 .into_iter()
                 .chain(driver("620.85.02-1")),
         );
@@ -1266,7 +1468,7 @@ fn nvidia_walkback(driver_archived: bool) -> Plan {
         .installed(driver("620.85.02-1"))
         .repo(
             KERNEL_REPO,
-            offered(kernel("linux-a", "7.4.0-3", Some("625.10.02")), days_ago(1))
+            offered(kernel("linux-a", "7.4.2-1", Some("625.10.02")), days_ago(1))
                 .into_iter()
                 .chain(offered(driver("625.10.02-1"), days_ago(3))),
         );
@@ -1274,7 +1476,7 @@ fn nvidia_walkback(driver_archived: bool) -> Plan {
     for (version, driver, age) in [
         ("7.3.9-1", "620.85.02", 30),
         ("7.4.0-1", "625.10.01", 20),
-        ("7.4.0-2", "625.10.02", 16),
+        ("7.4.1-1", "625.10.02", 16),
     ] {
         recorded = recorded
             .archived(KERNEL_REPO, "linux-a", version, days_ago(age), &[])
@@ -1346,7 +1548,7 @@ fn driver_that_qualifies(new_driver: Vec<Pkg>) -> (Machine, Recorded) {
         .installed(driver("620.85.02-1"))
         .repo(
             KERNEL_REPO,
-            offered(kernel("linux-a", "7.4.0-3", Some("625.10.02")), days_ago(1))
+            offered(kernel("linux-a", "7.4.2-1", Some("625.10.02")), days_ago(1))
                 .into_iter()
                 .chain(offered(
                     kernel("linux-b", "6.18.68-1", Some("625.10.02")),
@@ -1527,12 +1729,12 @@ fn a_driver_stays_when_the_archive_has_no_32_bit_libraries_for_it() {
     assert_eq!(archived_versions(&plan), []);
 }
 
-/// A rebuild of the driver waits, and the build before it, which the 32-bit
-/// libraries offered fit too, installs with them.
+/// A new driver waits, offered before its 32-bit libraries, and the driver
+/// before it installs with the libraries offered, which fit it.
 #[test]
 fn an_offered_build_that_fits_the_archived_driver_installs_with_it() {
     let (machine, mut recorded) =
-        driver_with_32_bit_libraries("625.10.02-2", lib32_driver("625.10.02"), "625.10.02-1");
+        driver_with_32_bit_libraries("625.10.02-1", lib32_driver("625.10.01"), "625.10.01-1");
 
     let plan = machine.plan_with(&Rules::default(), &mut recorded);
 
@@ -1540,8 +1742,8 @@ fn an_offered_build_that_fits_the_archived_driver_installs_with_it() {
     assert_eq!(
         archived_versions(&plan),
         [
-            ("nvidia-utils", "625.10.02-1"),
-            ("opencl-nvidia", "625.10.02-1"),
+            ("nvidia-utils", "625.10.01-1"),
+            ("opencl-nvidia", "625.10.01-1"),
         ]
     );
 }
@@ -1551,12 +1753,12 @@ fn an_offered_build_that_fits_the_archived_driver_installs_with_it() {
 /// need the driver installed. The driver stays, and everything else installs.
 #[test]
 fn an_archived_driver_waits_with_what_pacman_holds_back() {
-    let new_libraries = lib32_driver("625.10.02")
+    let new_libraries = lib32_driver("625.10.01")
         .into_iter()
         .map(|package| package.depends("lib32-missing"))
         .collect();
     let (machine, mut recorded) =
-        driver_with_32_bit_libraries("625.10.02-2", new_libraries, "625.10.02-1");
+        driver_with_32_bit_libraries("625.10.02-1", new_libraries, "625.10.01-1");
     let machine = machine
         .installed([pkg("browser", "150.0-1")])
         .repo("extra", [pkg("browser", "151.0-1")]);

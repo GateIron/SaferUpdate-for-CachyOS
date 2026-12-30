@@ -322,6 +322,11 @@ void MockService::TestMirrors()
     admit(u"TestMirrors"_s);
 }
 
+void MockService::KeepWaiting()
+{
+    admit(u"KeepWaiting"_s);
+}
+
 bool MockService::admit(const QString &call)
 {
     m_calls << call;

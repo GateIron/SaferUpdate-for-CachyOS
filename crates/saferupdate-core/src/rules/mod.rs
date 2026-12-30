@@ -32,8 +32,9 @@ pub(crate) use graph::{Graph, Ties};
 pub(crate) use needs::{Needs, built_on, needs, sets};
 
 use crate::Error;
+use crate::kept::{Kept, KeptBuild};
 use crate::offered::FirstOffered;
-use crate::plan::HoldReason;
+use crate::plan::{ArchivedBuild, HoldReason};
 use crate::planner::Replacement;
 use crate::sources::{News, NewsItem, Sources};
 use boot::BootRules;
@@ -299,6 +300,7 @@ impl Rules {
     pub fn without_time_waits(&self) -> Self {
         let mut rules = self.clone();
         rules.boot.wait_days = 0;
+        rules.boot.replacement_wait_days = 0;
         rules.releases.series_wait_days = 0;
         rules.releases.build_wait_days = 0;
         rules
@@ -468,7 +470,7 @@ impl Rules {
 
     /// Decides which of the packages in `graph` wait as of `now`, in seconds
     /// since the Unix epoch, besides those `held` already, with each release
-    /// out since when `offered` says.
+    /// out since when `offered` says, and `kept` the builds that waited.
     /// While an item of `news` is unread, everything waits.
     #[expect(clippy::too_many_arguments, reason = "each is read from elsewhere")]
     pub(crate) fn decide(
@@ -476,6 +478,7 @@ impl Rules {
         graph: &Graph<'_>,
         sources: &mut Sources<'_>,
         offered: &FirstOffered,
+        kept: &Kept,
         now: i64,
         held: &BTreeMap<String, HoldReason>,
         news: &[NewsItem],
@@ -546,6 +549,7 @@ impl Rules {
                 &Known {
                     issues,
                     offered,
+                    kept,
                     now,
                     picked: match deciding {
                         Deciding::Rules => None,
@@ -570,6 +574,31 @@ impl Rules {
     /// Whether the packages of `group` are released together.
     pub(crate) fn is_release_group(&self, group: &str) -> bool {
         self.releases.is_release_group(group)
+    }
+
+    /// The builds `graph` offers that are worth keeping while they wait, as
+    /// `holds` says: of what starts the machine, and of what installs only
+    /// with one of its builds.
+    pub(crate) fn worth_keeping(
+        &self,
+        graph: &Graph<'_>,
+        holds: &BTreeMap<String, HoldReason>,
+    ) -> Vec<KeptBuild> {
+        self.boot.worth_keeping(graph, holds)
+    }
+
+    /// Whether the wait of `build`, of what starts the machine, is over by
+    /// `now`, whatever else holds it.
+    #[must_use]
+    pub fn boot_wait_is_over(
+        &self,
+        build: &ArchivedBuild,
+        offered: &FirstOffered,
+        now: i64,
+    ) -> bool {
+        let ArchivedBuild { name, version, .. } = build;
+        let since = offered.since(name, version).unwrap_or(build.published);
+        self.boot.qualifies(name, version, since, offered) <= self.counted_to(now)
     }
 
     /// Every reason each package in `graph` waits on its own account as of

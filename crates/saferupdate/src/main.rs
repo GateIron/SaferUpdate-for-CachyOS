@@ -69,6 +69,9 @@ enum Command {
         #[command(subcommand)]
         action: MirrorsAction,
     },
+    /// Download the kernels and graphics drivers that wait, so that each can
+    /// install as its own wait ends.
+    Keep,
     /// Acknowledge the news the plan shows, having taken its steps, so
     /// that it holds the update no more, and check again.
     Acknowledge,
@@ -222,6 +225,10 @@ fn run(command: Command) -> Result<()> {
                 return print("Nothing waits for your approval.\n");
             }
             approve(&service, &chosen)
+        }
+        Command::Keep => {
+            operating(&service)?;
+            Ok(service.keep_waiting()?)
         }
         Command::Mirrors { action } => {
             operating(&service)?;

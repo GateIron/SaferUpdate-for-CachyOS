@@ -40,7 +40,7 @@ struct Args {
     /// Where SaferUpdate keeps its state.
     #[arg(long, default_value = "/var/lib/saferupdate")]
     state_dir: PathBuf,
-    /// Where answers from the web are kept between runs.
+    /// Where answers from the web, and updates while they wait, are kept.
     #[arg(long, default_value = "/var/cache/saferupdate")]
     cache_dir: PathBuf,
     /// The administrator's changes to the rules.
@@ -87,6 +87,7 @@ fn serve(args: Args) -> Result<()> {
         target: Target {
             pacman_conf: args.pacman_conf,
             state_dir: args.state_dir,
+            cache_dir: args.cache_dir,
             mountinfo: args.mountinfo,
             power_supplies: args.power_supplies,
             build_account: args.build_account,
@@ -94,7 +95,6 @@ fn serve(args: Args) -> Result<()> {
             aur_git: None,
         },
         config: args.config,
-        cache_dir: args.cache_dir,
         releases: args.releases,
         timer: Timer::new(args.units),
     };

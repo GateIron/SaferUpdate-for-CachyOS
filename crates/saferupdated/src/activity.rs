@@ -4,8 +4,10 @@
 //! The operation running: never more than one, and what stops it.
 
 use crate::error::Error;
+use async_io::Timer;
 use saferupdate_core::apply::Cancel;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 /// What the service is doing.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -18,6 +20,7 @@ pub enum State {
     UpdatingItself,
     RankingMirrors,
     TestingMirrors,
+    KeepingUpdates,
 }
 
 impl State {
@@ -31,6 +34,7 @@ impl State {
             Self::UpdatingItself => "updating_itself",
             Self::RankingMirrors => "ranking_mirrors",
             Self::TestingMirrors => "testing_mirrors",
+            Self::KeepingUpdates => "keeping_updates",
         }
     }
 }
@@ -88,6 +92,18 @@ impl Activity {
             activity: self.clone(),
             cancel,
         })
+    }
+
+    /// Starts an operation in `state` as [`Self::begin`] does, once the
+    /// updates being downloaded for later, if that is what is running, have
+    /// stopped to let it.
+    pub async fn begin_first(&self, state: State) -> Result<Operation, Error> {
+        while state != State::KeepingUpdates && self.state() == State::KeepingUpdates {
+            // Gone since is as good as stopped.
+            let _ = self.cancel();
+            Timer::after(Duration::from_millis(50)).await;
+        }
+        self.begin(state)
     }
 
     /// Stops the operation running: a countdown ends at once, anything
@@ -207,6 +223,29 @@ mod tests {
         drop(operation);
         assert_eq!(activity.state(), State::Idle);
         assert!(activity.begin(State::Updating).is_ok());
+    }
+
+    #[test]
+    fn updates_downloaded_for_later_stop_for_another_operation() {
+        let activity = Activity::default();
+        let keeping = activity.begin(State::KeepingUpdates).unwrap();
+        let cancel = keeping.cancel();
+        let stopping = std::thread::spawn(move || {
+            while !cancel.is_requested() {
+                std::thread::yield_now();
+            }
+            drop(keeping);
+        });
+
+        let updating = async_io::block_on(activity.begin_first(State::Updating)).unwrap();
+
+        stopping.join().unwrap();
+        assert_eq!(activity.state(), State::Updating);
+        assert_eq!(
+            async_io::block_on(activity.begin_first(State::KeepingUpdates)).err(),
+            Some(Error::Busy)
+        );
+        assert!(!updating.cancel().is_requested());
     }
 
     #[test]

@@ -126,7 +126,7 @@ private Q_SLOTS:
 
         QVERIFY(m_updates->recommended());
         QCOMPARE(m_updates->selectedCount(), 6);
-        QCOMPARE(m_updates->selectableCount(), 15);
+        QCOMPARE(m_updates->selectableCount(), 14);
         QCOMPARE(m_updates->checkState(), Qt::PartiallyChecked);
         QCOMPARE(state(u"Ready to Install"_s), Qt::Checked);
         QCOMPARE(state(m_core), Qt::Unchecked);
@@ -213,7 +213,7 @@ private Q_SLOTS:
 
         m_updates->toggle(older);
         QVERIFY(m_updates->recommended());
-        QCOMPARE(m_updates->consequences(), u"Also cleared, because you selected another build: linux-cachyos."_s);
+        QCOMPARE(m_updates->consequences(), u"Also cleared, because you selected another build: linux-cachyos 7.3.9-1."_s);
     }
 
     void aNewPackageComesAndGoesWithWhatNeedsIt()
@@ -249,21 +249,19 @@ private Q_SLOTS:
         QCOMPARE(m_updates->selectedCount(), m_updates->selectableCount());
         load(u"held.plan.json"_s);
         m_updates->toggleAll();
-        QVERIFY(m_updates->selectedCount() < m_updates->selectableCount());
+        QCOMPARE(m_updates->selectedCount(), m_updates->selectableCount());
     }
 
     void olderBuildsAreChosenTogetherOnlyWhenTheyMustBe()
     {
         QJsonObject older = QJsonDocument::fromJson(testData(u"held.plan.json"_s).toUtf8()).object();
-        const auto build = [](const QString &name, const QJsonArray &fits = {}) {
-            return QJsonObject{{u"name"_s, name}, {u"version"_s, u"1-1"_s}, {u"fits"_s, fits}};
+        const auto build = [](const QString &name, const QJsonArray &with = {}) {
+            return QJsonObject{{u"name"_s, name}, {u"version"_s, u"1-1"_s}, {u"with"_s, with}};
         };
         older[u"archived"] = QJsonArray{
-            build(u"qt6-base"_s),
             build(u"glibc"_s),
-            build(u"qt6-wayland"_s),
-            build(u"kernel-module"_s, {u"driver=1"_s}),
-            build(u"driver"_s),
+            build(u"kernel-module"_s, {u"driver"_s}),
+            build(u"driver"_s, {u"kernel-module"_s}),
         };
         load(older);
         m_updates->toggleOpen(row(u"Ready to Install"_s));
@@ -273,8 +271,132 @@ private Q_SLOTS:
         };
         QVERIFY(row(u"glibc"_s) > 0);
         QCOMPARE(members(u"glibc"_s), 0);
-        QCOMPARE(members(u"qt6-base and qt6-wayland"_s), 2);
         QCOMPARE(members(u"kernel-module and driver"_s), 2);
+    }
+
+    // The driver installs with either kernel, and with neither it does not.
+    void anUpdateIsChosenWithTheOlderBuildItNeeds()
+    {
+        load(u"kernels.plan.json"_s);
+        const QString ready = u"linux-cachyos 7.3.8-1 and nvidia-utils 625.10.02-1"_s;
+        const QStringList driver{u"lib32-nvidia-utils 625.10.02-1"_s, u"nvidia-utils 625.10.02-1"_s};
+        const auto kernel = [&driver](const QString &version) {
+            QStringList all = driver;
+            for (const QString &name : {u"linux-cachyos"_s, u"linux-cachyos-headers"_s, u"linux-cachyos-nvidia-open"_s}) {
+                all << name + u' ' + version;
+            }
+            all.sort();
+            return all;
+        };
+        const QStringList renderer{u"example-renderer 4.1-1"_s};
+        m_updates->toggleOpen(row(u"Ready to Install"_s));
+        QCOMPARE(picked(), renderer + kernel(u"7.3.8-1"_s));
+        QCOMPARE(validated(), picked());
+
+        m_updates->toggle(row(ready));
+        QCOMPARE(picked(), QStringList());
+        QCOMPARE(m_updates->consequences(), u"Also cleared, because it needs what you cleared: example-renderer."_s);
+
+        m_updates->toggle(row(u"example-renderer"_s));
+        QCOMPARE(picked(), renderer + kernel(u"7.3.8-1"_s));
+
+        m_updates->toggle(row(u"linux-cachyos 7.3.9-1 and nvidia-utils 625.10.02-1"_s));
+        QCOMPARE(picked(), renderer + kernel(u"7.3.9-1"_s));
+        QCOMPARE(validated(), QStringList());
+        QCOMPARE(m_updates->coreSkipped(), 1);
+        QCOMPARE(m_updates->consequences(), u"Also cleared, because you selected another build: "_s + ready + u'.');
+
+        m_updates->toggle(row(u"linux-cachyos 7.3.11-1 and nvidia-utils 625.10.02-1"_s));
+        QCOMPARE(picked(), renderer + kernel(u"7.3.11-1"_s));
+    }
+
+    void theBuildsOfAnUpdateAreListedTogether()
+    {
+        load(u"kernels.plan.json"_s);
+        const int heading = row(u"linux-cachyos, linux-cachyos-headers, and linux-cachyos-nvidia-open"_s);
+        QVERIFY(heading > row(m_core));
+        const auto at = [this](int row, UpdateChoice::Role role) {
+            return m_updates->index(row).data(role);
+        };
+        QCOMPARE(at(heading, UpdateChoice::KindRole).value<UpdateChoice::Kind>(), UpdateChoice::Kind::Builds);
+        QCOMPARE(at(heading, UpdateChoice::DetailRole).toString(), u"Only one of these builds can be selected."_s);
+        for (const bool bySize : {false, true}) {
+            m_updates->setBySize(bySize);
+            const int first = row(u"linux-cachyos, linux-cachyos-headers, and linux-cachyos-nvidia-open"_s) + 1;
+            QStringList titles;
+            for (int row = first; row < m_updates->rowCount() && at(row, UpdateChoice::NestedRole).toBool(); ++row) {
+                titles << at(row, UpdateChoice::TitleRole).toString();
+            }
+            QCOMPARE(titles,
+                     QStringList({u"linux-cachyos 7.3.9-1 and nvidia-utils 625.10.02-1"_s,
+                                  u"linux-cachyos 7.3.10-2 and nvidia-utils 625.10.02-1"_s,
+                                  u"linux-cachyos 7.3.11-1 and nvidia-utils 625.10.02-1"_s}));
+        }
+        QCOMPARE(m_updates->pendingCount(), 7);
+        QCOMPARE(m_updates->selectableCount(), 8);
+
+        m_updates->setBySize(false);
+        m_updates->toggle(heading);
+        QVERIFY(m_updates->recommended());
+        m_updates->toggle(row(m_core));
+        QCOMPARE(m_updates->selectedCount(), 8);
+        QVERIFY(picked().contains(u"linux-cachyos 7.3.11-1"_s));
+    }
+
+    // As it installs by itself: the rest is blocked, and an app needs it.
+    void theReadyPartOfASetIsChosenWithoutTheRest()
+    {
+        load(u"held.plan.json"_s, [](QJsonObject &entry) {
+            const QString name = entry[u"name"].toString();
+            if (name == u"qt6-base") {
+                entry[u"status"] = u"install"_s;
+                entry[u"needs"] = QJsonArray();
+                entry.remove(u"reason"_s);
+            } else if (name.startsWith(u"qt6-")) {
+                entry[u"may_be_picked"] = false;
+            } else if (name == u"mesa") {
+                entry[u"needs"] = QJsonArray{u"qt6-base"_s};
+            }
+        });
+
+        QVERIFY(m_updates->recommended());
+        QVERIFY(picked().contains(u"qt6-base 6.13.0-1"_s));
+        QCOMPARE(validated(), picked());
+        m_updates->toggleOpen(row(u"Blocked"_s));
+        QCOMPARE(value(u"qt6"_s, UpdateChoice::MembersRole).toInt(), 2);
+        QVERIFY(!value(u"qt6"_s, UpdateChoice::SelectableRole).toBool());
+        m_updates->toggleOpen(row(u"Ready to Install"_s));
+        m_updates->toggle(row(u"qt6-base"_s));
+        QCOMPARE(m_updates->consequences(), u"Also cleared, because it needs what you cleared: mesa."_s);
+    }
+
+    // One build of an update leaves and the rest are as they were.
+    void theBuildAPersonChoseStaysChosen()
+    {
+        load(u"kernels.plan.json"_s);
+        m_updates->toggle(row(u"linux-cachyos 7.3.10-2 and nvidia-utils 625.10.02-1"_s));
+        const QStringList chosen = picked();
+        QJsonObject plan = QJsonDocument::fromJson(testData(u"kernels.plan.json"_s).toUtf8()).object();
+        plan[u"upcoming"] = QJsonArray{plan[u"upcoming"].toArray().last()};
+
+        load(plan);
+
+        QCOMPARE(picked(), chosen);
+    }
+
+    void aReportedProblemSaysWhichAndCanBeSkipped()
+    {
+        load(u"kernels.plan.json"_s);
+
+        QCOMPARE(
+            value(u"example-codec"_s, UpdateChoice::DetailRole).toString(),
+            u"Held due to a reported problem: <a href=\"https://gitlab.archlinux.org/archlinux/packaging/packages/example-codec/-/issues/12\">2.1-1: no sound "
+            "after the update</a>."_s);
+        const QString later = value(u"example-library"_s, UpdateChoice::DetailRole).toString();
+        QVERIFY2(later.startsWith(u"Held until ") && later.contains(u" due to problems reported in the version before it: <a href="), qPrintable(later));
+        m_updates->toggle(row(u"example-codec"_s));
+        QVERIFY(picked().contains(u"example-codec 2.1-1"_s));
+        QCOMPARE(m_updates->coreSkipped(), 1);
     }
 
     // With nothing else chosen it brings what needs it, whatever is between:

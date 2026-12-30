@@ -12,6 +12,8 @@
 #include <QJsonObject>
 #include <QLocale>
 
+#include <algorithm>
+
 using namespace Qt::StringLiterals;
 
 namespace
@@ -55,6 +57,28 @@ QString detail(const QJsonObject &package)
         return i18nc("@info where an update is from", "From GateIron.");
     }
     return {};
+}
+
+// The older builds that install, those that install only together as one:
+// each names all the others.
+QList<UpdateChoice::Combination> installing(const QJsonArray &archived)
+{
+    QList<UpdateChoice::Combination> combinations;
+    for (const QJsonValue &value : archived) {
+        const QJsonObject entry = value.toObject();
+        const QString name = entry.value(u"name").toString();
+        const UpdateChoice::Update build{entry, versions(entry), i18nc("@info", "A prior build that has passed the validation period."), true};
+        const auto together = std::ranges::find_if(combinations, [&name](const UpdateChoice::Combination &combination) {
+            return combination.with.contains(name);
+        });
+        if (together == combinations.end()) {
+            combinations << UpdateChoice::Combination{{build}, entry.value(u"with").toVariant().toStringList()};
+        } else {
+            together->older << build;
+            together->with.removeAll(name);
+        }
+    }
+    return combinations;
 }
 }
 
@@ -104,9 +128,10 @@ void Plan::load(const QString &json)
 {
     const QJsonObject plan = QJsonDocument::fromJson(json.toUtf8()).object();
     m_valid = plan.value(u"format_version").toInt() == formatVersion;
-    m_complete = m_valid && plan.contains(u"sets");
+    m_complete = m_valid && plan.contains(u"upcoming");
 
     QList<UpdateChoice::Update> updates;
+    QList<UpdateChoice::Combination> combinations;
     QList<PackageList::Package> removals;
     if (m_valid) {
         for (const QStringView entries : {u"packages", u"foreign"}) {
@@ -115,9 +140,15 @@ void Plan::load(const QString &json)
                 updates << UpdateChoice::Update{entry, versions(entry), detail(entry)};
             }
         }
-        for (const QJsonValue &value : plan.value(u"archived").toArray()) {
-            const QJsonObject entry = value.toObject();
-            updates << UpdateChoice::Update{entry, versions(entry), i18nc("@info", "A prior build that has passed the validation period."), true};
+        combinations = installing(plan.value(u"archived").toArray());
+        for (const QJsonValue &value : plan.value(u"upcoming").toArray()) {
+            const QJsonObject group = value.toObject();
+            UpdateChoice::Combination combination{{}, group.value(u"with").toVariant().toStringList()};
+            for (const QJsonValue &build : group.value(u"builds").toArray()) {
+                const QJsonObject entry = build.toObject();
+                combination.older << UpdateChoice::Update{entry, versions(entry), {}, true};
+            }
+            combinations << combination;
         }
         for (const QJsonValue &value : plan.value(u"removals").toArray()) {
             const QJsonObject entry = value.toObject();
@@ -128,7 +159,7 @@ void Plan::load(const QString &json)
     m_created = m_valid ? QDateTime::fromSecsSinceEpoch(plan.value(u"created").toInteger()) : QDateTime();
     m_warnings = m_valid ? plan.value(u"warnings").toVariant().toStringList() : QStringList();
     m_news = m_valid ? plan.value(u"news").toArray().toVariantList() : QVariantList();
-    m_updates->setUpdates(updates, plan.value(u"sets").toArray());
+    m_updates->setUpdates(updates, combinations, plan.value(u"sets").toArray());
     m_removals->setPackages(removals);
     Q_EMIT changed();
 }

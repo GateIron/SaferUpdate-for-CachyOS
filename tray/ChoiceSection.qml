@@ -229,8 +229,10 @@ ColumnLayout {
             required property int members
             required property bool open
             required property bool shaded
+            required property bool nested
             readonly property bool isCategory: kind === UpdateChoice.Category
             readonly property bool isPackage: kind === UpdateChoice.Package
+            readonly property bool isBuilds: kind === UpdateChoice.Builds
 
             function choose() {
                 if (selectable) {
@@ -267,7 +269,7 @@ ColumnLayout {
                     left: parent.left
                     right: parent.right
                     verticalCenter: parent.verticalCenter
-                    leftMargin: section.sidePadding + (row.isCategory ? 0 : Kirigami.Units.iconSizes.medium + spacing + (row.isPackage ? Kirigami.Units.gridUnit * 3 + Kirigami.Units.largeSpacing : Kirigami.Units.gridUnit))
+                    leftMargin: section.sidePadding + (row.isCategory ? 0 : Kirigami.Units.iconSizes.medium + spacing + (row.isPackage ? Kirigami.Units.gridUnit * 3 + Kirigami.Units.largeSpacing : Kirigami.Units.gridUnit) + (row.isBuilds || row.nested ? rowBox.implicitWidth + spacing : 0))
                     rightMargin: section.sidePadding
                 }
                 spacing: Kirigami.Units.smallSpacing
@@ -290,7 +292,7 @@ ColumnLayout {
 
                     Layout.alignment: Qt.AlignTop
                     // Blocked as a whole has nothing to choose.
-                    visible: !row.isPackage && !(row.isCategory && !row.selectable)
+                    visible: !row.isPackage && !row.isBuilds && !(row.isCategory && !row.selectable)
                     enabled: row.selectable
                     checkState: row.checkState
                     Accessible.name: row.title
@@ -334,7 +336,7 @@ ColumnLayout {
                         QQC2.Label {
                             Layout.alignment: Qt.AlignTop
                             Layout.preferredWidth: section.versionWidth
-                            visible: !section.narrow && !row.isCategory
+                            visible: !section.narrow && !row.isCategory && !row.isBuilds
                             text: row.version
                             textFormat: Text.PlainText
                             horizontalAlignment: Text.AlignLeft

@@ -382,6 +382,7 @@
       "downloaded": false
     }
   ],
+  "upcoming": [],
   "sets": [
     {
       "name": "linux-cachyos",

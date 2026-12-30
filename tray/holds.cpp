@@ -80,6 +80,14 @@ QString bootPart(const QString &name)
     return i18nc("@info what a package is", "The core OS.");
 }
 
+// The title of a news item or a report, a link to it.
+QString titled(const QJsonObject &item)
+{
+    const QString address = item.value(u"link").toString();
+    const QString title = text(item, u"title");
+    return address.startsWith(u"https://") ? link(address, title) : title;
+}
+
 // The two halves of a note: what a package is or what happened to it, and
 // what is done about it.
 QString note(const QString &what, const QString &then)
@@ -163,10 +171,11 @@ QString removing(const QJsonObject &reason)
     return users.isEmpty() ? what : note(what, i18nc("@info %1 is one package or a list", "It may be used by %1.", QLocale().createSeparatedList(users)));
 }
 
-// The core components' own waits: for time to pass, or to be checked.
+// The waits a person may skip but for those of the AUR: for time to pass, or
+// for a package to be checked or a problem with it fixed.
 bool isDelay(const QString &kind)
 {
-    return kind == u"new_boot_build" || kind == u"new_series" || kind == u"new_build" || kind == u"unchecked_boot_build";
+    return kind == u"new_boot_build" || kind == u"new_series" || kind == u"new_build" || kind == u"unchecked_boot_build" || kind == u"reported_problem";
 }
 }
 
@@ -177,7 +186,7 @@ Holds::Breakdown Holds::breakDown(const QList<Held> &held)
         const PackageList::Package row{package.name, package.version, describe(package.name, package.reason)};
         breakdown.all << row;
         const QString kind = ::kind(package.reason);
-        if (kind == u"reported_boot_build") {
+        if (kind == u"reported_boot_build" || kind == u"reported_problem") {
             breakdown.reported << row;
         } else if (isDelay(kind)) {
             breakdown.delayed << row;
@@ -266,6 +275,26 @@ QString Holds::describe(const QString &name, const QJsonObject &reason)
                            reason.value(u"reports").toArray().size(),
                            issues(reason.value(u"reports"))));
     }
+    if (kind == u"reported_problem") {
+        QStringList problems;
+        for (const QJsonValue &problem : reason.value(u"problems").toArray()) {
+            problems << titled(problem.toObject());
+        }
+        const QString reports = QLocale().createSeparatedList(problems);
+        if (Holds::until(reason).isValid()) {
+            return i18ncp("@info why a package waits; %2 is a link to a report or a list of them, %3 a date",
+                          "Held until %3 due to a problem reported in the version before it: %2.",
+                          "Held until %3 due to problems reported in the version before it: %2.",
+                          problems.size(),
+                          reports,
+                          day(reason));
+        }
+        return i18ncp("@info why a package waits; %2 is a link to a report or a list of them",
+                      "Held due to a reported problem: %2.",
+                      "Held due to reported problems: %2.",
+                      problems.size(),
+                      reports);
+    }
     if (kind == u"unchecked_boot_build") {
         const QJsonValue readable = reason.value(u"readable_from");
         const QString again =
@@ -288,11 +317,7 @@ QString Holds::describe(const QString &name, const QJsonObject &reason)
         return i18nc("@info why a package waits; %1 is a package", "Held as a dependency of %1.", text(reason, u"waits_for"));
     }
     if (kind == u"unread_news") {
-        const QString title = text(reason, u"title");
-        const QString address = reason.value(u"link").toString();
-        return i18nc("@info why a package waits; %1 is the title of a news item",
-                     "Held pending handling of manual steps from %1.",
-                     address.startsWith(u"https://") ? link(address, title) : title);
+        return i18nc("@info why a package waits; %1 is the title of a news item", "Held pending handling of manual steps from %1.", titled(reason));
     }
     if (kind == u"unsupported_gpu") {
         return i18nc("@info why a package waits; %1 is the name of a driver",

@@ -208,6 +208,20 @@ const QList<State> states{
      [](QQuickWindow *window) {
          toggle(window, u"linux-cachyos"_s, "toggle");
      }},
+    {"kernels",
+     [](MockService &mock) {
+         mock.setPlan(u"kernels.plan.json"_s);
+     },
+     [](QQuickWindow *window) {
+         toggle(window, u"Ready to Install"_s, "toggleOpen");
+     }},
+    {"kernels-narrow",
+     [](MockService &mock) {
+         mock.setPlan(u"kernels.plan.json"_s);
+     },
+     [](QQuickWindow *window) {
+         window->setWidth(window->minimumWidth());
+     }},
     {"narrowest",
      [](MockService &mock) {
          mock.setPlan(u"held.plan.json"_s);

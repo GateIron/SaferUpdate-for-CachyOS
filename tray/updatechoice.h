@@ -51,6 +51,8 @@ class UpdateChoice : public QAbstractListModel
 public:
     enum class Kind {
         Category,
+        // Over the builds of one update, of which one can be chosen.
+        Builds,
         Choice,
         Package,
     };
@@ -74,18 +76,27 @@ public:
         OpenRole,
         // Every second row under a category.
         ShadedRole,
+        // Whether it is one of the builds under a row of that kind.
+        NestedRole,
     };
     Q_ENUM(Role)
 
-    // An entry of the plan's packages, archived or foreign.
+    // An entry of the plan's packages, foreign updates or older builds.
     struct Update {
         QJsonObject entry;
         // The version it shows, with what it changes from.
         QString version;
         // What it is, when it installs by itself.
         QString detail;
-        // An older build, in place of the one that waits.
-        bool archived = false;
+        // A build older than the one offered.
+        bool older = false;
+    };
+
+    // Older builds that install only together, and the updates they install
+    // only with, by name.
+    struct Combination {
+        QList<Update> older;
+        QStringList with;
     };
 
     explicit UpdateChoice(QObject *parent = nullptr);
@@ -116,7 +127,7 @@ public:
 
     // sets is the plan's own list. What a person chose stays, for each update
     // that is as it was when they did.
-    void setUpdates(const QList<Update> &updates, const QJsonArray &sets);
+    void setUpdates(const QList<Update> &updates, const QList<Combination> &combinations, const QJsonArray &sets);
 
     // Chooses or clears a row. A category, and everything, goes from all to
     // none to what is recommended.
@@ -156,11 +167,15 @@ private:
         Category category = Ready;
         // The days its own waits end on.
         QSet<QDate> until;
-        // The other choices it needs, by their place.
-        QSet<int> needs;
+        // What it needs of the other choices, by their place: one of each.
+        QList<QSet<int>> needs;
         bool installs = false;
         bool selectable = false;
-        bool archived = false;
+        // Has a build older than the one offered.
+        bool older = false;
+        // The builds of the same update have the same number, and an update
+        // of one build none.
+        int update = -1;
         // New to the computer, so chosen only while something needs it.
         bool dependency = false;
         // How many of its packages would skip a wait.
@@ -175,23 +190,40 @@ private:
         Category category;
         int choice = -1;
         int package = -1;
+        bool nested = false;
     };
 
     using Selection = QSet<int>;
 
     Selection matching(const std::function<bool(const Choice &)> &wanted) const;
     Selection in(Category category) const;
-    // All that can be chosen at once: not an older build beside the newer.
+    // Of choices, all that can be chosen at once: one build of an update.
+    Selection atOnce(const Selection &choices) const;
     Selection everything() const;
-    // choices and all they need, and choices and all that need them.
-    Selection withNeeds(const Selection &choices) const;
+    // wanted and one of each choice it needs: of those that would do, one of
+    // chosen if any is.
+    Selection withNeeds(const Selection &wanted, const Selection &chosen) const;
+    // choices and all that could need them.
     Selection withDependents(const Selection &choices) const;
+    // Those of choices that have what they need among the rest.
+    Selection supported(Selection choices) const;
     // Of what is chosen, what installs by itself and needs nothing that waits.
     Selection validated() const;
-    // Whether both have a build of the same package.
+    // Whether both have a build of the same package, so only one installs.
     bool rivals(int one, int other) const;
+    bool rivalsAny(int choice, const Selection &others) const;
+    // Whether what installs by itself comes first, then the build offered,
+    // then the soonest.
+    bool better(int one, int other) const;
+    // How many packages choices have, each counted once.
     int packagesIn(const Selection &choices) const;
     int total(const Selection &choices, const std::function<int(const Choice &)> &count) const;
+
+    static void numberUpdates(QList<Choice> &choices);
+    static QSet<QString> differing(const QList<Choice> &choices, int update);
+    static QDate waitOver(const Choice &choice);
+    QList<int> buildsIn(Category category, int choice) const;
+    QString updateTitle(const Row &row) const;
 
     QHash<QString, bool> chosenBefore() const;
     Selection keeping(const QHash<QString, bool> &chosen) const;

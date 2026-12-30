@@ -1,0 +1,387 @@
+{
+  "format_version": 1,
+  "created": 1798196880,
+  "download_size": 423000000,
+  "packages": [
+    {
+      "name": "example-codec",
+      "version": "2.1-1",
+      "repository": "extra",
+      "build_date": 1797937680,
+      "download_size": 1000000,
+      "replaces": [],
+      "change": "upgrade",
+      "from": "2.0-1",
+      "status": "hold",
+      "reason": {
+        "kind": "reported_problem",
+        "problems": [
+          {
+            "title": "2.1-1: no sound after the update",
+            "link": "https://gitlab.archlinux.org/archlinux/packaging/packages/example-codec/-/issues/12"
+          }
+        ]
+      },
+      "may_be_picked": true,
+      "needs": [],
+      "also": [],
+      "size": 1000000,
+      "downloaded": false
+    },
+    {
+      "name": "example-library",
+      "version": "5.4-2",
+      "repository": "extra",
+      "build_date": 1797937680,
+      "download_size": 1000000,
+      "replaces": [],
+      "change": "upgrade",
+      "from": "5.3-1",
+      "status": "hold",
+      "reason": {
+        "kind": "reported_problem",
+        "problems": [
+          {
+            "title": "5.4-1 crashes at start",
+            "link": "https://gitlab.archlinux.org/archlinux/packaging/packages/example-library/-/issues/3"
+          },
+          {
+            "title": "Files are lost with 5.4-1",
+            "link": "https://gitlab.archlinux.org/archlinux/packaging/packages/example-library/-/issues/4"
+          }
+        ],
+        "qualifies": 1798628880
+      },
+      "may_be_picked": true,
+      "needs": [],
+      "also": [],
+      "size": 1000000,
+      "downloaded": false
+    },
+    {
+      "name": "example-renderer",
+      "version": "4.1-1",
+      "repository": "extra",
+      "build_date": 1797937680,
+      "download_size": 52000000,
+      "replaces": [],
+      "change": "upgrade",
+      "from": "4.0-1",
+      "status": "install",
+      "may_be_picked": true,
+      "needs": [
+        "nvidia-utils"
+      ],
+      "also": [],
+      "size": 52000000,
+      "downloaded": false
+    },
+    {
+      "name": "lib32-nvidia-utils",
+      "version": "625.10.02-1",
+      "repository": "cachyos-v3",
+      "build_date": 1797937680,
+      "download_size": 61000000,
+      "replaces": [],
+      "change": "upgrade",
+      "from": "620.70.06-1",
+      "status": "install",
+      "may_be_picked": true,
+      "needs": [
+        "nvidia-utils"
+      ],
+      "also": [],
+      "size": 61000000,
+      "downloaded": false
+    },
+    {
+      "name": "linux-cachyos",
+      "version": "7.3.11-1",
+      "repository": "cachyos-v3",
+      "build_date": 1797937680,
+      "download_size": 150000000,
+      "replaces": [],
+      "change": "upgrade",
+      "from": "7.3.6-1",
+      "status": "hold",
+      "reason": {
+        "kind": "new_boot_build",
+        "qualifies": 1799320080
+      },
+      "may_be_picked": true,
+      "needs": [
+        "lib32-nvidia-utils",
+        "linux-cachyos-headers",
+        "linux-cachyos-nvidia-open",
+        "nvidia-utils"
+      ],
+      "also": [],
+      "size": 150000000,
+      "downloaded": false
+    },
+    {
+      "name": "linux-cachyos-headers",
+      "version": "7.3.11-1",
+      "repository": "cachyos-v3",
+      "build_date": 1797937680,
+      "download_size": 29000000,
+      "replaces": [],
+      "change": "upgrade",
+      "from": "7.3.6-1",
+      "status": "hold",
+      "reason": {
+        "kind": "same_source",
+        "waits_for": "linux-cachyos"
+      },
+      "may_be_picked": true,
+      "needs": [
+        "linux-cachyos"
+      ],
+      "also": [],
+      "size": 29000000,
+      "downloaded": false
+    },
+    {
+      "name": "linux-cachyos-nvidia-open",
+      "version": "7.3.11-1",
+      "repository": "cachyos-v3",
+      "build_date": 1797937680,
+      "download_size": 41000000,
+      "replaces": [],
+      "change": "upgrade",
+      "from": "7.3.6-1",
+      "status": "hold",
+      "reason": {
+        "kind": "same_source",
+        "waits_for": "linux-cachyos"
+      },
+      "may_be_picked": true,
+      "needs": [
+        "linux-cachyos",
+        "nvidia-utils"
+      ],
+      "also": [],
+      "size": 41000000,
+      "downloaded": false
+    },
+    {
+      "name": "nvidia-utils",
+      "version": "625.10.02-1",
+      "repository": "cachyos-v3",
+      "build_date": 1797937680,
+      "download_size": 310000000,
+      "replaces": [],
+      "change": "upgrade",
+      "from": "620.70.06-1",
+      "status": "install",
+      "may_be_picked": true,
+      "needs": [
+        "lib32-nvidia-utils",
+        "linux-cachyos",
+        "linux-cachyos-nvidia-open"
+      ],
+      "also": [],
+      "size": 310000000,
+      "downloaded": false
+    }
+  ],
+  "archived": [
+    {
+      "name": "linux-cachyos",
+      "version": "7.3.8-1",
+      "repository": "cachyos",
+      "published": 1796900880,
+      "url": "https://archive.cachyos.org/archive/cachyos/linux-cachyos-7.3.8-1-x86_64_v3.pkg.tar.zst",
+      "size": 158400000,
+      "downloaded": true,
+      "fits": [
+        "nvidia-utils=625.10.02"
+      ],
+      "offered_waits": {
+        "kind": "new_boot_build",
+        "qualifies": 1799320080
+      },
+      "with": [
+        "linux-cachyos-headers",
+        "linux-cachyos-nvidia-open",
+        "nvidia-utils",
+        "lib32-nvidia-utils"
+      ]
+    },
+    {
+      "name": "linux-cachyos-headers",
+      "version": "7.3.8-1",
+      "repository": "cachyos",
+      "published": 1796900880,
+      "url": "https://archive.cachyos.org/archive/cachyos/linux-cachyos-headers-7.3.8-1-x86_64_v3.pkg.tar.zst",
+      "size": 29000000,
+      "downloaded": true,
+      "fits": [
+        "nvidia-utils=625.10.02"
+      ],
+      "offered_waits": {
+        "kind": "same_source",
+        "waits_for": "linux-cachyos"
+      },
+      "with": [
+        "linux-cachyos",
+        "linux-cachyos-nvidia-open",
+        "nvidia-utils",
+        "lib32-nvidia-utils"
+      ]
+    },
+    {
+      "name": "linux-cachyos-nvidia-open",
+      "version": "7.3.8-1",
+      "repository": "cachyos",
+      "published": 1796900880,
+      "url": "https://archive.cachyos.org/archive/cachyos/linux-cachyos-nvidia-open-7.3.8-1-x86_64_v3.pkg.tar.zst",
+      "size": 41000000,
+      "downloaded": true,
+      "fits": [
+        "nvidia-utils=625.10.02"
+      ],
+      "offered_waits": {
+        "kind": "same_source",
+        "waits_for": "linux-cachyos"
+      },
+      "with": [
+        "linux-cachyos",
+        "linux-cachyos-headers",
+        "nvidia-utils",
+        "lib32-nvidia-utils"
+      ]
+    }
+  ],
+  "upcoming": [
+    {
+      "qualifies": 1798542480,
+      "builds": [
+        {
+          "name": "linux-cachyos",
+          "version": "7.3.9-1",
+          "repository": "cachyos",
+          "published": 1797332880,
+          "url": "https://archive.cachyos.org/archive/cachyos/linux-cachyos-7.3.9-1-x86_64_v3.pkg.tar.zst",
+          "size": 158400000,
+          "downloaded": true,
+          "reason": {
+            "kind": "new_boot_build",
+            "qualifies": 1798542480
+          },
+          "fits": [
+            "nvidia-utils=625.10.02"
+          ]
+        },
+        {
+          "name": "linux-cachyos-headers",
+          "version": "7.3.9-1",
+          "repository": "cachyos",
+          "published": 1797332880,
+          "url": "https://archive.cachyos.org/archive/cachyos/linux-cachyos-headers-7.3.9-1-x86_64_v3.pkg.tar.zst",
+          "size": 29000000,
+          "downloaded": true,
+          "reason": {
+            "kind": "same_source",
+            "waits_for": "linux-cachyos"
+          },
+          "fits": [
+            "nvidia-utils=625.10.02"
+          ]
+        },
+        {
+          "name": "linux-cachyos-nvidia-open",
+          "version": "7.3.9-1",
+          "repository": "cachyos",
+          "published": 1797332880,
+          "url": "https://archive.cachyos.org/archive/cachyos/linux-cachyos-nvidia-open-7.3.9-1-x86_64_v3.pkg.tar.zst",
+          "size": 41000000,
+          "downloaded": true,
+          "reason": {
+            "kind": "same_source",
+            "waits_for": "linux-cachyos"
+          },
+          "fits": [
+            "nvidia-utils=625.10.02"
+          ]
+        }
+      ],
+      "with": [
+        "lib32-nvidia-utils",
+        "nvidia-utils"
+      ]
+    },
+    {
+      "qualifies": 1798974480,
+      "builds": [
+        {
+          "name": "linux-cachyos",
+          "version": "7.3.10-2",
+          "repository": "cachyos",
+          "published": 1797764880,
+          "url": "https://archive.cachyos.org/archive/cachyos/linux-cachyos-7.3.10-2-x86_64_v3.pkg.tar.zst",
+          "size": 158400000,
+          "downloaded": true,
+          "reason": {
+            "kind": "new_boot_build",
+            "qualifies": 1798974480
+          },
+          "fits": [
+            "nvidia-utils=625.10.02"
+          ]
+        },
+        {
+          "name": "linux-cachyos-headers",
+          "version": "7.3.10-2",
+          "repository": "cachyos",
+          "published": 1797764880,
+          "url": "https://archive.cachyos.org/archive/cachyos/linux-cachyos-headers-7.3.10-2-x86_64_v3.pkg.tar.zst",
+          "size": 29000000,
+          "downloaded": true,
+          "reason": {
+            "kind": "same_source",
+            "waits_for": "linux-cachyos"
+          },
+          "fits": [
+            "nvidia-utils=625.10.02"
+          ]
+        },
+        {
+          "name": "linux-cachyos-nvidia-open",
+          "version": "7.3.10-2",
+          "repository": "cachyos",
+          "published": 1797764880,
+          "url": "https://archive.cachyos.org/archive/cachyos/linux-cachyos-nvidia-open-7.3.10-2-x86_64_v3.pkg.tar.zst",
+          "size": 41000000,
+          "downloaded": true,
+          "reason": {
+            "kind": "same_source",
+            "waits_for": "linux-cachyos"
+          },
+          "fits": [
+            "nvidia-utils=625.10.02"
+          ]
+        }
+      ],
+      "with": [
+        "lib32-nvidia-utils",
+        "nvidia-utils"
+      ]
+    }
+  ],
+  "sets": [
+    {
+      "name": null,
+      "packages": [
+        "lib32-nvidia-utils",
+        "linux-cachyos",
+        "linux-cachyos-headers",
+        "linux-cachyos-nvidia-open",
+        "nvidia-utils"
+      ]
+    }
+  ],
+  "warnings": [
+    "linux-cachyos 7.3.8-1 installs without waiting, as it fixes a security flaw known to be used in attacks: CVE-2026-0001."
+  ]
+}

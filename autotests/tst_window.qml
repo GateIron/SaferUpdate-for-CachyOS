@@ -221,7 +221,7 @@ TestCase {
         verify(item("consequences").visible);
         verify(item("malwareWarning").visible);
         verify(item("skipWarning").visible);
-        compare(item("allDetail").text, "10 of 15 selected");
+        compare(item("allDetail").text, "10 of 14 selected");
         compare(box("example-app-bin").checkState, Qt.Checked);
         compare(box("qt6").checkState, Qt.Checked);
         compare(item("malwareWarning").text, "1 selected AUR update has traits associated with an increased risk of malware, and has not completed its validation period. Waiting for validation reduces the risk of malware.");

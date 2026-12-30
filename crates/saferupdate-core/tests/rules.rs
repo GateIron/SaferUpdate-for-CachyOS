@@ -2205,3 +2205,59 @@ fn with_nothing_to_install_the_news_is_not_read() {
     assert_eq!(plan.news(), []);
     assert_eq!(recorded.news.reads, 0);
 }
+
+/// The older builds have waited their days, or will, and fit.
+#[test]
+fn what_pacman_ignores_takes_no_older_build() {
+    let machine = nvidia_machine("625.10.01-1", "625.10.01");
+    let plan = |ignored: &[&str]| {
+        let machine = ignored
+            .iter()
+            .fold(machine.clone(), |machine, name| machine.ignoring(name));
+        let mut recorded = Recorded::new()
+            .archived(KERNEL_REPO, "linux-a", "7.3.8-2", days_ago(16), &[])
+            .archived(KERNEL_REPO, "linux-a-headers", "7.3.8-2", days_ago(16), &[])
+            .archived(
+                KERNEL_REPO,
+                "linux-a-nvidia",
+                "7.3.8-2",
+                days_ago(16),
+                &["linux-a=7.3.8-2", "nvidia-utils=620.85.02"],
+            );
+        machine.plan_with(&Rules::default(), &mut recorded)
+    };
+    let older = |plan: &Plan| {
+        let builds = plan.archived().iter().map(|entry| &entry.build);
+        let waiting = plan.upcoming().iter().flat_map(|group| &group.builds);
+        builds
+            .chain(waiting.map(|entry| &entry.build))
+            .filter(|build| build.name.starts_with("linux-a"))
+            .count()
+    };
+
+    assert_ne!(older(&plan(&[])), 0);
+    for ignored in ["linux-a", "linux-a-nvidia"] {
+        let plan = plan(&[ignored]);
+        assert_eq!(older(&plan), 0, "{ignored}");
+        assert_eq!(holds(&plan, ignored), &HoldReason::Ignored);
+    }
+}
+
+#[test]
+fn the_rest_waits_for_a_new_glibc_that_is_ignored_and_not_for_an_old_one() {
+    let machine = |age| {
+        Machine::new()
+            .installed([pkg("glibc", "2.44-1"), pkg("editor", "1-1")])
+            .repo(
+                "core",
+                [
+                    pkg("glibc", "2.45-1").built(days_ago(age)),
+                    pkg("editor", "2-1"),
+                ],
+            )
+            .ignoring("glibc")
+    };
+
+    holds(&machine(1).plan(), "editor");
+    installs(&machine(40).plan(), "editor");
+}

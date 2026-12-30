@@ -54,7 +54,7 @@ impl Fixes {
         let known = source.known_flaws();
         warnings.extend(known.missing.iter().map(|missing| {
             format!(
-                "The security fixes could not be updated, and the last ones read count: {missing}"
+                "The security fixes could not be updated. Only those read before count: {missing}"
             )
         }));
         Self(known)

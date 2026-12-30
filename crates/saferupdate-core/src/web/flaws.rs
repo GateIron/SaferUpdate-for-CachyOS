@@ -195,6 +195,10 @@ fn parse_tracker(
         .into_iter()
         .filter_map(|entry| {
             let attacked = entry.issues.iter().find(|id| exploited.contains(*id));
+            let fixed = entry.fixed.as_ref()?;
+            if !is_version(&entry.affected) || !is_version(fixed) {
+                return None;
+            }
             let id = attacked.or_else(|| {
                 entry
                     .issues
@@ -206,7 +210,7 @@ fn parse_tracker(
                 exploited: attacked.is_some(),
                 packages: entry.packages.clone(),
                 affected: entry.affected.clone(),
-                fixed: entry.fixed.clone()?,
+                fixed: fixed.clone(),
             })
         })
         .collect())
@@ -262,8 +266,14 @@ fn parse_record(body: &[u8]) -> Result<Option<Vec<KernelRange>>, serde_json::Err
                 };
                 (range.version, before)
             })
+            .filter(|(from, before)| is_version(from) && before.as_deref().is_none_or(is_version))
             .collect()
     }))
+}
+
+/// Whether `text` can be compared as a version: `vercmp` panics on a NUL.
+fn is_version(text: &str) -> bool {
+    !text.contains(char::is_control)
 }
 
 /// The first version after all that `last` takes in: `6.13` after `6.12.*`,
@@ -367,5 +377,20 @@ mod tests {
         assert_eq!(after("6.*").as_deref(), Some("7"));
         assert_eq!(after("6.12.4").as_deref(), Some("6.12.4.0"));
         assert_eq!(after("*"), None);
+    }
+
+    #[test]
+    fn what_cannot_be_compared_as_a_version_is_left_out() {
+        let entry = |affected: &str| {
+            format!(
+                r#"{{"packages": ["a"], "severity": "High", "affected": "{affected}", "fixed": "2-1", "issues": ["CVE-1"]}}"#
+            )
+        };
+        let body = format!("[{}, {}]", entry(r"1\u0000-1"), entry("1-1"));
+
+        let flaws = parse_tracker(body.as_bytes(), &["High".to_owned()], &BTreeSet::new()).unwrap();
+
+        assert_eq!(flaws.len(), 1);
+        assert_eq!(flaws[0].affected, "1-1");
     }
 }

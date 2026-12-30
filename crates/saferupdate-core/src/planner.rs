@@ -505,6 +505,7 @@ impl<M: PackageManager> Planning<'_, '_, M> {
     fn settle(&mut self, choice: &Choice) -> Result<Settled, Error> {
         let updates = &self.found.updates;
         let mut held = self.found.held.clone();
+        held.extend(ignored(self.offers, self.manager));
         if let Choice::Picked { rest, .. } = choice {
             for (name, reason) in rest {
                 held.entry(name.clone()).or_insert_with(|| reason.clone());
@@ -1076,6 +1077,18 @@ struct Resolution {
     asked: BTreeMap<String, HoldReason>,
 }
 
+/// The packages of `offers` that pacman's configuration ignores, which wait.
+fn ignored(
+    offers: &[Offer],
+    manager: &impl PackageManager,
+) -> impl Iterator<Item = (String, HoldReason)> {
+    offers
+        .iter()
+        .map(|offer| &offer.package.name)
+        .filter(|name| manager.ignores(name))
+        .map(|name| (name.clone(), HoldReason::Ignored))
+}
+
 impl Resolution {
     /// Starts from what the rules hold, and what pacman's configuration
     /// ignores, which stands over any rule.
@@ -1092,12 +1105,7 @@ impl Resolution {
             .iter()
             .map(|offer| (offer.package.name.clone(), offer.package.version.clone()))
             .collect();
-        for offer in offers
-            .iter()
-            .filter(|offer| manager.ignores(&offer.package.name))
-        {
-            holds.insert(offer.package.name.clone(), HoldReason::Ignored);
-        }
+        holds.extend(ignored(offers, manager));
         Self {
             pending,
             versions,

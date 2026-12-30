@@ -8,7 +8,7 @@ mod support;
 
 use saferupdate_core::plan::{HoldReason, Plan};
 use saferupdate_core::rules::Rules;
-use support::{Machine, Pkg, Recorded, days_ago, holds, installs, pkg};
+use support::{Machine, Pkg, Recorded, days_ago, holds, installs, pkg, rules_with};
 
 const DAY: i64 = 86_400;
 const REPO: &str = "cachyos-v3";
@@ -223,5 +223,86 @@ fn flaws_that_cannot_be_updated_are_a_warning_and_the_last_ones_count() {
     let plan = plan(&machine(0), &mut recorded);
 
     installs(&plan, "linux-a");
-    assert!(plan.warnings()[0].contains("the last ones read count"));
+    assert!(plan.warnings()[0].contains("Only those read before count"));
+}
+
+/// Whether the build offered has a report is not known.
+#[test]
+fn a_kernel_that_fixes_a_flaw_waits_while_the_tracker_cannot_be_read() {
+    let serious = || Recorded::new().flaw(FLAW, false, "linux", "4.14.1-1", "7.4.1.arch1-1");
+    let waits = |age, recorded: Recorded| {
+        let plan = plan(&machine(age), &mut recorded.tracker_down());
+        holds(&plan, "linux-a").clone()
+    };
+
+    assert!(matches!(
+        waits(8, serious()),
+        HoldReason::UncheckedBootBuild { .. }
+    ));
+    assert!(matches!(
+        waits(3, serious()),
+        HoldReason::NewBootBuild { qualifies } if qualifies == days_ago(3) + 7 * DAY
+    ));
+    waits(0, Recorded::new().kernel_flaw(FLAW, &FIXED));
+}
+
+/// The driver's wait is over, and the one build of the other kernel that fits
+/// it is a day old and has no fix.
+#[test]
+fn a_fix_brings_no_new_build_that_it_does_not_need() {
+    let driver = |version: &str, age| pkg("nvidia-utils", version).built(days_ago(age));
+    let machine = Machine::new()
+        .installed(kernel("linux-a", "7.3.8-1", None, 90))
+        .installed(kernel("linux-b", "6.18.1-1", Some("620.85.02"), 90))
+        .installed([driver("620.85.02-1", 90)])
+        .repo(
+            REPO,
+            offered(kernel("linux-a", "7.4.2-1", None, 0))
+                .chain(offered(kernel("linux-b", "6.18.2-1", Some("625.10.02"), 1)))
+                .chain([driver("625.10.02-1", 20)]),
+        );
+
+    let plan = plan(
+        &machine,
+        &mut Recorded::new().kernel_flaw(FLAW, &[("7.4.1", None)]),
+    );
+
+    installs(&plan, "linux-a");
+    for name in ["linux-b", "linux-b-nvidia", "nvidia-utils"] {
+        holds(&plan, name);
+    }
+}
+
+#[test]
+fn a_fix_that_is_ignored_waits() {
+    let mut recorded = Recorded::new().kernel_flaw(FLAW, &FIXED).archived(
+        REPO,
+        "linux-a",
+        "7.4.1-1",
+        days_ago(16),
+        &[],
+    );
+
+    let plan = plan(&machine(0).ignoring("linux-a"), &mut recorded);
+
+    assert_eq!(holds(&plan, "linux-a"), &HoldReason::Ignored);
+    assert_eq!(taken(&plan), []);
+    assert_eq!(plan.warnings(), [""; 0]);
+}
+
+#[test]
+fn a_fix_waits_as_its_new_series_does_when_it_starts_the_machine_too() {
+    let machine = Machine::new()
+        .installed([pkg("systemd", "262-1")])
+        .repo("core", [pkg("systemd", "263-1").built(days_ago(16))]);
+    let rules = rules_with(
+        "[releases]\nseries_wait_days = 30\n[boot]\npackages = [\"nvidia-utils\", \"systemd\"]\n",
+    );
+
+    let plan = machine.plan_with(&rules, &mut Recorded::new());
+
+    assert_eq!(
+        holds(&plan, "systemd").waited_out(),
+        Some(days_ago(16) + 30 * DAY)
+    );
 }

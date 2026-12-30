@@ -38,7 +38,7 @@ const TITLE: &str = "linux-firmware-atheros 20261224 wifi fails to initialize";
 
 /// The report about it, opened two days ago.
 fn reported() -> Recorded {
-    let text = "ath11k_pci fails to load its firmware";
+    let text = "ath11k_pci fails to load its firmware\n* config and/or log files:";
     Recorded::new().reported("linux-firmware", TITLE, text, days_ago(2))
 }
 
@@ -97,6 +97,9 @@ fn a_build_made_since_waits_when_nothing_says_it_fixes_the_problem() {
     // Of another part, and not a fix.
     waits(reported().changed("20261224-2: Fix amdgpu firmware", days_ago(1)));
     waits(reported().changed("20261224-2: Update ath11k", days_ago(1)));
+    // Of a word in its text alone, as any form or log has.
+    waits(reported().changed("20261224-2: Fix license files", days_ago(1)));
+    waits(reported().changed("20261224-2: Fix the order they load in", days_ago(1)));
     // Before the report, and after the build.
     waits(reported().changed("Revert ath11k update", days_ago(3)));
     waits(reported().changed("Revert ath11k update", days_ago(0)));
@@ -312,7 +315,7 @@ fn reports_that_cannot_be_updated_are_a_warning_and_the_last_ones_count() {
     );
 
     assert_eq!(problems(&plan).0, [TITLE]);
-    assert!(plan.warnings()[0].contains("the last ones read count"));
+    assert!(plan.warnings()[0].contains("Only those read before count"));
 }
 
 #[test]
@@ -330,4 +333,69 @@ fn skipping_the_waits_does_not_let_a_reported_build_through() {
     );
 
     assert_eq!(problems(&plan).0, [TITLE]);
+}
+
+/// As a report does that says which version works.
+#[test]
+fn a_report_that_also_names_the_version_installed_counts() {
+    let about = |lines: &[&str]| {
+        Recorded::new()
+            .reported("linux-firmware", "wifi is gone", "", days_ago(2))
+            .about_versions(lines)
+    };
+    let both = || about(&["20261224-1 (fails), 20261110-1 (works)"]);
+
+    let rebuilt = plan(&firmware("20261224-2", days_ago(1)), &mut both());
+    let later = plan(&firmware("20270105-1", days_ago(1)), &mut both());
+
+    assert_eq!(problems(&rebuilt), (vec!["wifi is gone"], None));
+    assert_eq!(problems(&later).1, Some(days_ago(1) + 7 * DAY));
+}
+
+#[test]
+fn a_report_about_the_build_installed_does_not_hold_the_next() {
+    let mut recorded = Recorded::new().reported(
+        "linux-firmware",
+        "wifi drops with 20261110-1",
+        "",
+        days_ago(2),
+    );
+
+    let plan = plan(&firmware("20261110-2", days_ago(1)), &mut recorded);
+
+    installs(&plan, "linux-firmware-atheros");
+}
+
+/// CachyOS builds Arch's package again some days after Arch does.
+#[test]
+fn a_report_that_names_no_version_is_about_what_cachyos_builds_soon_after() {
+    let machine = |published| {
+        Machine::new().installed([pkg("rabbitmq", "4.2-1")]).repo(
+            "cachyos-extra-v3",
+            [pkg("rabbitmq", "4.3.1-1.1").published(published)],
+        )
+    };
+    let mut recorded = Recorded::new().reported("rabbitmq", "it crashes", "", days_ago(9));
+
+    let soon = plan(&machine(days_ago(8)), &mut recorded);
+    let later = plan(&machine(days_ago(1)), &mut recorded);
+    let mut recorded = recorded.changed("4.3.1-1: Fix #1", days_ago(8));
+    let fixed = plan(&machine(days_ago(8)), &mut recorded);
+
+    assert!(matches!(
+        holds(&soon, "rabbitmq"),
+        HoldReason::ReportedProblem { .. }
+    ));
+    installs(&later, "rabbitmq");
+    installs(&fixed, "rabbitmq");
+}
+
+#[test]
+fn a_nul_in_a_report_does_not_stop_the_check() {
+    let mut recorded =
+        Recorded::new().reported("linux-firmware", "20261224\0 fails", "", days_ago(2));
+
+    let plan = plan(&firmware("20261224-1", days_ago(3)), &mut recorded);
+
+    assert_eq!(problems(&plan).0, ["20261224\0 fails"]);
 }

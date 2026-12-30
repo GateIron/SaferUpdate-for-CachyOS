@@ -40,7 +40,7 @@ use crate::kept::{Kept, KeptBuild};
 use crate::offered::FirstOffered;
 use crate::plan::{ArchivedBuild, HoldReason, Upcoming};
 use crate::planner::Replacement;
-use crate::sources::{News, NewsItem, Sources};
+use crate::sources::{News, NewsItem, Sources, Unavailable};
 use boot::BootRules;
 use flaws::Fixes;
 use graph::Keeps;
@@ -216,6 +216,18 @@ pub(crate) struct Decisions {
     pub upcoming: Vec<Upcoming>,
     /// What could not be checked.
     pub warnings: Vec<String>,
+}
+
+impl Decisions {
+    /// What waits, with no older build to install.
+    fn none_older(holds: BTreeMap<String, HoldReason>, warnings: Vec<String>) -> Self {
+        Self {
+            holds,
+            archived: Vec::new(),
+            upcoming: Vec::new(),
+            warnings,
+        }
+    }
 }
 
 impl Rules {
@@ -536,7 +548,12 @@ impl Rules {
         deciding: Deciding<'_>,
     ) -> Decisions {
         let now = self.counted_to(now);
-        let mut holds = held.clone();
+        // What is ignored still has the rest wait for it while it is new, so
+        // it is judged as the others are before its own reason stands.
+        let (ignored, mut holds): (BTreeMap<_, _>, BTreeMap<_, _>) = held
+            .clone()
+            .into_iter()
+            .partition(|(_, reason)| *reason == HoldReason::Ignored);
         let mut warnings: Vec<String> = self
             .unrecognized
             .iter()
@@ -552,12 +569,7 @@ impl Rules {
                 title: item.title.clone(),
                 link: item.link.clone(),
             });
-            return Decisions {
-                holds,
-                archived: Vec::new(),
-                upcoming: Vec::new(),
-                warnings,
-            };
+            return Decisions::none_older(holds, warnings);
         }
         let issues = self.boot.read_tracker(graph, sources.tracker);
         self.nvidia
@@ -574,7 +586,8 @@ impl Rules {
             .into_iter()
             .partition(|(name, _)| held.contains_key(name));
         holds = given;
-        self.hurry(graph, &fixes, offered, now, &mut own, &mut warnings);
+        let unread = issues.as_ref().and_then(|issues| issues.as_ref().err());
+        self.hurry(graph, &fixes, unread, offered, now, &mut own, &mut warnings);
         holds.append(&mut own);
         let problems = self
             .reports
@@ -588,25 +601,16 @@ impl Rules {
             graph.hold_all(&mut holds, |_| HoldReason::EverythingWaits {
                 waits_for: foundation.clone(),
             });
-            return Decisions {
-                holds,
-                archived: Vec::new(),
-                upcoming: Vec::new(),
-                warnings,
-            };
+            return Decisions::none_older(holds, warnings);
         }
+        holds.extend(ignored);
         let expand = |holds: &mut BTreeMap<String, HoldReason>, keeps: &Keeps<'_>| {
             self.expand(graph, holds, keeps, deciding.ties());
         };
         let Some(Ok(issues)) = &issues else {
             // Without the tracker, no build can be shown to have no report.
             expand(&mut holds, &Keeps::new());
-            return Decisions {
-                holds,
-                archived: Vec::new(),
-                upcoming: Vec::new(),
-                warnings,
-            };
+            return Decisions::none_older(holds, warnings);
         };
         let decisions = self.boot.walk_back(
             graph,
@@ -636,11 +640,14 @@ impl Rules {
     /// Ends in `holds` the waits for time of what fixes a flaw under attack,
     /// and shortens those of what starts the machine and fixes a serious one.
     /// What starts the machine and fixes one under attack waits on: the
-    /// walkback finds the build that fixes it and fits.
+    /// walkback finds the build that fixes it and fits. Nor does it install
+    /// while the tracker is `unread`.
+    #[expect(clippy::too_many_arguments, reason = "each is read from elsewhere")]
     fn hurry(
         &self,
         graph: &Graph<'_>,
         fixes: &Fixes,
+        unread: Option<&Unavailable>,
         offered: &FirstOffered,
         now: i64,
         holds: &mut BTreeMap<String, HoldReason>,
@@ -649,16 +656,30 @@ impl Rules {
         for node in graph.nodes() {
             let name = node.name();
             let version = &node.offer().package.version;
-            if holds.get(name).and_then(HoldReason::waited_out).is_none() {
+            let Some(reason) = holds.get_mut(name) else {
+                continue;
+            };
+            if reason.waited_out().is_none() {
                 continue;
             }
             if self.boot.starts_machine(node) {
+                let HoldReason::NewBootBuild { qualifies } = reason else {
+                    continue;
+                };
                 let since = offered.since(name, version).unwrap_or(now);
-                let qualifies = self.boot.ready(node, version, since, offered, fixes);
-                if qualifies <= now {
-                    holds.remove(name);
-                } else {
-                    holds.insert(name.to_owned(), HoldReason::NewBootBuild { qualifies });
+                *qualifies = self.boot.ready(node, version, since, offered, fixes);
+                if *qualifies > now {
+                    continue;
+                }
+                match unread {
+                    None => {
+                        holds.remove(name);
+                    }
+                    Some(unavailable) => {
+                        *reason = HoldReason::UncheckedBootBuild {
+                            readable_from: unavailable.readable_from,
+                        };
+                    }
                 }
             } else if let Some(flaw) = fixes.under_attack(node, version) {
                 holds.remove(name);

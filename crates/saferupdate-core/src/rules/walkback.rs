@@ -170,8 +170,8 @@ impl BootRules {
     }
 
     /// The boot packages that wait, each with the packages built from the
-    /// same source: the packages named first, in that order, then the
-    /// kernels.
+    /// same source, unless one of them is ignored: the packages named first,
+    /// in that order, then the kernels.
     fn units<'g>(
         &self,
         graph: &'g Graph<'g>,
@@ -200,9 +200,10 @@ impl BootRules {
             .filter(|leader| bases.insert(&leader.offer().relations.base))
             .map(|leader| graph.built_together(leader))
             .filter(|members| {
-                members
-                    .iter()
-                    .all(|member| holds.contains_key(member.name()))
+                members.iter().all(|member| {
+                    let reason = holds.get(member.name());
+                    reason.is_some_and(|reason| *reason != HoldReason::Ignored)
+                })
             })
             .collect()
     }
@@ -340,12 +341,7 @@ impl BootRules {
                 .iter()
                 .any(|member| holds.get(member.name()) == Some(&HoldReason::Ignored))
         };
-        let units: Vec<Vec<&Node<'_>>> = self
-            .units(graph, holds)
-            .into_iter()
-            .filter(|members| !ignored(members))
-            .collect();
-        let waiting: Vec<&Node<'_>> = units.into_iter().flatten().collect();
+        let waiting: Vec<&Node<'_>> = self.units(graph, holds).into_iter().flatten().collect();
         let mut worth: BTreeMap<&str, &Node<'_>> =
             waiting.iter().map(|node| (node.name(), *node)).collect();
         for node in graph.nodes() {
@@ -478,7 +474,8 @@ struct Walk<'w, E> {
 impl<'w, E: Fn(&mut BTreeMap<String, HoldReason>, &Keeps<'_>)> Walk<'w, E> {
     /// What the rules decide now. What fixes a flaw under attack comes first,
     /// all of it or else one at a time, and then the builds whose waits are
-    /// over.
+    /// over. Another build installs before its wait is over only when no fix
+    /// fits without one.
     fn decide_now(&self, units: &[Unit<'w>], builds: &mut ArchivedBuilds<'_>) -> Decisions {
         let urgent: Vec<usize> = (0..units.len())
             .filter(|&at| !units[at].fixing(self.now).is_empty())
@@ -486,7 +483,11 @@ impl<'w, E: Fn(&mut BTreeMap<String, HoldReason>, &Keeps<'_>)> Walk<'w, E> {
         let each = urgent.iter().map(|&at| vec![at]);
         let each = each.filter(|_| urgent.len() > 1);
         let all = (!urgent.is_empty()).then(|| urgent.clone());
-        for hurried in all.into_iter().chain(each) {
+        let hurried: Vec<Vec<usize>> = all.into_iter().chain(each).collect();
+        let tries = hurried
+            .iter()
+            .flat_map(|hurried| [(hurried, false), (hurried, true)]);
+        for (hurried, may_be_early) in tries {
             let choices: Vec<Vec<&Choice>> = units
                 .iter()
                 .enumerate()
@@ -494,7 +495,8 @@ impl<'w, E: Fn(&mut BTreeMap<String, HoldReason>, &Keeps<'_>)> Walk<'w, E> {
                     if hurried.contains(&at) {
                         return unit.fixing(self.now);
                     }
-                    let early = unit.early(self.now).map(|candidate| &candidate.choice);
+                    let early = unit.early(self.now).filter(|_| may_be_early);
+                    let early = early.map(|candidate| &candidate.choice);
                     unit.choices(self.now).into_iter().chain(early).collect()
                 })
                 .collect();
@@ -515,12 +517,7 @@ impl<'w, E: Fn(&mut BTreeMap<String, HoldReason>, &Keeps<'_>)> Walk<'w, E> {
             return decisions;
         }
         self.decide_at(self.now, units, builds)
-            .unwrap_or_else(|| Decisions {
-                holds: self.decided.clone(),
-                archived: Vec::new(),
-                upcoming: Vec::new(),
-                warnings: Vec::new(),
-            })
+            .unwrap_or_else(|| Decisions::none_older(self.decided.clone(), Vec::new()))
     }
 
     /// What the rules decide with the builds whose waits are over at `now`,

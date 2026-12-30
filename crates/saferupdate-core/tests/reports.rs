@@ -1,0 +1,333 @@
+// SPDX-FileCopyrightText: 2026 GateIron, LLC
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The report rule on small made-up machines: which builds a problem
+//! reported to Arch or to CachyOS holds, and for how long.
+
+mod support;
+
+use saferupdate_core::kept::Kept;
+use saferupdate_core::plan::{HoldReason, Plan};
+use saferupdate_core::planner::Local;
+use saferupdate_core::rules::Rules;
+use support::{Machine, Recorded, days_ago, holds, installs, pkg};
+
+const DAY: i64 = 86_400;
+
+/// The Wi-Fi firmware, installed at 20261110-1 and offered at `version`, out
+/// since `published`, with a tool that needs neither.
+fn firmware(version: &str, published: i64) -> Machine {
+    let base = "linux-firmware";
+    Machine::new()
+        .installed([
+            pkg("linux-firmware-atheros", "20261110-1").base(base),
+            pkg("editor", "1-1"),
+        ])
+        .repo(
+            "core",
+            [
+                pkg("linux-firmware-atheros", version)
+                    .base(base)
+                    .published(published),
+                pkg("editor", "2-1"),
+            ],
+        )
+}
+
+const TITLE: &str = "linux-firmware-atheros 20261224 wifi fails to initialize";
+
+/// The report about it, opened two days ago.
+fn reported() -> Recorded {
+    let text = "ath11k_pci fails to load its firmware";
+    Recorded::new().reported("linux-firmware", TITLE, text, days_ago(2))
+}
+
+fn plan(machine: &Machine, recorded: &mut Recorded) -> Plan {
+    machine.plan_with(&Rules::default(), recorded)
+}
+
+/// The titles of the problems the firmware waits for, and until when.
+fn problems(plan: &Plan) -> (Vec<&str>, Option<i64>) {
+    match holds(plan, "linux-firmware-atheros") {
+        HoldReason::ReportedProblem {
+            problems,
+            qualifies,
+        } => {
+            let titles = problems.iter().map(|problem| problem.title.as_str());
+            (titles.collect(), *qualifies)
+        }
+        other => panic!("it waits because {other}"),
+    }
+}
+
+#[test]
+fn a_build_with_a_serious_report_waits_and_the_rest_installs() {
+    let plan = plan(&firmware("20261224-1", days_ago(3)), &mut reported());
+
+    assert_eq!(problems(&plan), (vec![TITLE], None));
+    installs(&plan, "editor");
+}
+
+#[test]
+fn a_build_made_since_that_says_it_fixes_the_problem_installs() {
+    let machine = firmware("20261224-2", days_ago(1));
+    let fixed = "20261224-2: Revert ath11k update";
+
+    installs(
+        &plan(&machine, &mut reported().changed(fixed, days_ago(1))),
+        "linux-firmware-atheros",
+    );
+    installs(
+        &plan(
+            &machine,
+            &mut reported().changed("New release, closes #1", days_ago(1)),
+        ),
+        "linux-firmware-atheros",
+    );
+}
+
+#[test]
+fn a_build_made_since_waits_when_nothing_says_it_fixes_the_problem() {
+    let machine = firmware("20261224-2", days_ago(1));
+    let waits = |mut recorded: Recorded| {
+        assert_eq!(problems(&plan(&machine, &mut recorded)).0, [TITLE]);
+    };
+
+    waits(reported());
+    // Of another part, and not a fix.
+    waits(reported().changed("20261224-2: Fix amdgpu firmware", days_ago(1)));
+    waits(reported().changed("20261224-2: Update ath11k", days_ago(1)));
+    // Before the report, and after the build.
+    waits(reported().changed("Revert ath11k update", days_ago(3)));
+    waits(reported().changed("Revert ath11k update", days_ago(0)));
+}
+
+#[test]
+fn a_build_made_since_waits_while_its_changes_cannot_be_read() {
+    let machine = firmware("20261224-2", days_ago(1));
+
+    let plan = plan(&machine, &mut reported().changes_down());
+
+    assert_eq!(problems(&plan).0, [TITLE]);
+    assert!(plan.warnings()[0].contains("could not be checked"));
+}
+
+/// CachyOS made it itself, and Arch's fix may not be in it, whatever Arch
+/// made from the same source.
+#[test]
+fn a_build_cachyos_made_itself_waits_until_the_report_closes() {
+    let part = |name: &str, version: &str| {
+        pkg(name, version)
+            .base("linux-firmware")
+            .published(days_ago(1))
+    };
+    let [atheros, intel] = ["linux-firmware-atheros", "linux-firmware-intel"];
+    let machine = Machine::new()
+        .installed([atheros, intel].map(|name| part(name, "20261110-1")))
+        .repo("cachyos", [part(atheros, "20261224-2")])
+        .repo("core", [part(intel, "20261224-2")]);
+    let fixed = "20261224-2: Revert ath11k update";
+
+    let plan = plan(&machine, &mut reported().changed(fixed, days_ago(1)));
+
+    assert_eq!(problems(&plan).0, [TITLE]);
+}
+
+#[test]
+fn of_what_is_built_from_the_same_source_the_one_named_is_reported() {
+    let parts = |version: &str| {
+        ["linux-firmware-atheros", "linux-firmware-intel"].map(|name| {
+            pkg(name, version)
+                .base("linux-firmware")
+                .published(days_ago(3))
+        })
+    };
+    let machine = Machine::new()
+        .installed(parts("20261110-1"))
+        .repo("core", parts("20261224-1"));
+
+    let named = plan(&machine, &mut reported());
+    let mut unnamed = Recorded::new().reported("linux-firmware", "20261224 hangs", "", days_ago(2));
+    let unnamed = plan(&machine, &mut unnamed);
+
+    assert_eq!(problems(&named).0, [TITLE]);
+    assert_eq!(
+        holds(&named, "linux-firmware-intel"),
+        &HoldReason::SameSource {
+            waits_for: "linux-firmware-atheros".to_owned()
+        }
+    );
+    for name in ["linux-firmware-atheros", "linux-firmware-intel"] {
+        assert!(matches!(
+            holds(&unnamed, name),
+            HoldReason::ReportedProblem { .. }
+        ));
+    }
+}
+
+#[test]
+fn a_later_version_waits_seven_days() {
+    let version = "20270105-1";
+
+    let early = plan(&firmware(version, days_ago(1)), &mut reported());
+    let later = plan(&firmware(version, days_ago(7)), &mut reported());
+
+    assert_eq!(problems(&early), (vec![TITLE], Some(days_ago(1) + 7 * DAY)));
+    // Out before the report, it is not named by it.
+    installs(&later, "linux-firmware-atheros");
+}
+
+#[test]
+fn a_report_about_the_version_installed_holds_nothing() {
+    let mut about_installed = Recorded::new().reported(
+        "linux-firmware",
+        "wifi drops with 20261110-1",
+        "",
+        days_ago(2),
+    );
+
+    let plan = plan(&firmware("20261224-1", days_ago(1)), &mut about_installed);
+
+    installs(&plan, "linux-firmware-atheros");
+}
+
+#[test]
+fn a_report_that_names_no_version_is_about_what_was_out() {
+    let mut recorded = Recorded::new().reported("linux-firmware", "wifi is gone", "", days_ago(2));
+
+    let out = plan(&firmware("20261224-1", days_ago(3)), &mut recorded);
+    let since = plan(&firmware("20261224-1", days_ago(1)), &mut recorded);
+
+    assert_eq!(problems(&out).0, ["wifi is gone"]);
+    installs(&since, "linux-firmware-atheros");
+}
+
+#[test]
+fn the_versions_a_report_s_form_gives_count() {
+    let mut recorded = Recorded::new()
+        .reported("linux-firmware", "wifi is gone", "", days_ago(2))
+        .about_versions(&["linux-firmware-atheros-20261110-1-any.pkg.tar.zst"]);
+
+    let plan = plan(&firmware("20261224-1", days_ago(3)), &mut recorded);
+
+    installs(&plan, "linux-firmware-atheros");
+}
+
+#[test]
+fn a_report_counts_sixty_days() {
+    let machine = firmware("20261224-1", days_ago(70));
+    let opened = |days: i64| Recorded::new().reported("linux-firmware", TITLE, "", days_ago(days));
+
+    assert_eq!(problems(&plan(&machine, &mut opened(59))).0, [TITLE]);
+    installs(&plan(&machine, &mut opened(61)), "linux-firmware-atheros");
+}
+
+#[test]
+fn cachyos_s_report_counts_when_its_title_names_the_build_and_says_it_is_serious() {
+    let machine = |published| {
+        Machine::new().installed([pkg("firefox", "161.0-1")]).repo(
+            "extra",
+            [pkg("firefox", "162.0.1-1.1").published(published)],
+        )
+    };
+    let held = |title: &str| {
+        let mut recorded = Recorded::new().reported_to_cachyos(title, days_ago(1));
+        let plan = plan(&machine(days_ago(2)), &mut recorded);
+        plan.packages()
+            .iter()
+            .any(|entry| matches!(entry.status, saferupdate_core::plan::Status::Hold { .. }))
+    };
+
+    assert!(held("[Bug]: Firefox v162 crashes on start"));
+    assert!(!held("[Bug]: Firefox v162 has the wrong icon"));
+    assert!(!held("[Bug]: Firefox crashes on start"));
+    assert!(!held("[Bug]: firefox-nightly-bin 162 crashes on start"));
+    assert!(!held("[Bug]: Firefox v161 crashes on start"));
+}
+
+#[test]
+fn a_kernel_reported_since_it_was_kept_is_passed_over_for_the_one_before() {
+    let kernel = |version: &str, age| {
+        pkg("linux-a", version)
+            .kernel()
+            .without_files()
+            .published(days_ago(age))
+            .built(days_ago(age))
+    };
+    let machine = Machine::new()
+        .installed([pkg("linux-a", "7.3.8-1").kernel()])
+        .repo("cachyos-v3", [kernel("7.4.2-1", 1)]);
+    let recorded = Recorded::new()
+        .archived("cachyos-v3", "linux-a", "7.4.0-1", days_ago(20), &[])
+        .archived("cachyos-v3", "linux-a", "7.4.1-1", days_ago(16), &[]);
+    let taken = |plan: &Plan| plan.archived()[0].build.version.clone();
+
+    let mut recorded = recorded;
+    assert_eq!(taken(&plan(&machine, &mut recorded)), "7.4.1-1");
+
+    let mut recorded = recorded.reported("linux-a", "7.4.1-1 loses files", "", days_ago(2));
+    assert_eq!(taken(&plan(&machine, &mut recorded)), "7.4.0-1");
+}
+
+/// A build held for a report and for its days waits for the later of the
+/// two, and a report about it itself has no day.
+#[test]
+fn a_wait_for_time_and_a_report_end_with_the_later() {
+    let machine = Machine::new()
+        .installed([pkg("linux-a", "7.3.8-1").kernel()])
+        .repo(
+            "cachyos-v3",
+            [pkg("linux-a", "7.4.2-1").without_files().built(days_ago(1))],
+        );
+    let mut recorded = Recorded::new().reported("linux-a", "7.4.0-1 loses files", "", days_ago(5));
+
+    let plan = plan(&machine, &mut recorded);
+
+    match holds(&plan, "linux-a") {
+        HoldReason::ReportedProblem { qualifies, .. } => {
+            assert_eq!(*qualifies, Some(days_ago(1) + 14 * DAY));
+        }
+        other => panic!("it waits because {other}"),
+    }
+}
+
+#[test]
+fn a_person_may_pick_what_a_report_holds() {
+    let plan = plan(&firmware("20261224-1", days_ago(3)), &mut reported());
+
+    let entry = plan
+        .packages()
+        .iter()
+        .find(|entry| entry.package.name == "linux-firmware-atheros")
+        .unwrap();
+
+    assert!(entry.picking.may_be_picked);
+}
+
+#[test]
+fn reports_that_cannot_be_updated_are_a_warning_and_the_last_ones_count() {
+    let plan = plan(
+        &firmware("20261224-1", days_ago(3)),
+        &mut reported().reports_down(),
+    );
+
+    assert_eq!(problems(&plan).0, [TITLE]);
+    assert!(plan.warnings()[0].contains("the last ones read count"));
+}
+
+#[test]
+fn skipping_the_waits_does_not_let_a_reported_build_through() {
+    let machine = firmware("20261224-1", days_ago(3));
+    let rules = Rules::default().without_time_waits();
+    let plan = machine.plan_at(
+        &rules,
+        &mut reported(),
+        &mut Local {
+            kept: Kept::default(),
+            ..Local::default()
+        },
+        days_ago(0),
+    );
+
+    assert_eq!(problems(&plan).0, [TITLE]);
+}

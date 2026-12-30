@@ -599,6 +599,12 @@ fn plan_text(plan: &Plan) -> String {
         }
         lines.push(line);
     }
+    for entry in plan.upcoming().iter().flat_map(|group| &group.builds) {
+        lines.push(format!(
+            "{} {}: an older build that waits; {}",
+            entry.build.name, entry.build.version, entry.reason
+        ));
+    }
     for removal in plan.removals() {
         lines.push(format!(
             "{} {}: to be removed; {}",

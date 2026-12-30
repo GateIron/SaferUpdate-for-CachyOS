@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! What the rules learn beyond the package databases: CachyOS's kernel
-//! tracker, CachyOS's archive of older builds, the AUR, the news, the machine's hardware, and GateIron's
+//! tracker, the problems reported to Arch and to CachyOS, the security flaws
+//! known and those under attack, CachyOS's archive of older builds, the AUR, the news, the machine's hardware, and GateIron's
 //! releases on GitHub. Each is a trait, so that planning runs the same on
 //! recorded answers as on live ones, which [`crate::web`] and
 //! [`crate::hardware`] read.
@@ -17,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// An open issue in CachyOS's kernel tracker.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Issue {
     /// The issue's number.
     pub number: u64,
@@ -35,6 +36,106 @@ pub trait Tracker {
     ///
     /// When the tracker cannot be read.
     fn open_issues(&mut self) -> Result<Vec<Issue>, Unavailable>;
+}
+
+/// An open report of a problem with a package.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Report {
+    /// The project of the source package on Arch's GitLab it was filed with,
+    /// or none in CachyOS's one list.
+    pub project: Option<String>,
+    /// Its number, in that project or that list.
+    pub number: u64,
+    /// Its title.
+    pub title: String,
+    /// What its form's field for the versions of the package holds, by line.
+    pub versions: Vec<String>,
+    /// Its text, or the start of a long one.
+    pub text: String,
+    /// Where it is read.
+    pub link: String,
+    /// When it was opened, in seconds since the Unix epoch.
+    pub opened: i64,
+}
+
+/// A change made to how a package is built.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PackageChange {
+    /// Its title.
+    pub title: String,
+    /// When it was made, in seconds since the Unix epoch.
+    pub made: i64,
+}
+
+/// The reports open, as far as they could be read.
+#[derive(Clone, Debug, Default)]
+pub struct OpenReports {
+    /// The reports: of a list that could not be read now, as last read.
+    pub reports: Vec<Report>,
+    /// The lists that could not be read now.
+    pub missing: Vec<Unavailable>,
+}
+
+/// The serious problems reported to Arch, and the problems reported to
+/// CachyOS.
+pub trait Reports {
+    /// The reports open now.
+    fn open_reports(&mut self) -> OpenReports;
+
+    /// What changed in the package `report` is about since it was opened.
+    ///
+    /// # Errors
+    ///
+    /// When it cannot be read.
+    fn changes_since(&mut self, report: &Report) -> Result<Vec<PackageChange>, Unavailable>;
+}
+
+/// A serious security flaw a version of some packages fixes, as Arch's
+/// security tracker has it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Flaw {
+    /// Its CVE number, or the first of several.
+    pub id: String,
+    /// Whether it is under attack.
+    pub exploited: bool,
+    /// The packages that had it.
+    pub packages: Vec<String>,
+    /// The first version that had it, as far as is known.
+    pub affected: String,
+    /// The version that fixes it.
+    pub fixed: String,
+}
+
+/// The kernels from the first version up to the one before the second, or to
+/// the newest when it has none.
+pub type KernelRange = (String, Option<String>);
+
+/// A flaw of the kernel's that is under attack.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KernelFlaw {
+    /// Its CVE number.
+    pub id: String,
+    /// The kernels that do not have it.
+    pub fixed: Vec<KernelRange>,
+}
+
+/// The flaws known, as far as they could be read.
+#[derive(Clone, Debug, Default)]
+pub struct KnownFlaws {
+    /// Of any package, those Arch rates high or critical or that are under
+    /// attack.
+    pub flaws: Vec<Flaw>,
+    /// The kernel's that are under attack.
+    pub kernel: Vec<KernelFlaw>,
+    /// What could not be read now, for which the last answer stands.
+    pub missing: Vec<Unavailable>,
+}
+
+/// The security flaws known, from Arch's security tracker and CISA's catalog
+/// of those under attack.
+pub trait Flaws {
+    /// The flaws known now.
+    fn known_flaws(&mut self) -> KnownFlaws;
 }
 
 /// CachyOS's archive of the last few builds of its packages.
@@ -455,6 +556,10 @@ pub trait Releases {
 pub struct Sources<'a> {
     /// CachyOS's kernel tracker.
     pub tracker: &'a mut dyn Tracker,
+    /// The problems reported to Arch and to CachyOS.
+    pub reports: &'a mut dyn Reports,
+    /// The security flaws known.
+    pub flaws: &'a mut dyn Flaws,
     /// CachyOS's archive.
     pub archive: &'a mut dyn Archive,
     /// The AUR.
@@ -472,6 +577,8 @@ impl Sources<'_> {
     pub fn reborrow(&mut self) -> Sources<'_> {
         Sources {
             tracker: &mut *self.tracker,
+            reports: &mut *self.reports,
+            flaws: &mut *self.flaws,
             archive: &mut *self.archive,
             aur: &mut *self.aur,
             news: &mut *self.news,

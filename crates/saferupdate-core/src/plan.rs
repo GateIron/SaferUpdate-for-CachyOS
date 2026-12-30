@@ -46,6 +46,11 @@ pub struct Plan {
     /// none.
     #[serde(default)]
     archived: Vec<ArchivedEntry>,
+    /// Older builds of boot packages that wait, as the builds offered do,
+    /// that would install in their place as their own waits end, the soonest
+    /// first. A plan from before these were listed has none.
+    #[serde(default)]
+    upcoming: Vec<Upcoming>,
     /// The installed packages it removes because they are in its way, by
     /// name, besides those that what installs replaces. A plan from before
     /// these were listed has none.
@@ -101,12 +106,20 @@ impl Plan {
             download_size,
             packages,
             archived,
+            upcoming: Vec::new(),
             removals,
             foreign,
             sets: Vec::new(),
             news,
             warnings: Vec::new(),
         }
+    }
+
+    /// This plan, with the older builds that would install as their own waits
+    /// end.
+    pub(crate) fn with_upcoming(mut self, upcoming: Vec<Upcoming>) -> Self {
+        self.upcoming = upcoming;
+        self
     }
 
     /// This plan, with what picking each update by hand comes with, by its
@@ -152,6 +165,13 @@ impl Plan {
     #[must_use]
     pub fn archived(&self) -> &[ArchivedEntry] {
         &self.archived
+    }
+
+    /// The older builds that would install in place of boot packages that
+    /// wait as their own waits end, the soonest first.
+    #[must_use]
+    pub fn upcoming(&self) -> &[Upcoming] {
+        &self.upcoming
     }
 
     /// The installed packages it removes because they are in its way, by
@@ -228,6 +248,9 @@ impl Plan {
         size: impl Fn(&ForeignUpdate) -> Option<u64>,
     ) {
         for entry in &mut self.archived {
+            entry.downloaded = downloaded(&entry.build.url);
+        }
+        for entry in self.upcoming.iter_mut().flat_map(|group| &mut group.builds) {
             entry.downloaded = downloaded(&entry.build.url);
         }
         for entry in &mut self.foreign {
@@ -633,6 +656,16 @@ pub enum HoldReason {
         #[serde(default)]
         readable_from: Option<i64>,
     },
+    /// A serious problem is reported with it, or with an earlier version that
+    /// may not be fixed yet.
+    ReportedProblem {
+        /// The reports, open now.
+        problems: Vec<Problem>,
+        /// When it may install, in seconds since the Unix epoch, if they are
+        /// all about earlier versions.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        qualifies: Option<i64>,
+    },
     /// It begins a new series of a release, which has not been out long
     /// enough.
     NewSeries {
@@ -797,7 +830,27 @@ pub enum HoldReason {
     NotPicked,
 }
 
+/// A problem someone reported.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Problem {
+    /// The report's title.
+    pub title: String,
+    /// Where it is read.
+    pub link: String,
+}
+
 impl HoldReason {
+    /// When a wait for time alone ends, in seconds since the Unix epoch.
+    #[must_use]
+    pub fn waited_out(&self) -> Option<i64> {
+        match self {
+            Self::NewBootBuild { qualifies }
+            | Self::NewSeries { qualifies, .. }
+            | Self::NewBuild { qualifies } => Some(*qualifies),
+            _ => None,
+        }
+    }
+
     /// Whether it waits only because another package does.
     #[must_use]
     pub fn follows(&self) -> bool {
@@ -938,6 +991,25 @@ impl fmt::Display for HoldReason {
                 match readable_from {
                     Some(moment) => write!(f, "; it can be read again from {}", Moment(*moment)),
                     None => Ok(()),
+                }
+            }
+            Self::ReportedProblem {
+                problems,
+                qualifies,
+            } => {
+                let problems: Vec<String> = problems
+                    .iter()
+                    .map(|problem| format!("{} ({})", problem.title, problem.link))
+                    .collect();
+                let problems = problems.join(", ");
+                match qualifies {
+                    Some(qualifies) => write!(
+                        f,
+                        "a problem is reported with an earlier version: {problems}; it may \
+                         install from {}",
+                        Moment(*qualifies)
+                    ),
+                    None => write!(f, "a problem is reported with it: {problems}"),
                 }
             }
             Self::NewSeries { series, qualifies } => write!(
@@ -1337,7 +1409,40 @@ pub struct ArchivedEntry {
     /// from before these were listed has none.
     #[serde(default)]
     pub fits: Vec<String>,
+    /// The other packages it installs only with, by name: older builds, or
+    /// updates in the build offered. A plan from before these were listed has
+    /// none.
+    #[serde(default)]
+    pub with: Vec<String>,
     /// Whether it is in the package cache.
+    #[serde(default)]
+    pub downloaded: bool,
+}
+
+/// Older builds, kept here or in CachyOS's archive, that install together as
+/// their waits end.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Upcoming {
+    /// When they may install, in seconds since the Unix epoch.
+    pub qualifies: i64,
+    /// The builds.
+    pub builds: Vec<UpcomingBuild>,
+    /// The updates in the build offered that they install only with, by name.
+    pub with: Vec<String>,
+}
+
+/// An older build that waits, and why.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct UpcomingBuild {
+    /// The build.
+    #[serde(flatten)]
+    pub build: ArchivedBuild,
+    /// Why it waits.
+    pub reason: HoldReason,
+    /// What it and the builds from the same source need of the packages the
+    /// rules name as starting the machine, as for [`ArchivedEntry::fits`].
+    pub fits: Vec<String>,
+    /// Whether it is downloaded.
     #[serde(default)]
     pub downloaded: bool,
 }

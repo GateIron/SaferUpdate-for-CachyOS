@@ -18,32 +18,38 @@
 //! only from what they are given, with the clock passed in.
 
 mod boot;
+mod flaws;
 mod foreign;
 mod graph;
 mod needs;
 mod news;
 mod nvidia;
 mod release;
+mod reports;
 mod values;
 mod walkback;
 
+pub(crate) use flaws::FlawRules;
 pub(crate) use foreign::foreign;
 pub(crate) use graph::{Graph, Ties};
 pub(crate) use needs::{Needs, built_on, needs, sets};
+pub(crate) use reports::ArchReports;
 
 use crate::Error;
 use crate::kept::{Kept, KeptBuild};
 use crate::offered::FirstOffered;
-use crate::plan::{ArchivedBuild, HoldReason};
+use crate::plan::{ArchivedBuild, HoldReason, Upcoming};
 use crate::planner::Replacement;
 use crate::sources::{News, NewsItem, Sources};
 use boot::BootRules;
+use flaws::Fixes;
 use graph::Keeps;
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use news::NewsRules;
 use nvidia::NvidiaRules;
 use release::ReleaseRules;
+use reports::ReportRules;
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -62,6 +68,8 @@ const BUILT_IN: &str = include_str!("../../../../data/rules.toml");
 pub struct Rules {
     boot: BootRules,
     releases: ReleaseRules,
+    reports: ReportRules,
+    flaws: FlawRules,
     nvidia: NvidiaRules,
     news: NewsRules,
     aur: Aur,
@@ -170,6 +178,14 @@ struct Schedule {
     catch_up_days: u32,
 }
 
+/// What a person is told of a build that installs before its wait is over.
+fn early_fix(name: &str, version: &str, flaw: &str) -> String {
+    format!(
+        "{name} {version} installs without waiting, as it fixes a security flaw known to be used \
+         in attacks: {flaw}."
+    )
+}
+
 /// Who says what installs.
 #[derive(Clone, Copy)]
 pub(crate) enum Deciding<'p> {
@@ -196,6 +212,8 @@ pub(crate) struct Decisions {
     pub holds: BTreeMap<String, HoldReason>,
     /// The archived builds that install in place of boot packages that wait.
     pub archived: Vec<Replacement>,
+    /// The archived builds that would install as more waits end.
+    pub upcoming: Vec<Upcoming>,
     /// What could not be checked.
     pub warnings: Vec<String>,
 }
@@ -301,8 +319,19 @@ impl Rules {
         let mut rules = self.clone();
         rules.boot.wait_days = 0;
         rules.boot.replacement_wait_days = 0;
+        rules.boot.urgent_wait_days = 0;
         rules.releases.series_wait_days = 0;
         rules.releases.build_wait_days = 0;
+        rules.reports.later_version_days = 0;
+        rules
+    }
+
+    /// These rules as they bind a person who picks what installs: no wait for
+    /// time, nor for a problem reported, which the window says. A build
+    /// reported not to boot still waits.
+    pub(crate) fn for_a_person(&self) -> Self {
+        let mut rules = self.without_time_waits();
+        rules.reports.days = 0;
         rules
     }
 
@@ -384,6 +413,28 @@ impl Rules {
     /// How long the tracker's answer is used again without asking it.
     pub(crate) fn tracker_fresh_for(&self) -> Duration {
         Duration::from_secs(u64::from(self.boot.tracker.fresh_minutes.get()) * 60)
+    }
+
+    /// Arch's reports.
+    pub(crate) fn arch_reports(&self) -> &ArchReports {
+        &self.reports.arch
+    }
+
+    /// Where the security flaws are listed.
+    pub(crate) fn flaw_lists(&self) -> &FlawRules {
+        &self.flaws
+    }
+
+    /// Where CachyOS's reports are on GitHub, as `owner/name`, and the label
+    /// of a problem among them.
+    pub(crate) fn cachyos_reports(&self) -> (&str, &str) {
+        let reports = &self.reports.cachyos;
+        (&reports.repository, &reports.label)
+    }
+
+    /// How long the reports are used again without asking.
+    pub(crate) fn reports_fresh_for(&self) -> Duration {
+        Duration::from_secs(u64::from(self.reports.fresh_minutes.get()) * 60)
     }
 
     /// The address of CachyOS's archive.
@@ -504,6 +555,7 @@ impl Rules {
             return Decisions {
                 holds,
                 archived: Vec::new(),
+                upcoming: Vec::new(),
                 warnings,
             };
         }
@@ -513,6 +565,21 @@ impl Rules {
         self.boot
             .nominate(graph, issues.as_ref(), offered, now, &mut holds);
         self.releases.nominate(graph, offered, now, &mut holds);
+        let fixes = if holds.values().any(|hold| hold.waited_out().is_some()) {
+            Fixes::read(sources.flaws, &mut warnings)
+        } else {
+            Fixes::none()
+        };
+        let (given, mut own) = holds
+            .into_iter()
+            .partition(|(name, _)| held.contains_key(name));
+        holds = given;
+        self.hurry(graph, &fixes, offered, now, &mut own, &mut warnings);
+        holds.append(&mut own);
+        let problems = self
+            .reports
+            .read(graph, sources.reports, now, &mut warnings);
+        problems.nominate(graph, &mut holds);
         let foundation = holds
             .keys()
             .find(|name| self.releases.holds_everything(name))
@@ -524,6 +591,7 @@ impl Rules {
             return Decisions {
                 holds,
                 archived: Vec::new(),
+                upcoming: Vec::new(),
                 warnings,
             };
         }
@@ -536,27 +604,66 @@ impl Rules {
             return Decisions {
                 holds,
                 archived: Vec::new(),
+                upcoming: Vec::new(),
                 warnings,
             };
         };
+        let decisions = self.boot.walk_back(
+            graph,
+            &holds,
+            expand,
+            sources.archive,
+            &Known {
+                issues,
+                problems: &problems,
+                fixes: &fixes,
+                offered,
+                kept,
+                now,
+                picked: match deciding {
+                    Deciding::Rules => None,
+                    Deciding::Person(picked) => Some(picked),
+                },
+            },
+        );
+        warnings.extend(decisions.warnings);
         Decisions {
             warnings,
-            ..self.boot.walk_back(
-                graph,
-                &holds,
-                expand,
-                sources.archive,
-                &Known {
-                    issues,
-                    offered,
-                    kept,
-                    now,
-                    picked: match deciding {
-                        Deciding::Rules => None,
-                        Deciding::Person(picked) => Some(picked),
-                    },
-                },
-            )
+            ..decisions
+        }
+    }
+
+    /// Ends in `holds` the waits for time of what fixes a flaw under attack,
+    /// and shortens those of what starts the machine and fixes a serious one.
+    /// What starts the machine and fixes one under attack waits on: the
+    /// walkback finds the build that fixes it and fits.
+    fn hurry(
+        &self,
+        graph: &Graph<'_>,
+        fixes: &Fixes,
+        offered: &FirstOffered,
+        now: i64,
+        holds: &mut BTreeMap<String, HoldReason>,
+        warnings: &mut Vec<String>,
+    ) {
+        for node in graph.nodes() {
+            let name = node.name();
+            let version = &node.offer().package.version;
+            if holds.get(name).and_then(HoldReason::waited_out).is_none() {
+                continue;
+            }
+            if self.boot.starts_machine(node) {
+                let since = offered.since(name, version).unwrap_or(now);
+                let qualifies = self.boot.ready(node, version, since, offered, fixes);
+                if qualifies <= now {
+                    holds.remove(name);
+                } else {
+                    holds.insert(name.to_owned(), HoldReason::NewBootBuild { qualifies });
+                }
+            } else if let Some(flaw) = fixes.under_attack(node, version) {
+                holds.remove(name);
+                warnings.push(early_fix(name, version, flaw));
+            }
         }
     }
 
@@ -612,12 +719,15 @@ impl Rules {
     ) -> Vec<BTreeMap<String, HoldReason>> {
         let now = self.counted_to(now);
         let issues = self.boot.read_tracker(graph, sources.tracker);
-        let mut by_rule = vec![BTreeMap::new(); 3];
+        let mut by_rule = vec![BTreeMap::new(); 4];
         self.nvidia
             .nominate(graph, sources.hardware, &mut by_rule[0], &mut Vec::new());
         self.boot
             .nominate(graph, issues.as_ref(), offered, now, &mut by_rule[1]);
         self.releases.nominate(graph, offered, now, &mut by_rule[2]);
+        self.reports
+            .read(graph, sources.reports, now, &mut Vec::new())
+            .nominate(graph, &mut by_rule[3]);
         by_rule
     }
 

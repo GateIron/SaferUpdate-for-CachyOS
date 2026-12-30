@@ -414,6 +414,145 @@ fn new_kernel() -> Machine {
         )
 }
 
+/// The new kernel, with the archive's builds of it that waited `ages` days.
+fn older_kernels(ages: &[(&str, i64)]) -> Recorded {
+    let repository = "cachyos-v3";
+    ages.iter()
+        .fold(Recorded::new(), |recorded, &(version, age)| {
+            let date = days_ago(age);
+            recorded
+                .archived(repository, "linux-a", version, date, &[])
+                .archived(repository, "linux-a-headers", version, date, &["linux-a"])
+        })
+}
+
+/// Each group of older builds that wait, with the day its wait ends.
+fn upcoming(plan: &Plan) -> Vec<(i64, Vec<(&str, &str)>)> {
+    plan.upcoming()
+        .iter()
+        .map(|group| {
+            let builds = group.builds.iter().map(|entry| {
+                let build = &entry.build;
+                (build.name.as_str(), build.version.as_str())
+            });
+            (group.qualifies, builds.collect())
+        })
+        .collect()
+}
+
+#[test]
+fn the_older_builds_that_wait_are_listed_as_their_waits_end() {
+    let mut recorded = older_kernels(&[("7.4.0-1", 5), ("7.4.1-1", 3), ("7.3.9-1", 20)]);
+
+    let plan = new_kernel().plan_with(&Rules::default(), &mut recorded);
+
+    assert_eq!(plan.archived()[0].build.version, "7.3.9-1");
+    let both = |version| vec![("linux-a", version), ("linux-a-headers", version)];
+    assert_eq!(
+        upcoming(&plan),
+        [
+            (days_ago(5) + 14 * DAY, both("7.4.0-1")),
+            (days_ago(3) + 14 * DAY, both("7.4.1-1")),
+        ]
+    );
+    let builds = &plan.upcoming()[0].builds;
+    assert_eq!(
+        builds[0].reason,
+        HoldReason::NewBootBuild {
+            qualifies: days_ago(5) + 14 * DAY
+        }
+    );
+    assert_eq!(
+        builds[1].reason,
+        HoldReason::SameSource {
+            waits_for: "linux-a".to_owned()
+        }
+    );
+}
+
+#[test]
+fn an_older_build_reported_is_not_listed() {
+    let mut recorded = older_kernels(&[("7.4.0-1", 5), ("7.4.1-1", 3)])
+        .issue(900, "linux-a 7.4.0-1 does not boot");
+
+    let plan = new_kernel().plan_with(&Rules::default(), &mut recorded);
+
+    let versions = |plan: &Plan| -> Vec<String> {
+        let groups = plan.upcoming().iter();
+        groups
+            .map(|group| group.builds[0].build.version.clone())
+            .collect()
+    };
+    assert_eq!(versions(&plan), ["7.4.1-1"]);
+}
+
+/// And neither the newest nor the one that has waited.
+#[test]
+fn an_older_build_that_waits_installs_when_picked() {
+    let builds = [("7.3.9-1", 20), ("7.4.0-1", 5), ("7.4.1-1", 3)];
+    let picks = [("linux-a", "7.4.0-1"), ("linux-a-headers", "7.4.0-1")];
+
+    let (plan, left_out) = picked_as(true, &new_kernel(), &mut older_kernels(&builds), &picks);
+
+    let installed: Vec<_> = plan
+        .archived()
+        .iter()
+        .map(|entry| (entry.build.name.as_str(), entry.build.version.as_str()))
+        .collect();
+    assert_eq!(installed, picks);
+    assert!(left_out.is_empty(), "{left_out:?}");
+    holds(&plan, "linux-a");
+}
+
+/// Two kernels whose modules fit only the new driver, which has waited, and
+/// a third that fits the driver installed.
+#[test]
+fn older_kernels_for_one_new_driver_are_listed_together() {
+    let driver = |version: &str, age| pkg("nvidia-utils", version).built(days_ago(age));
+    let kernel = |name: &str, version: &str, driver: &str| {
+        pkg(name, version)
+            .kernel()
+            .depends(&format!("nvidia-utils={driver}"))
+            .built(days_ago(1))
+    };
+    let names = ["linux-a", "linux-b", "linux-c"];
+    let machine = Machine::new()
+        .installed(names.map(|name| kernel(name, "7.3.8-1", "620")))
+        .installed([driver("620-1", 90)])
+        .repo(
+            "cachyos-v3",
+            names
+                .map(|name| kernel(name, "7.4.2-1", "625").without_files())
+                .into_iter()
+                .chain([driver("625-1", 10)]),
+        );
+    let mut recorded = Recorded::new();
+    for (name, driver) in [("linux-a", "625"), ("linux-b", "625"), ("linux-c", "625")] {
+        let needs = format!("nvidia-utils={driver}");
+        recorded = recorded.archived("cachyos-v3", name, "7.4.0-1", days_ago(6), &[&needs]);
+    }
+    recorded = recorded.archived(
+        "cachyos-v3",
+        "linux-c",
+        "7.3.9-1",
+        days_ago(8),
+        &["nvidia-utils=620"],
+    );
+
+    let plan = machine.plan_with(&Rules::default(), &mut recorded);
+
+    assert_eq!(
+        upcoming(&plan),
+        [
+            (days_ago(8) + 14 * DAY, vec![("linux-c", "7.3.9-1")]),
+            (
+                days_ago(6) + 14 * DAY,
+                names.map(|name| (name, "7.4.0-1")).to_vec()
+            ),
+        ]
+    );
+}
+
 const KERNEL: [(&str, &str); 2] = [("linux-a", "7.4.2-1"), ("linux-a-headers", "7.4.2-1")];
 
 #[test]

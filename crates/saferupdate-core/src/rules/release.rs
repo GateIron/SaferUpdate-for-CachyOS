@@ -141,7 +141,7 @@ fn series(version: &str, parts: usize) -> String {
 }
 
 /// Whether a version is an alpha, beta or release candidate.
-fn is_prerelease(version: &str) -> bool {
+pub(super) fn is_prerelease(version: &str) -> bool {
     let (pkgver, _) = pkgver(version);
     let tag = pkgver.trim_end_matches(|c: char| c.is_ascii_digit());
     ["alpha", "beta", "rc"]

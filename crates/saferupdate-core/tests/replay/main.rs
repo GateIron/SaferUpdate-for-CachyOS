@@ -167,22 +167,56 @@ fn what_can_be_picked_installs_the_first_night_it_waits() {
     assert!(tried > 500, "only {tried} were tried");
 }
 
+/// With what the plan says it installs with, and nothing else.
+#[test]
+fn each_older_build_that_waits_installs_the_first_night_when_picked() {
+    let mut seen = BTreeSet::new();
+    let mut tried = 0;
+    for (at, night) in YEAR.iter().enumerate() {
+        for group in night.plan.upcoming() {
+            let mut picks: BTreeSet<(String, String)> = group
+                .builds
+                .iter()
+                .map(|entry| (entry.build.name.clone(), entry.build.version.clone()))
+                .collect();
+            if !seen.insert(picks.clone()) {
+                continue;
+            }
+            for name in &group.with {
+                let offered = &night.plan.package(name).unwrap().package;
+                picks.insert((name.clone(), offered.version.clone()));
+            }
+            let told = picks.iter().map(|(name, version)| Pick {
+                name: name.clone(),
+                version: version.clone(),
+                told_waits: true,
+            });
+            let plan = machine::picked(&CORPUS, &Rules::default(), &YEAR, at, told.collect());
+            assert_eq!(installs(&plan), picks, "{}", night.date());
+            tried += 1;
+        }
+    }
+    assert!(tried > 100, "only {tried} were tried");
+}
+
+/// Every build that installs with `plan`, by name and version.
+fn installs(plan: &Plan) -> BTreeSet<(String, String)> {
+    let packages = plan.packages().iter();
+    packages
+        .filter(|entry| entry.status == Status::Install)
+        .map(|entry| &entry.package)
+        .map(|package| (package.name.clone(), package.version.clone()))
+        .chain(
+            plan.archived()
+                .iter()
+                .map(|entry| (entry.build.name.clone(), entry.build.version.clone())),
+        )
+        .collect()
+}
+
 /// The window installs all that is ready by naming it.
 #[test]
 fn what_is_ready_installs_the_same_when_picked() {
-    let installs = |plan: &Plan| -> BTreeSet<(String, String)> {
-        let packages = plan.packages().iter();
-        packages
-            .filter(|entry| entry.status == Status::Install)
-            .map(|entry| &entry.package)
-            .map(|package| (package.name.clone(), package.version.clone()))
-            .chain(
-                plan.archived()
-                    .iter()
-                    .map(|entry| (entry.build.name.clone(), entry.build.version.clone())),
-            )
-            .collect()
-    };
     let mut tried = 0;
     for (at, night) in YEAR.iter().enumerate() {
         let ready = installs(&night.plan);

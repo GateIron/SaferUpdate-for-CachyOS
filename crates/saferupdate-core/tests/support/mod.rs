@@ -18,8 +18,9 @@ use saferupdate_core::plan::{
 use saferupdate_core::planner::{self, Local, Relations};
 use saferupdate_core::rules::Rules;
 use saferupdate_core::sources::{
-    Archive, Aur, AurPackage, Downloaded, Hardware, Issue, News, NewsItem, PciDevice, Release,
-    Releases, Sources, Tracker, Unavailable,
+    Archive, Aur, AurPackage, Downloaded, Flaw, Flaws, Hardware, Issue, KernelFlaw, KnownFlaws,
+    News, NewsItem, OpenReports, PackageChange, PciDevice, Release, Releases, Report, Reports,
+    Sources, Tracker, Unavailable,
 };
 use signal_hook::consts::SIGINT;
 use signal_hook::iterator::Signals;
@@ -964,16 +965,34 @@ fn checked_plan(
 }
 
 /// What the sources answer in a test: the tracker's open issues, the
-/// archive's builds, the AUR's packages, the news, the
+/// problems reported, the flaws known, the archive's builds, the AUR's packages, the news, the
 /// machine's hardware, and GateIron's releases.
 #[derive(Default)]
 pub struct Recorded {
     pub tracker: RecordedTracker,
+    pub reports: RecordedReports,
+    pub flaws: RecordedFlaws,
     pub archive: RecordedArchive,
     pub aur: RecordedAur,
     pub news: RecordedNews,
     pub hardware: RecordedHardware,
     pub releases: RecordedReleases,
+}
+
+/// The problems reported to Arch and to CachyOS.
+#[derive(Default)]
+pub struct RecordedReports {
+    open: OpenReports,
+    /// What changed since each report, by its link; the others cannot be
+    /// read.
+    changes: BTreeMap<String, Vec<PackageChange>>,
+}
+
+/// The security flaws known.
+#[derive(Default)]
+pub struct RecordedFlaws {
+    known: KnownFlaws,
+    pub reads: usize,
 }
 
 /// GateIron's releases: where GitHub redirects each `releases/latest`
@@ -1080,6 +1099,114 @@ impl Recorded {
         self
     }
 
+    /// An open report that is serious by its label, filed with the source
+    /// package `project` at Arch.
+    pub fn reported(self, project: &str, title: &str, text: &str, opened: i64) -> Self {
+        let link = format!("https://arch.example/{project}/{}", self.next_report());
+        self.report(Some(project), title, text, &link, opened)
+    }
+
+    /// An open report in CachyOS's list.
+    pub fn reported_to_cachyos(self, title: &str, opened: i64) -> Self {
+        let link = format!("https://cachyos.example/{}", self.next_report());
+        self.report(None, title, "", &link, opened)
+    }
+
+    fn next_report(&self) -> usize {
+        self.reports.open.reports.len() + 1
+    }
+
+    fn report(
+        mut self,
+        project: Option<&str>,
+        title: &str,
+        text: &str,
+        link: &str,
+        opened: i64,
+    ) -> Self {
+        self.reports.changes.insert(link.to_owned(), Vec::new());
+        self.reports.open.reports.push(Report {
+            project: project.map(str::to_owned),
+            number: self.next_report() as u64,
+            title: title.to_owned(),
+            versions: Vec::new(),
+            text: text.to_owned(),
+            link: link.to_owned(),
+            opened,
+        });
+        self
+    }
+
+    /// The last report's field for the versions, by line.
+    pub fn about_versions(mut self, lines: &[&str]) -> Self {
+        let report = self.reports.open.reports.last_mut().expect("a report");
+        report.versions = lines.iter().map(|&line| line.to_owned()).collect();
+        self
+    }
+
+    /// A change made to the package of the last report.
+    pub fn changed(mut self, title: &str, made: i64) -> Self {
+        let report = self.reports.open.reports.last().expect("a report");
+        let changes = self.reports.changes.get_mut(&report.link);
+        changes.expect("its changes").push(PackageChange {
+            title: title.to_owned(),
+            made,
+        });
+        self
+    }
+
+    /// The changes to the packages reported cannot be read.
+    pub fn changes_down(mut self) -> Self {
+        self.reports.changes.clear();
+        self
+    }
+
+    /// A list of reports that cannot be read now.
+    pub fn reports_down(mut self) -> Self {
+        let missing = Unavailable::new("https://arch.example/", "offline");
+        self.reports.open.missing.push(missing);
+        self
+    }
+
+    /// A flaw of `package`'s, from the version `affected` to the one that
+    /// `fixed` it.
+    pub fn flaw(
+        mut self,
+        id: &str,
+        exploited: bool,
+        package: &str,
+        affected: &str,
+        fixed: &str,
+    ) -> Self {
+        self.flaws.known.flaws.push(Flaw {
+            id: id.to_owned(),
+            exploited,
+            packages: vec![package.to_owned()],
+            affected: affected.to_owned(),
+            fixed: fixed.to_owned(),
+        });
+        self
+    }
+
+    /// A flaw of the kernel's under attack, and the kernels without it.
+    pub fn kernel_flaw(mut self, id: &str, fixed: &[(&str, Option<&str>)]) -> Self {
+        let fixed = fixed
+            .iter()
+            .map(|(from, before)| ((*from).to_owned(), before.map(str::to_owned)));
+        self.flaws.known.kernel.push(KernelFlaw {
+            id: id.to_owned(),
+            fixed: fixed.collect(),
+        });
+        self
+    }
+
+    /// The lists of flaws cannot be read now.
+    pub fn flaws_down(mut self) -> Self {
+        let missing = Unavailable::new("https://flaws.example/", "offline");
+        self.flaws.known.missing.push(missing);
+        self
+    }
+
     /// A build the archive keeps for `repository`, published at `date`, with
     /// what it depends on.
     pub fn archived(
@@ -1121,6 +1248,8 @@ impl Recorded {
     pub fn sources(&mut self) -> Sources<'_> {
         Sources {
             tracker: &mut self.tracker,
+            reports: &mut self.reports,
+            flaws: &mut self.flaws,
             archive: &mut self.archive,
             aur: &mut self.aur,
             news: &mut self.news,
@@ -1332,6 +1461,26 @@ impl Tracker for RecordedTracker {
             return Err(Unavailable::new("the tracker", "offline"));
         }
         Ok(self.issues.clone())
+    }
+}
+
+impl Reports for RecordedReports {
+    fn open_reports(&mut self) -> OpenReports {
+        self.open.clone()
+    }
+
+    fn changes_since(&mut self, report: &Report) -> Result<Vec<PackageChange>, Unavailable> {
+        self.changes
+            .get(&report.link)
+            .cloned()
+            .ok_or_else(|| Unavailable::new(&report.link, "offline"))
+    }
+}
+
+impl Flaws for RecordedFlaws {
+    fn known_flaws(&mut self) -> KnownFlaws {
+        self.reads += 1;
+        self.known.clone()
     }
 }
 

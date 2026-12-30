@@ -11,9 +11,9 @@ preventing the occasional system-breaking updates that have historically come
 with it. New kernels and graphics drivers wait until they have been out long
 enough to collect reports and have no open report that they fail to boot. The
 parts of the desktop that can only update together wait for a new series to
-settle. Everything else updates as usual. A graphics driver that drops
-the machine's card, and news that asks for manual steps, hold the update
-too.
+settle. Everything else updates as usual. An open report of a serious
+problem, a graphics driver that drops the machine's card, and news that asks
+for manual steps hold the update too.
 
 An independent project, not made or endorsed by the CachyOS team.
 
@@ -61,13 +61,15 @@ what is checked and ready, and Install Selected all that is checked, with an
 administrator's password for one that waits. What an
 update needs is checked with it. Packages that only work at one
 version of each other are one choice: those built from one source, a pacman
-group that updates at once, a kernel with its modules.
+group that updates at once, a kernel with its modules and the graphics driver
+they fit. Where several versions of one update wait, they are listed together,
+and checking one clears the others.
 
 Validated means an update has passed SaferUpdate's checks. Kernels, graphics
 drivers, core components, and AUR packages that are new here or have changed
 maintainers have waited long enough for problems to be reported. No open
-report says that a kernel or NVIDIA driver fails to boot. Most other updates
-have no waiting period. <ins>*Validated does not mean that an update is known
+report says that a kernel or NVIDIA driver fails to boot, or that any package
+has a serious problem. Most other updates have no waiting period. <ins>*Validated does not mean that an update is known
 to be safe.*</ins>
 
 While packages install, the window and the tray say to leave the
@@ -230,6 +232,16 @@ older ones are deleted. A version its packagers built again, `7.4.0-2` after
 `7.4.0-1`, takes over the wait of the build before it, and is itself out for 7
 days at least; the build before it no longer installs, unless the new one was
 made for another version of the graphics driver.
+
+Arch's and CachyOS's trackers are read for every package. An update with an
+open report of a serious problem in its version waits until the report closes
+or Arch builds the package again with a fix. The version after a reported one
+waits until it has been out for 7 days. A report counts for 60 days.
+
+A kernel or graphics driver that fixes a security flaw Arch rates high or
+critical waits 7 days in place of 14. An update that fixes a flaw in CISA's
+catalog of those used in attacks installs at once, and the window says so. A
+report of a problem in that build holds either one.
 
 ## Configuration
 

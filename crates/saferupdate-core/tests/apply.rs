@@ -538,6 +538,8 @@ fn run_moved(sandbox: &Sandbox, offered: Vec<support::Pkg>) -> LastRun {
     let mut tracker = MovingTracker { sandbox, offered };
     let sources = Sources {
         tracker: &mut tracker,
+        reports: &mut recorded.reports,
+        flaws: &mut recorded.flaws,
         archive: &mut recorded.archive,
         aur: &mut recorded.aur,
         news: &mut recorded.news,

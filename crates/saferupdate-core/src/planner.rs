@@ -28,7 +28,7 @@ use crate::offered::FirstOffered;
 use crate::plan::{
     ArchivedBuild, ArchivedEntry, Change, ForeignEntry, ForeignUpdate, HoldReason, InTheWay,
     KeptFor, Need, PendingUpgrade, Picking, Plan, PlanEntry, Rebuild, Removal, Set, Status,
-    WouldRemove,
+    Upcoming, WouldRemove,
 };
 use crate::record::Held;
 use crate::rules::{self, Deciding, Decisions, Graph, Needs, Rules, Ties};
@@ -161,6 +161,8 @@ pub struct Replacement {
     /// What it and the builds from the same source need of the packages
     /// the rules name as starting the machine.
     pub fits: Vec<String>,
+    /// The other packages it installs only with, by name.
+    pub with: Vec<String>,
 }
 
 /// The build of a package installed now.
@@ -344,7 +346,7 @@ pub fn plan(
     let mut planning = Planning {
         manager,
         rules,
-        at_once: rules.without_time_waits(),
+        at_once: rules.for_a_person(),
         sources,
         local,
         offers: &offers,
@@ -428,11 +430,21 @@ struct Settled {
     /// What the package manager would install.
     installs: Vec<PendingUpgrade>,
     archived: Vec<ArchivedEntry>,
+    upcoming: Vec<Upcoming>,
     foreign: Vec<ForeignEntry>,
     warnings: Vec<String>,
 }
 
 impl Settled {
+    /// Every older build it has, installing or waiting.
+    fn older(&self) -> impl Iterator<Item = &ArchivedBuild> {
+        let waiting = self.upcoming.iter().flat_map(|group| &group.builds);
+        self.archived
+            .iter()
+            .map(|entry| &entry.build)
+            .chain(waiting.map(|entry| &entry.build))
+    }
+
     fn into_plan(
         self,
         offers: &[Offer],
@@ -449,7 +461,8 @@ impl Settled {
             self.foreign,
             news,
             created,
-        );
+        )
+        .with_upcoming(self.upcoming);
         Ok((plan, self.warnings))
     }
 
@@ -540,6 +553,7 @@ impl<M: PackageManager> Planning<'_, '_, M> {
                         return Ok(Settled {
                             foreign: without_needless_rebuilds(foreign, &resolution.holds),
                             archived: resolution.archived(decisions.archived),
+                            upcoming: decisions.upcoming,
                             resolution,
                             installs,
                             warnings: decisions.warnings,
@@ -676,9 +690,8 @@ impl<M: PackageManager> Planning<'_, '_, M> {
         let waits = recommended.held();
         let versions: BTreeMap<&str, &str> = self.versions().collect();
         let archived: BTreeSet<(String, String)> = recommended
-            .archived
-            .iter()
-            .map(|entry| (entry.build.name.clone(), entry.build.version.clone()))
+            .older()
+            .map(|build| (build.name.clone(), build.version.clone()))
             .filter(|(name, version)| {
                 picks
                     .iter()
@@ -790,9 +803,8 @@ impl<M: PackageManager> Planning<'_, '_, M> {
             .filter(|pick| !installs.contains(pick.name.as_str()))
             .map(|Pick { name, version, .. }| {
                 let archived = recommended
-                    .archived
-                    .iter()
-                    .any(|entry| entry.build.name == *name && entry.build.version == *version);
+                    .older()
+                    .any(|build| build.name == *name && build.version == *version);
                 let offered = versions.get(name.as_str()) == Some(&version.as_str());
                 match held.get(name) {
                     Some(reason) if offered => format!("{name} {version} was left out: {reason}"),
@@ -1562,12 +1574,17 @@ impl Resolution {
     fn archived(&self, replacements: Vec<Replacement>) -> Vec<ArchivedEntry> {
         replacements
             .into_iter()
-            .map(|Replacement { build, fits, .. }| ArchivedEntry {
-                offered_waits: self.holds.get(&build.name).cloned(),
-                build,
-                fits,
-                downloaded: false,
-            })
+            .map(
+                |Replacement {
+                     build, fits, with, ..
+                 }| ArchivedEntry {
+                    offered_waits: self.holds.get(&build.name).cloned(),
+                    build,
+                    fits,
+                    with,
+                    downloaded: false,
+                },
+            )
             .collect()
     }
 
@@ -1624,8 +1641,9 @@ mod tests {
     use crate::plan::{ArchivedBuild, Change, Need, PendingUpgrade, Plan};
     use crate::rules::Rules;
     use crate::sources::{
-        Archive, Aur, AurPackage, Downloaded, Hardware, Issue, News, NewsItem, PciDevice, Release,
-        Releases, Sources, Tracker, Unavailable,
+        Archive, Aur, AurPackage, Downloaded, Flaws, Hardware, Issue, KnownFlaws, News, NewsItem,
+        OpenReports, PackageChange, PciDevice, Release, Releases, Report, Reports, Sources,
+        Tracker, Unavailable,
     };
     use std::collections::{BTreeMap, BTreeSet};
     use std::path::Path;
@@ -1637,6 +1655,22 @@ mod tests {
     impl Tracker for Silent {
         fn open_issues(&mut self) -> Result<Vec<Issue>, Unavailable> {
             Ok(Vec::new())
+        }
+    }
+
+    impl Reports for Silent {
+        fn open_reports(&mut self) -> OpenReports {
+            OpenReports::default()
+        }
+
+        fn changes_since(&mut self, _: &Report) -> Result<Vec<PackageChange>, Unavailable> {
+            Ok(Vec::new())
+        }
+    }
+
+    impl Flaws for Silent {
+        fn known_flaws(&mut self) -> KnownFlaws {
+            KnownFlaws::default()
         }
     }
 
@@ -1701,6 +1735,8 @@ mod tests {
     fn plan(manager: &mut impl PackageManager) -> Result<Plan, Error> {
         let sources = Sources {
             tracker: &mut Silent,
+            reports: &mut Silent,
+            flaws: &mut Silent,
             archive: &mut Silent,
             aur: &mut Silent,
             news: &mut Silent,

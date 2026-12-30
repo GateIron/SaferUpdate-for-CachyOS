@@ -314,6 +314,8 @@ impl Desktop {
         let (mut tracker, mut archive) = (recorded, recorded);
         let sources = Sources {
             tracker: &mut tracker,
+            reports: &mut Nothing,
+            flaws: &mut Nothing,
             archive: &mut archive,
             aur: &mut Nothing,
             news: &mut Nothing,

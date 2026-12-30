@@ -10,6 +10,12 @@
 //! fresh as the rules ask, and after that asked for again only if they
 //! changed.
 
+mod flaws;
+mod reports;
+
+use flaws::FlawLists;
+use reports::ProblemReports;
+
 use crate::hardware::Sysfs;
 use crate::plan::ArchivedBuild;
 use crate::planner::Relations;
@@ -22,7 +28,7 @@ use curl::easy::{Easy, List};
 use jiff::Timestamp;
 use jiff::civil::DateTime;
 use jiff::tz::TimeZone;
-use serde::de::IgnoredAny;
+use serde::de::{DeserializeOwned, IgnoredAny};
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
@@ -70,6 +76,12 @@ const PAGE_FRESH_FOR: i64 = 24 * 3600;
 /// GitHub's REST API, where the tracker is read and its pages lead.
 const GITHUB_API: &str = "https://api.github.com/";
 
+/// What GitHub's REST API asks to be sent.
+const GITHUB_HEADERS: [&str; 2] = [
+    "Accept: application/vnd.github+json",
+    "X-GitHub-Api-Version: 2022-11-28",
+];
+
 /// The longest GitHub is not asked when it stops answering: its limits
 /// reset within the hour, and a longer wait, kept between runs, could keep
 /// a report unread for days.
@@ -82,6 +94,8 @@ const UNNAMED_LIMIT: i64 = 60;
 /// The sources the rules read, live.
 pub struct Web {
     tracker: GitHubTracker,
+    reports: ProblemReports,
+    flaws: FlawLists,
     archive: CachyArchive,
     aur: AurRpc,
     news: Feeds,
@@ -106,6 +120,8 @@ impl Web {
                 kept: None,
                 read: None,
             },
+            reports: ProblemReports::new(rules),
+            flaws: FlawLists::new(rules),
             archive: CachyArchive {
                 url: rules.archive_url().to_owned(),
                 http: Http::default(),
@@ -158,7 +174,7 @@ impl Web {
         self
     }
 
-    /// Keeps the tracker's pages in `dir` between runs, so that they are
+    /// Keeps the tracker's pages, the reports' and the flaws known in `dir` between runs, so that they are
     /// used again while fresh, and a page is sent again only when it has
     /// changed; keeps there the news items' pages, which are sent again only
     /// when they have changed; and keeps there what GateIron's releases
@@ -166,6 +182,8 @@ impl Web {
     #[must_use]
     pub fn keeping_in(mut self, dir: &Path) -> Self {
         self.tracker.kept = Some(dir.join("tracker.json"));
+        self.reports.keep_in(dir);
+        self.flaws.keep_in(dir);
         self.news.kept = Some(dir.join("news-pages.json"));
         self.releases.kept = Some(dir.join("gateiron"));
         self
@@ -175,6 +193,8 @@ impl Web {
     pub fn sources(&mut self) -> Sources<'_> {
         Sources {
             tracker: &mut self.tracker,
+            reports: &mut self.reports,
+            flaws: &mut self.flaws,
             archive: &mut self.archive,
             aur: &mut self.aur,
             news: &mut self.news,
@@ -231,34 +251,14 @@ impl Tracker for GitHubTracker {
         } = self;
         read.get_or_insert_with(|| {
             let mut pages = kept.as_deref().map(Pages::load).unwrap_or_default();
-            let issues = pages.open_issues(url, now(), *fresh_for, |page, etag| {
-                let mut headers = vec![
-                    "Accept: application/vnd.github+json".to_owned(),
-                    "X-GitHub-Api-Version: 2022-11-28".to_owned(),
-                ];
-                headers.extend(etag.map(|etag| format!("If-None-Match: {etag}")));
-                let headers: Vec<&str> = headers.iter().map(String::as_str).collect();
-                let Some(response) = http.get_if_changed(page, &headers)? else {
-                    return Ok(None);
-                };
-                let issues = parse_issues(&response.body)
-                    .map_err(|error| Failure::unavailable(page, error))?;
-                if response
-                    .next
-                    .as_ref()
-                    .is_some_and(|next| !next.starts_with(GITHUB_API))
-                {
-                    return Err(Failure::unavailable(
-                        page,
-                        "its next page is not on GitHub's API",
-                    ));
-                }
-                Ok(Some(Page {
-                    etag: response.etag,
-                    issues,
-                    next: response.next,
-                }))
-            });
+            let issues = pages.read(
+                url,
+                GITHUB_API,
+                http,
+                &GITHUB_HEADERS,
+                *fresh_for,
+                parse_issues,
+            );
             if let Some(path) = kept {
                 // Losing the pages costs only their sending again.
                 let _ = pages.save(path);
@@ -269,11 +269,11 @@ impl Tracker for GitHubTracker {
     }
 }
 
-/// The tracker's pages as last sent, kept between runs.
+/// A list's pages as last sent, kept between runs.
 #[derive(Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-struct Pages {
+struct Pages<T> {
     /// Each page by its address.
-    by_address: BTreeMap<String, Page>,
+    by_address: BTreeMap<String, Page<T>>,
     /// When they were last read whole, in seconds since the Unix epoch.
     read_at: Option<i64>,
     /// When GitHub said it would answer again, in seconds since the Unix
@@ -281,17 +281,17 @@ struct Pages {
     limited_until: Option<i64>,
 }
 
-/// A page of the tracker's open issues.
+/// A page of a list of open issues.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-struct Page {
+struct Page<T> {
     /// The version GitHub gave it, to ask whether it has changed.
     etag: Option<String>,
-    issues: Vec<Issue>,
+    issues: Vec<T>,
     /// The next page's address.
     next: Option<String>,
 }
 
-impl Pages {
+impl<T: Clone + Default + Serialize + DeserializeOwned> Pages<T> {
     /// The pages kept in `path`, or none when they cannot be read.
     fn load(path: &Path) -> Self {
         std::fs::read(path)
@@ -318,8 +318,8 @@ impl Pages {
         first: &str,
         now: i64,
         fresh_for: Duration,
-        mut ask: impl FnMut(&str, Option<&str>) -> Result<Option<Page>, Failure>,
-    ) -> Result<Vec<Issue>, Unavailable> {
+        mut ask: impl FnMut(&str, Option<&str>) -> Result<Option<Page<T>>, Failure>,
+    ) -> Result<Vec<T>, Unavailable> {
         if let Some(issues) = self.fresh(first, now, fresh_for) {
             return Ok(issues);
         }
@@ -364,11 +364,13 @@ impl Pages {
 
     /// Every open issue kept, from `first` on, if they were read whole less
     /// than `fresh_for` before `now`. A clock set back makes them stale.
-    fn fresh(&self, first: &str, now: i64, fresh_for: Duration) -> Option<Vec<Issue>> {
+    fn fresh(&self, first: &str, now: i64, fresh_for: Duration) -> Option<Vec<T>> {
         let age = u64::try_from(now - self.read_at?).ok()?;
-        if age >= fresh_for.as_secs() {
-            return None;
-        }
+        (age < fresh_for.as_secs()).then(|| self.last(first))?
+    }
+
+    /// Every open issue kept, from `first` on, if they were read whole.
+    fn last(&self, first: &str) -> Option<Vec<T>> {
         let mut issues = Vec::new();
         let mut next = Some(first);
         for _ in 0..MAX_ISSUE_PAGES {
@@ -380,6 +382,44 @@ impl Pages {
             next = page.next.as_deref();
         }
         next.is_none().then_some(issues)
+    }
+
+    /// Every open issue from `first`, asked for through `http` with
+    /// `headers` as [`Self::open_issues`] says, each page read by `parse`.
+    /// The pages after the first are on the same `api`.
+    fn read(
+        &mut self,
+        first: &str,
+        api: &str,
+        http: &mut Http,
+        headers: &[&str],
+        fresh_for: Duration,
+        parse: impl Fn(&[u8]) -> Result<Vec<T>, serde_json::Error>,
+    ) -> Result<Vec<T>, Unavailable> {
+        self.open_issues(first, now(), fresh_for, |page, etag| {
+            let changed = etag.map(|etag| format!("If-None-Match: {etag}"));
+            let headers: Vec<&str> = headers.iter().copied().chain(changed.as_deref()).collect();
+            let Some(response) = http.get_if_changed(page, &headers)? else {
+                return Ok(None);
+            };
+            let issues =
+                parse(&response.body).map_err(|error| Failure::unavailable(page, error))?;
+            if response
+                .next
+                .as_ref()
+                .is_some_and(|next| !next.starts_with(api))
+            {
+                return Err(Failure::unavailable(
+                    page,
+                    "its next page is on another site",
+                ));
+            }
+            Ok(Some(Page {
+                etag: response.etag,
+                issues,
+                next: response.next,
+            }))
+        })
     }
 }
 
@@ -559,7 +599,7 @@ fn parse_aur_answer(body: &[u8], kind: &str) -> Result<Vec<AurPackage>, String> 
 }
 
 /// A form value with everything but unreserved characters escaped.
-fn percent_encode(text: &str) -> String {
+pub(crate) fn percent_encode(text: &str) -> String {
     text.bytes()
         .map(|byte| match byte {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
@@ -1879,7 +1919,7 @@ mod tests {
         }
     }
 
-    fn page(etag: &str, numbers: &[u64], next: Option<&str>) -> Page {
+    fn page(etag: &str, numbers: &[u64], next: Option<&str>) -> Page<Issue> {
         Page {
             etag: Some(etag.to_owned()),
             issues: numbers.iter().copied().map(issue).collect(),
@@ -2038,7 +2078,7 @@ mod tests {
 
         assert_eq!(Pages::load(&path), pages);
         assert_eq!(
-            Pages::load(&dir.path().join("absent.json")),
+            Pages::<Issue>::load(&dir.path().join("absent.json")),
             Pages::default()
         );
     }

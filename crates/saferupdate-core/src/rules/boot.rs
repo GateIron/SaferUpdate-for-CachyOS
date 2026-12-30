@@ -5,6 +5,7 @@
 //! a new build of one waits until it has been out long enough, with no open
 //! report in CachyOS's kernel tracker that it does not boot.
 
+use super::flaws::Fixes;
 use super::graph::{Graph, Node};
 use super::values::{DirectoryUrl, FreshMinutes, GitHubRepository, Phrase};
 use super::{days, pkgver};
@@ -25,6 +26,9 @@ pub(super) struct BootRules {
     /// Days a build is out before it may install when it builds again a
     /// version already waiting, whose wait it otherwise takes over.
     pub(super) replacement_wait_days: u32,
+    /// Days a build is out before it may install when it fixes a serious
+    /// security flaw.
+    pub(super) urgent_wait_days: u32,
     /// What starts the machine besides the kernels.
     pub(super) packages: Vec<String>,
     pub(super) tracker: TrackerRules,
@@ -143,6 +147,26 @@ impl BootRules {
             let taken_over = first + days(self.wait_days);
             own.min(taken_over.max(since + days(self.replacement_wait_days)))
         })
+    }
+}
+
+impl BootRules {
+    /// When the wait of `version` of the package `node` offers ends, as
+    /// [`Self::qualifies`] says, or sooner if it fixes a serious flaw.
+    pub(super) fn ready(
+        &self,
+        node: &Node<'_>,
+        version: &str,
+        since: i64,
+        offered: &FirstOffered,
+        fixes: &Fixes,
+    ) -> i64 {
+        let qualifies = self.qualifies(node.name(), version, since, offered);
+        if fixes.of(node, version).is_some() {
+            qualifies.min(since + days(self.urgent_wait_days))
+        } else {
+            qualifies
+        }
     }
 }
 

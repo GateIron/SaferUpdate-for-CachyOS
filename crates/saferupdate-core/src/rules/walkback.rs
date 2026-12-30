@@ -20,15 +20,17 @@
 //! tried in that order of preference, and the first that fits is taken.
 //! Each package has a handful of choices, as only those that qualify count.
 
-use super::Decisions;
 use super::boot::BootRules;
+use super::flaws::Fixes;
 use super::graph::{Build, Graph, Keeps, Node};
+use super::reports::OpenProblems;
+use super::{Decisions, early_fix};
 use crate::kept::{Kept, KeptBuild, exact_needs};
 use crate::offered::{FirstOffered, replaces};
-use crate::plan::{ArchivedBuild, HoldReason};
+use crate::plan::{ArchivedBuild, HoldReason, Upcoming, UpcomingBuild};
 use crate::planner::Replacement;
 use crate::sources::{Archive, Issue};
-use alpm::{Dep, vercmp};
+use alpm::{Dep, Depend, vercmp};
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -36,13 +38,59 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 /// source, and what they could install, in order of preference.
 struct Unit<'g> {
     members: Vec<&'g Node<'g>>,
-    choices: Vec<Choice>,
+    /// The builds it could install, the newest first. A build reported is not
+    /// among them.
+    candidates: Vec<Candidate>,
+}
+
+/// A build a unit could install once its wait ends.
+struct Candidate {
+    choice: Choice,
+    version: String,
+    /// When its wait ends.
+    qualifies: i64,
+    /// The flaw under attack it fixes, by its CVE number.
+    fixes: Option<String>,
+}
+
+impl Unit<'_> {
+    /// What it could install at `now`, in order of preference.
+    fn choices(&self, now: i64) -> Vec<&Choice> {
+        self.candidates
+            .iter()
+            .filter(|candidate| candidate.qualifies <= now)
+            .map(|candidate| &candidate.choice)
+            .chain([&Choice::Stay])
+            .collect()
+    }
+
+    /// The builds whose waits are not over at `now`, the longest out first.
+    fn early(&self, now: i64) -> impl DoubleEndedIterator<Item = &Candidate> {
+        let waits = move |candidate: &&Candidate| candidate.qualifies > now;
+        self.candidates.iter().rev().filter(waits)
+    }
+
+    /// The builds that fix a flaw under attack: those whose waits are over at
+    /// `now`, the newest first, then the others, the longest out first.
+    fn fixing(&self, now: i64) -> Vec<&Choice> {
+        self.candidates
+            .iter()
+            .filter(|candidate| candidate.qualifies <= now)
+            .chain(self.early(now))
+            .filter(|candidate| candidate.fixes.is_some())
+            .map(|candidate| &candidate.choice)
+            .collect()
+    }
 }
 
 /// What says whether a build has been out long enough, with no report.
 pub(super) struct Known<'k> {
     /// The tracker's open issues.
     pub(super) issues: &'k [Issue],
+    /// The problems reported to Arch and to CachyOS.
+    pub(super) problems: &'k OpenProblems<'k>,
+    /// The security flaws known.
+    pub(super) fixes: &'k Fixes,
     /// Since when each build offered here has been out.
     pub(super) offered: &'k FirstOffered,
     /// The builds kept while they waited.
@@ -54,6 +102,7 @@ pub(super) struct Known<'k> {
 }
 
 /// An archived build to install in place of the one `node` offers.
+#[derive(Clone)]
 struct Taken<'g> {
     node: &'g Node<'g>,
     kept: ArchivedBuild,
@@ -64,6 +113,7 @@ struct Taken<'g> {
 }
 
 /// What a unit can install.
+#[derive(Clone, PartialEq, Eq)]
 enum Choice {
     /// The builds offered, which wait no longer.
     Offered,
@@ -95,10 +145,7 @@ impl BootRules {
         let units: Vec<Unit<'_>> = self
             .units(graph, &decided)
             .into_iter()
-            .map(|members| Unit {
-                choices: self.choices(&members, &mut builds, known),
-                members,
-            })
+            .map(|members| self.unit(members, &mut builds, known))
             .collect();
         let walk = Walk {
             graph,
@@ -106,29 +153,20 @@ impl BootRules {
             decided: &decided,
             expand: &expand,
             rules: self,
+            now: known.now,
         };
-        // In order of preference, the first unit's turning slowest, up to
-        // staying everywhere, which is what the rules decided without the
-        // walkback.
-        let counts: Vec<usize> = units.iter().map(|unit| unit.choices.len()).collect();
-        let stays: Vec<usize> = counts.iter().map(|count| count - 1).collect();
-        let mut choice = vec![0; units.len()];
-        while choice != stays {
-            let chosen: Vec<(&Unit<'_>, &Choice)> = units
-                .iter()
-                .zip(&choice)
-                .map(|(unit, &index)| (unit, &unit.choices[index]))
-                .collect();
-            if let Some(decisions) = walk.decide(&chosen, &mut builds) {
-                return decisions;
+        let mut decisions = walk.decide_now(&units, &mut builds);
+        if known.picked.is_none() {
+            let now = walk.combinations(&units, &decisions, &mut builds);
+            decisions.upcoming = walk.upcoming(&units, &now, &mut builds);
+            for taken in &mut decisions.archived {
+                let name = &taken.build.name;
+                if let Some(all) = now.iter().find(|all| all.has(name)) {
+                    taken.with = all.names().filter(|other| other != name).collect();
+                }
             }
-            next(&mut choice, &counts);
         }
-        Decisions {
-            holds: decided,
-            archived: Vec::new(),
-            warnings: Vec::new(),
-        }
+        decisions
     }
 
     /// The boot packages that wait, each with the packages built from the
@@ -169,43 +207,63 @@ impl BootRules {
             .collect()
     }
 
-    /// What a unit could install, in order of preference: the builds
-    /// offered, when they qualify; the archived builds that qualify, newest
-    /// first; and staying.
-    fn choices(
+    /// The unit of `members`, with the builds it could install: the one
+    /// offered, and the archived ones.
+    fn unit<'g>(
         &self,
-        members: &[&Node<'_>],
+        members: Vec<&'g Node<'g>>,
         builds: &mut ArchivedBuilds<'_>,
         known: &Known<'_>,
-    ) -> Vec<Choice> {
-        let offered = &members[0].offer().package;
+    ) -> Unit<'g> {
+        let leader = members[0];
+        let offered = &leader.offer().package;
         // The archive dates a build from its upload, which can be a day before
         // it was out: that stands in only for a build never offered here.
-        let qualifies = |version: &str, dated: i64, or_since: i64| {
+        let since = |version: &str, or_since: i64| {
             let since = known.offered.since(&offered.name, version);
-            let since = since.unwrap_or(or_since);
-            self.qualifies(&offered.name, version, since, known.offered) <= known.now
-                && self
-                    .tracker
-                    .reports(known.issues, version, dated)
-                    .is_empty()
+            since.unwrap_or(or_since)
         };
-        let mut choices = Vec::new();
-        if qualifies(&offered.version, offered.build_date, known.now) {
-            choices.push(Choice::Offered);
-        }
-        let qualifying = self.archived(members, builds).into_iter().filter(|builds| {
-            let listed = builds[0].published;
-            let picked = known.picked.is_none_or(|picked| {
-                builds
+        let candidate = |choice: Choice, version: &str, dated: i64, since: i64| {
+            let is_reported = !self
+                .tracker
+                .reports(known.issues, version, dated)
+                .is_empty()
+                || members
                     .iter()
-                    .all(|build| picked.contains(&(build.name.clone(), build.version.clone())))
+                    .any(|member| known.problems.holding(member, version, since).is_some());
+            (!is_reported).then(|| Candidate {
+                choice,
+                version: version.to_owned(),
+                qualifies: self.ready(leader, version, since, known.offered, known.fixes),
+                fixes: known.fixes.under_attack(leader, version).map(str::to_owned),
+            })
+        };
+        let out_since = since(&offered.version, known.now);
+        let newest = candidate(
+            Choice::Offered,
+            &offered.version,
+            offered.build_date,
+            out_since,
+        );
+        let older = self
+            .archived(&members, builds)
+            .into_iter()
+            .filter_map(|archived| {
+                let version = archived[0].version.clone();
+                let listed = archived[0].published;
+                let is_picked = known.picked.is_none_or(|picked| {
+                    archived
+                        .iter()
+                        .all(|build| picked.contains(&(build.name.clone(), build.version.clone())))
+                });
+                let out_since = since(&version, listed);
+                is_picked
+                    .then(|| candidate(Choice::Archived(archived), &version, listed, out_since))?
             });
-            picked && qualifies(&builds[0].version, listed, listed)
-        });
-        choices.extend(qualifying.map(Choice::Archived));
-        choices.push(Choice::Stay);
-        choices
+        Unit {
+            candidates: newest.into_iter().chain(older).collect(),
+            members,
+        }
     }
 
     /// The older builds of packages built from the same source, newest first:
@@ -378,6 +436,33 @@ impl ArchivedBuilds<'_> {
     }
 }
 
+/// Archived builds that install only with one another, and the updates in the
+/// build offered that they install only with, by name.
+struct Combination {
+    older: Vec<Replacement>,
+    with: Vec<String>,
+}
+
+impl Combination {
+    fn has(&self, name: &str) -> bool {
+        self.older.iter().any(|taken| taken.build.name == name)
+    }
+
+    /// Every package in it.
+    fn names(&self) -> impl Iterator<Item = String> {
+        let older = self.older.iter().map(|taken| taken.build.name.clone());
+        older.chain(self.with.iter().cloned())
+    }
+
+    /// The archived builds, by name and version.
+    fn versions(&self) -> BTreeSet<(String, String)> {
+        self.older
+            .iter()
+            .map(|taken| (taken.build.name.clone(), taken.build.version.clone()))
+            .collect()
+    }
+}
+
 /// What every combination of choices is decided from: the packages
 /// `nominated`, what the rules `decided` from them, how `expand` adds to
 /// what waits, and the boot `rules`.
@@ -387,9 +472,282 @@ struct Walk<'w, E> {
     decided: &'w BTreeMap<String, HoldReason>,
     expand: &'w E,
     rules: &'w BootRules,
+    now: i64,
 }
 
 impl<'w, E: Fn(&mut BTreeMap<String, HoldReason>, &Keeps<'_>)> Walk<'w, E> {
+    /// What the rules decide now. What fixes a flaw under attack comes first,
+    /// all of it or else one at a time, and then the builds whose waits are
+    /// over.
+    fn decide_now(&self, units: &[Unit<'w>], builds: &mut ArchivedBuilds<'_>) -> Decisions {
+        let urgent: Vec<usize> = (0..units.len())
+            .filter(|&at| !units[at].fixing(self.now).is_empty())
+            .collect();
+        let each = urgent.iter().map(|&at| vec![at]);
+        let each = each.filter(|_| urgent.len() > 1);
+        let all = (!urgent.is_empty()).then(|| urgent.clone());
+        for hurried in all.into_iter().chain(each) {
+            let choices: Vec<Vec<&Choice>> = units
+                .iter()
+                .enumerate()
+                .map(|(at, unit)| {
+                    if hurried.contains(&at) {
+                        return unit.fixing(self.now);
+                    }
+                    let early = unit.early(self.now).map(|candidate| &candidate.choice);
+                    unit.choices(self.now).into_iter().chain(early).collect()
+                })
+                .collect();
+            let Some((chosen, mut decisions)) = self.first_fit(units, &choices, builds) else {
+                continue;
+            };
+            for (unit, choice) in units.iter().zip(chosen) {
+                let mut early = unit.early(self.now);
+                let taken = early.find(|candidate| candidate.choice == *choice);
+                if let Some(candidate) = taken
+                    && let Some(flaw) = &candidate.fixes
+                {
+                    let name = unit.members[0].name();
+                    let warning = early_fix(name, &candidate.version, flaw);
+                    decisions.warnings.push(warning);
+                }
+            }
+            return decisions;
+        }
+        self.decide_at(self.now, units, builds)
+            .unwrap_or_else(|| Decisions {
+                holds: self.decided.clone(),
+                archived: Vec::new(),
+                upcoming: Vec::new(),
+                warnings: Vec::new(),
+            })
+    }
+
+    /// What the rules decide with the builds whose waits are over at `now`,
+    /// or nothing when none fits.
+    fn decide_at(
+        &self,
+        now: i64,
+        units: &[Unit<'w>],
+        builds: &mut ArchivedBuilds<'_>,
+    ) -> Option<Decisions> {
+        let choices: Vec<Vec<&Choice>> = units.iter().map(|unit| unit.choices(now)).collect();
+        let (_, decisions) = self.first_fit(units, &choices, builds)?;
+        Some(decisions)
+    }
+
+    /// The archived builds that would install as the waits end, with nothing
+    /// new out by then, the soonest first, but for the combinations that
+    /// install `now`.
+    fn upcoming(
+        &self,
+        units: &[Unit<'w>],
+        now: &[Combination],
+        builds: &mut ArchivedBuilds<'_>,
+    ) -> Vec<Upcoming> {
+        let ends: BTreeSet<i64> = units
+            .iter()
+            .flat_map(|unit| unit.early(self.now))
+            .map(|candidate| candidate.qualifies)
+            .collect();
+        let mut seen: Vec<_> = now.iter().map(Combination::versions).collect();
+        let mut upcoming = Vec::new();
+        for qualifies in ends {
+            let Some(decisions) = self.decide_at(qualifies, units, builds) else {
+                continue;
+            };
+            for combination in self.combinations(units, &decisions, builds) {
+                let versions = combination.versions();
+                if seen.contains(&versions) {
+                    continue;
+                }
+                seen.push(versions);
+                let builds = combination.older.into_iter().map(|taken| UpcomingBuild {
+                    reason: Self::waits(units, &taken, qualifies),
+                    build: taken.build,
+                    fits: taken.fits,
+                    downloaded: false,
+                });
+                upcoming.push(Upcoming {
+                    qualifies,
+                    builds: builds.collect(),
+                    with: combination.with,
+                });
+            }
+        }
+        upcoming
+    }
+
+    /// The archived builds that install by `decisions`, each combination with
+    /// the updates it installs only with.
+    fn combinations(
+        &self,
+        units: &[Unit<'w>],
+        decisions: &Decisions,
+        builds: &mut ArchivedBuilds<'_>,
+    ) -> Vec<Combination> {
+        self.together(units, &decisions.archived)
+            .into_iter()
+            .map(|older| Combination {
+                with: self.offered_with(&older, decisions, builds),
+                older,
+            })
+            .collect()
+    }
+
+    /// The updates that install by `decisions` in the build offered, and that
+    /// the builds `older` need, or that need them: the installed build of one
+    /// does not fit.
+    fn offered_with(
+        &self,
+        older: &[Replacement],
+        decisions: &Decisions,
+        builds: &mut ArchivedBuilds<'_>,
+    ) -> Vec<String> {
+        let mut changed: Vec<(&str, Build)> = older
+            .iter()
+            .filter_map(|taken| {
+                let build = builds.read(&taken.build)?.clone();
+                Some((taken.build.name.as_str(), build))
+            })
+            .collect();
+        let mut rest: Vec<&'w Node<'w>> = self
+            .graph
+            .nodes()
+            .filter(|node| {
+                let name = node.name();
+                let is_older = |taken: &Replacement| taken.build.name == name;
+                !decisions.holds.contains_key(name) && !decisions.archived.iter().any(is_older)
+            })
+            .collect();
+        let own = changed.len();
+        let mut at = 0;
+        while let Some((name, build)) = changed.get(at).cloned() {
+            at += 1;
+            let (tied, others): (Vec<_>, Vec<_>) = rest.into_iter().partition(|node| {
+                let broken = node
+                    .installed()
+                    .is_some_and(|installed| !installed.pins_fit(name, &build));
+                broken
+                    || build.depends().iter().any(|need| {
+                        node.offered().satisfies(node.name(), need)
+                            && !node
+                                .installed()
+                                .is_some_and(|installed| installed.satisfies(node.name(), need))
+                    })
+            });
+            rest = others;
+            changed.extend(
+                tied.iter()
+                    .map(|node| (node.name(), node.offered().clone())),
+            );
+        }
+        let mut with: Vec<String> = changed[own..]
+            .iter()
+            .map(|(name, _)| (*name).to_owned())
+            .collect();
+        with.sort();
+        with
+    }
+
+    /// Why the build `taken` waits until `qualifies`.
+    fn waits(units: &[Unit<'w>], taken: &Replacement, qualifies: i64) -> HoldReason {
+        let name = &taken.build.name;
+        let unit = units
+            .iter()
+            .find(|unit| unit.members.iter().any(|member| member.name() == name));
+        match unit.map(|unit| unit.members[0].name()) {
+            Some(leader) if leader == name => HoldReason::NewBootBuild { qualifies },
+            Some(leader) => HoldReason::SameSource {
+                waits_for: leader.to_owned(),
+            },
+            None => {
+                let need = taken.fits.first().map(|fit| Depend::new(fit.as_str()));
+                need.map_or(HoldReason::NewBootBuild { qualifies }, |need| {
+                    HoldReason::DependsOnHeld {
+                        waits_for: need.name().to_owned(),
+                        dependency: need.to_string(),
+                    }
+                })
+            }
+        }
+    }
+
+    /// The builds `taken`, those that install only with one another together:
+    /// built from the same source, or fitting the same build of a package
+    /// named, which is not the one installed.
+    fn together(&self, units: &[Unit<'w>], taken: &[Replacement]) -> Vec<Vec<Replacement>> {
+        let new_needs = |one: &Replacement| -> Vec<String> {
+            let is_installed = |fit: &&String| {
+                let need = Depend::new(fit.as_str());
+                let mut nodes = self.graph.nodes();
+                let provider = nodes.find(|node| node.name() == need.name());
+                // One with no other build offered is the one installed.
+                provider
+                    .and_then(Node::installed)
+                    .is_none_or(|build| build.satisfies(need.name(), &need))
+            };
+            let new = one.fits.iter().filter(|fit| !is_installed(fit));
+            new.cloned().collect()
+        };
+        let tied = |one: &Replacement, other: &Replacement| {
+            let (needs, others) = (new_needs(one), new_needs(other));
+            let names = |needs: &[String], name: &str| {
+                needs
+                    .iter()
+                    .any(|need| Depend::new(need.as_str()).name() == name)
+            };
+            units.iter().any(|unit| {
+                let has = |name: &str| unit.members.iter().any(|member| member.name() == name);
+                has(&one.build.name) && has(&other.build.name)
+            }) || needs.iter().any(|need| others.contains(need))
+                || names(&needs, &other.build.name)
+                || names(&others, &one.build.name)
+        };
+        let mut groups: Vec<Vec<Replacement>> = Vec::new();
+        for build in taken {
+            let (joined, apart): (Vec<_>, Vec<_>) = groups
+                .into_iter()
+                .partition(|group| group.iter().any(|other| tied(build, other)));
+            groups = apart;
+            let mut group: Vec<Replacement> = joined.into_iter().flatten().collect();
+            group.push(build.clone());
+            groups.push(group);
+        }
+        groups
+    }
+
+    /// What the rules decide for the first of `choices` that fits, with what
+    /// each unit takes: in order of preference, the first unit's turning
+    /// slowest. Staying everywhere is what the rules decided without the
+    /// walkback, and is not among them.
+    fn first_fit<'c>(
+        &self,
+        units: &[Unit<'w>],
+        choices: &[Vec<&'c Choice>],
+        builds: &mut ArchivedBuilds<'_>,
+    ) -> Option<(Vec<&'c Choice>, Decisions)> {
+        let counts: Vec<usize> = choices.iter().map(Vec::len).collect();
+        let combinations = counts.iter().product::<usize>();
+        let mut choice = vec![0; units.len()];
+        for _ in 0..combinations {
+            let taken: Vec<&Choice> = choices
+                .iter()
+                .zip(&choice)
+                .map(|(choices, &index)| choices[index])
+                .collect();
+            next(&mut choice, &counts);
+            if taken.iter().all(|&choice| *choice == Choice::Stay) {
+                continue;
+            }
+            let chosen: Vec<(&Unit<'_>, &Choice)> = units.iter().zip(taken.clone()).collect();
+            if let Some(decisions) = self.decide(&chosen, builds) {
+                return Some((taken, decisions));
+            }
+        }
+        None
+    }
+
     /// What the rules decide when each unit takes its choice in `chosen`,
     /// or nothing when that does not fit. A unit that takes the builds
     /// offered waits no longer, nor does what waited only for it; the
@@ -409,6 +767,16 @@ impl<'w, E: Fn(&mut BTreeMap<String, HoldReason>, &Keeps<'_>)> Walk<'w, E> {
         for &(unit, choice) in chosen {
             match choice {
                 Choice::Offered => {
+                    // Its own wait is over, or it goes ahead of it.
+                    let mut early = unit.early(self.now);
+                    if early.any(|candidate| candidate.choice == Choice::Offered) {
+                        for member in &unit.members {
+                            let hold = holds.get(member.name());
+                            if hold.is_some_and(|hold| hold.waited_out().is_some()) {
+                                holds.remove(member.name());
+                            }
+                        }
+                    }
                     released.extend(unit.members.iter().copied());
                     continue;
                 }
@@ -462,11 +830,13 @@ impl<'w, E: Fn(&mut BTreeMap<String, HoldReason>, &Keeps<'_>)> Walk<'w, E> {
                     .map(ToString::to_string)
                     .collect(),
                 fits: taken.fits,
+                with: Vec::new(),
             })
             .collect();
         Some(Decisions {
             holds,
             archived,
+            upcoming: Vec::new(),
             warnings: Vec::new(),
         })
     }

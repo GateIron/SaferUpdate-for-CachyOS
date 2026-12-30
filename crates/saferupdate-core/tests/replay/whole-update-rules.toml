@@ -10,6 +10,7 @@
 [boot]
 wait_days = 14
 replacement_wait_days = 7
+urgent_wait_days = 7
 packages = ["nvidia-utils"]
 
 [boot.tracker]
@@ -46,6 +47,31 @@ mesa = { series = 2, holds = "everything" }
 glibc = { series = 2, holds = "everything" }
 systemd = { series = 1, holds = "everything" }
 mkinitcpio = { series = 1, holds = "everything" }
+
+[reports]
+days = 60
+later_version_days = 7
+fresh_minutes = 60
+
+[reports.arch]
+api = "https://gitlab.archlinux.org/api/v4/"
+group = "archlinux/packaging/packages"
+labels = ["scope::regression", "severity::1-critical", "severity::2-high"]
+repositories = []
+fix_words = []
+
+[reports.cachyos]
+repository = "CachyOS/CachyOS-PKGBUILDS"
+label = "bug"
+phrases = []
+
+[flaws]
+tracker = "https://security.archlinux.org/issues/all.json"
+severities = ["High", "Critical"]
+exploited = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
+exploited_days = 365
+records = "https://cveawg.mitre.org/api/cve/"
+fresh_minutes = 360
 
 # The corpus has no hardware, news or AUR to read.
 [nvidia]

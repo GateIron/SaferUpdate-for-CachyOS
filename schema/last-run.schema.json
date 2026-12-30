@@ -353,6 +353,35 @@
           ]
         },
         {
+          "description": "A serious problem is reported with it, or with an earlier version that may not be fixed yet.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "reported_problem"
+            },
+            "problems": {
+              "description": "The reports, open now.",
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Problem"
+              }
+            },
+            "qualifies": {
+              "description": "When it may install, in seconds since the Unix epoch, if they are all about earlier versions.",
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int64"
+            }
+          },
+          "required": [
+            "kind",
+            "problems"
+          ]
+        },
+        {
           "description": "It begins a new series of a release, which has not been out long enough.",
           "type": "object",
           "properties": {
@@ -1077,6 +1106,24 @@
           "type": "string",
           "const": "interrupted"
         }
+      ]
+    },
+    "Problem": {
+      "description": "A problem someone reported.",
+      "type": "object",
+      "properties": {
+        "link": {
+          "description": "Where it is read.",
+          "type": "string"
+        },
+        "title": {
+          "description": "The report's title.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "title",
+        "link"
       ]
     },
     "Removed": {

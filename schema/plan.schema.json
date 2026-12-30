@@ -67,6 +67,14 @@
         "$ref": "#/$defs/Set"
       }
     },
+    "upcoming": {
+      "description": "Older builds of boot packages that wait, as the builds offered do, that would install in their place as their own waits end, the soonest first. A plan from before these were listed has none.",
+      "type": "array",
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/Upcoming"
+      }
+    },
     "warnings": {
       "description": "What could not be checked or honoured while planning, for a person to read. A plan from before these were listed has none.",
       "type": "array",
@@ -142,6 +150,14 @@
         "version": {
           "description": "The build's version.",
           "type": "string"
+        },
+        "with": {
+          "description": "The other packages it installs only with, by name: older builds, or updates in the build offered. A plan from before these were listed has none.",
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          }
         }
       },
       "required": [
@@ -551,6 +567,35 @@
           },
           "required": [
             "kind"
+          ]
+        },
+        {
+          "description": "A serious problem is reported with it, or with an earlier version that may not be fixed yet.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "reported_problem"
+            },
+            "problems": {
+              "description": "The reports, open now.",
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Problem"
+              }
+            },
+            "qualifies": {
+              "description": "When it may install, in seconds since the Unix epoch, if they are all about earlier versions.",
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int64"
+            }
+          },
+          "required": [
+            "kind",
+            "problems"
           ]
         },
         {
@@ -1418,6 +1463,24 @@
         "replaces"
       ]
     },
+    "Problem": {
+      "description": "A problem someone reported.",
+      "type": "object",
+      "properties": {
+        "link": {
+          "description": "Where it is read.",
+          "type": "string"
+        },
+        "title": {
+          "description": "The report's title.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "title",
+        "link"
+      ]
+    },
     "Rebuild": {
       "description": "Why a foreign package is built again.",
       "oneOf": [
@@ -1566,6 +1629,98 @@
           "type": "string",
           "const": "keyring_required"
         }
+      ]
+    },
+    "Upcoming": {
+      "description": "Older builds, kept here or in CachyOS's archive, that install together as their waits end.",
+      "type": "object",
+      "properties": {
+        "builds": {
+          "description": "The builds.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/UpcomingBuild"
+          }
+        },
+        "qualifies": {
+          "description": "When they may install, in seconds since the Unix epoch.",
+          "type": "integer",
+          "format": "int64"
+        },
+        "with": {
+          "description": "The updates in the build offered that they install only with, by name.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "qualifies",
+        "builds",
+        "with"
+      ]
+    },
+    "UpcomingBuild": {
+      "description": "An older build that waits, and why.",
+      "type": "object",
+      "properties": {
+        "downloaded": {
+          "description": "Whether it is downloaded.",
+          "type": "boolean",
+          "default": false
+        },
+        "fits": {
+          "description": "What it and the builds from the same source need of the packages the rules name as starting the machine, as for [`ArchivedEntry::fits`].",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "name": {
+          "description": "The package's name.",
+          "type": "string"
+        },
+        "published": {
+          "description": "When the archive received it, in seconds since the Unix epoch.",
+          "type": "integer",
+          "format": "int64"
+        },
+        "reason": {
+          "description": "Why it waits.",
+          "$ref": "#/$defs/HoldReason"
+        },
+        "repository": {
+          "description": "The repository it was built for.",
+          "type": "string"
+        },
+        "size": {
+          "description": "Bytes its file has, as closely as the archive's listing says.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "default": null,
+          "minimum": 0
+        },
+        "url": {
+          "description": "Where the archive keeps it.",
+          "type": "string"
+        },
+        "version": {
+          "description": "The build's version.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "version",
+        "repository",
+        "url",
+        "published",
+        "reason",
+        "fits"
       ]
     },
     "WouldRemove": {

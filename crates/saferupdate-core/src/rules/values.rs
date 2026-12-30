@@ -36,7 +36,7 @@ impl Deref for DirectoryUrl {
 /// An HTTPS address.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(try_from = "String")]
-pub(super) struct HttpsUrl(String);
+pub(crate) struct HttpsUrl(String);
 
 impl TryFrom<String> for HttpsUrl {
     type Error = String;
@@ -135,12 +135,12 @@ impl Deref for GitHubRepository {
 /// let a build through that does not boot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(try_from = "u32")]
-pub(super) struct FreshMinutes(u32);
+pub(crate) struct FreshMinutes(u32);
 
 impl FreshMinutes {
     const MOST: u32 = 24 * 60;
 
-    pub(super) fn get(self) -> u32 {
+    pub(crate) fn get(self) -> u32 {
         self.0
     }
 }

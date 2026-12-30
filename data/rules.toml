@@ -32,6 +32,9 @@ wait_days = 14
 # and is itself out this many days at least. The build before it no longer
 # installs, unless the new one was made for another version of the driver.
 replacement_wait_days = 7
+# A build that fixes a serious security flaw, as [flaws] says, is out this many
+# days. One that fixes a flaw under attack does not wait.
+urgent_wait_days = 7
 # Besides the kernels. Every NVIDIA module requires its exact driver version,
 # so a new driver version waits with the kernels, and they with it; a
 # rebuild of the same version does not.
@@ -82,6 +85,105 @@ excluded_phrases = ["secure boot", "boot-time"]
 [boot.archive]
 url = "https://archive.cachyos.org/archive/"
 repositories = ["cachyos", "cachyos-v3", "cachyos-v4"]
+
+# A build waits while a serious problem with it is reported to Arch or to
+# CachyOS. A report that names an earlier build of the same version counts
+# until a change made to the package since says it fixes that. One that names an
+# earlier version, newer than the one installed, holds a later version until
+# that has been out later_version_days. One that names no version is about the
+# build that was out when it was opened. A report counts for `days` days: 90% of
+# Arch's serious ones from Oct 2025 to Dec 2026 were closed by then.
+#
+# When a list cannot be read, what it last said counts.
+[reports]
+days = 60
+later_version_days = 7
+fresh_minutes = 60
+
+# A report is serious by the label Arch gives it.
+[reports.arch]
+api = "https://gitlab.archlinux.org/api/v4/"
+group = "archlinux/packaging/packages"
+labels = ["scope::regression", "severity::1-critical", "severity::2-high"]
+# Where a fix Arch made is in the next build. CachyOS makes the packages in its
+# other repositories itself, and a build there waits until the report closes.
+repositories = [
+    "core",
+    "extra",
+    "multilib",
+    "cachyos-core-v3",
+    "cachyos-core-v4",
+    "cachyos-core-znver4",
+    "cachyos-extra-v3",
+    "cachyos-extra-v4",
+    "cachyos-extra-znver4",
+]
+fix_words = [
+    "fix",
+    "fixes",
+    "fixed",
+    "revert",
+    "reverts",
+    "reverted",
+    "backport",
+    "backports",
+    "patch",
+    "restore",
+    "disable",
+    "downgrade",
+]
+
+# CachyOS gives no label for how serious a report is, so its title says: it
+# names the package, the version, and one of the phrases.
+[reports.cachyos]
+repository = "CachyOS/CachyOS-PKGBUILDS"
+label = "bug"
+phrases = [
+    "broken",
+    "breaks",
+    "crash",
+    "crashes",
+    "crashing",
+    "crashed",
+    "segfault",
+    "segfaults",
+    "black screen",
+    "freeze",
+    "freezes",
+    "hangs",
+    "won't start",
+    "won’t start",
+    "wont start",
+    "doesn't start",
+    "does not start",
+    "fails to start",
+    "won't launch",
+    "doesn't launch",
+    "fails to launch",
+    "not working",
+    "stopped working",
+    "data loss",
+]
+
+# A build that fixes a security flaw under attack installs without waiting for
+# time, the one longest out that fixes it, and one that fixes a serious flaw
+# waits urgent_wait_days if it starts the machine. A build with a report against
+# it, or that does not fit the rest, waits all the same.
+#
+# A flaw is under attack when it is in CISA's catalog of known exploited
+# vulnerabilities, and serious when Arch's security tracker, which says what
+# version of a package fixes it, gives it one of the severities. A flaw's own
+# record says which kernels fix it. The catalog also takes in old flaws, so one
+# of the kernel's counts for exploited_days from when it was added.
+#
+# When a list cannot be read, what it last said counts.
+[flaws]
+tracker = "https://security.archlinux.org/issues/all.json"
+severities = ["High", "Critical"]
+exploited = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
+exploited_days = 365
+records = "https://cveawg.mitre.org/api/cve/"
+fresh_minutes = 360
 
 # Releases that are tested only as a whole, the bootloaders, and the
 # foundation of the system. A new series of one of these packages

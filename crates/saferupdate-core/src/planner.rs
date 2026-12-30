@@ -120,7 +120,8 @@ pub struct Offer {
     pub installed: Option<InstalledBuild>,
     /// Whether the build installed now installs a kernel.
     pub kernel: bool,
-    /// Whether the build installed now installs modules of a kernel.
+    /// Whether the build installed now installs modules of a kernel installed
+    /// now.
     pub modules: bool,
 }
 
@@ -133,7 +134,7 @@ pub struct Kept {
     pub build: InstalledBuild,
     /// Whether no repository has it.
     pub foreign: bool,
-    /// Whether it installs modules of a kernel.
+    /// Whether it installs modules of a kernel installed now.
     pub modules: bool,
 }
 

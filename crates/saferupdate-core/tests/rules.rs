@@ -2316,7 +2316,7 @@ fn arch_machine(module: Pkg) -> (Machine, Kept) {
     let machine = Machine::new()
         .installed([
             pkg("linux", "7.3.8-1").kernel(),
-            module.module("7.3.8-arch1-1"),
+            module.module("7.3.8-1-linux"),
             pkg("nvidia-utils", "620-1"),
         ])
         .repo(
@@ -2400,7 +2400,7 @@ fn arch_graphics(kernel: i64, driver: (&str, i64)) -> Machine {
             pkg("nvidia-open", "620-8")
                 .depends("linux")
                 .depends("nvidia-utils=620")
-                .module("7.3.8-arch1-1"),
+                .module("7.3.8-1-linux"),
             pkg("nvidia-utils", "620-1"),
         ])
         .repo(
@@ -2476,7 +2476,7 @@ fn a_kernel_waits_for_its_module_s_new_build_even_with_an_urgent_fix() {
         |module: Pkg, mut found: Recorded| machine(module).plan_with(&Rules::default(), &mut found);
 
     for found in [Recorded::new(), urgent()] {
-        let plan = plan(module().module("7.3.8-arch1-1"), found);
+        let plan = plan(module().module("7.3.8-1-linux"), found);
         assert_eq!(installed_by(&plan), Vec::<&str>::new());
         assert_eq!(
             holds(&plan, "linux"),
@@ -2509,4 +2509,26 @@ fn a_package_with_no_module_leaves_the_kernel_its_older_builds() {
     let plan = machine.plan_settled(&Rules::default(), &mut Recorded::new(), &mut local);
 
     assert_eq!(archived_versions(&plan), [("linux", "7.4.1-1")]);
+}
+
+#[test]
+fn a_kernel_behind_its_module_catches_up() {
+    let module = |version: &str| pkg("nvidia-open", version).depends("linux");
+    let linux = |age| {
+        let build = pkg("linux", "7.4.2-1").without_files();
+        build.built(days_ago(age))
+    };
+    let installed = [
+        pkg("linux", "7.3.8-1").kernel(),
+        module("620-9").module("7.4.2-1-linux"),
+    ];
+    let machine = Machine::new().installed(installed);
+    let newer_module = module("620-10").without_files().built(days_ago(1));
+    let same_module = module("620-9").without_files();
+
+    for offered in [same_module, newer_module] {
+        let machine = machine.clone().repo("extra", [linux(20), offered]);
+        let plan = machine.plan_with(&Rules::default(), &mut Recorded::new());
+        assert!(installed_by(&plan).contains(&"linux"));
+    }
 }

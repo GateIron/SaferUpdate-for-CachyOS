@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 pub(crate) struct Graph<'a> {
     nodes: Vec<Node<'a>>,
     kept: Vec<(&'a str, Build)>,
-    /// The packages of `kept` with modules of a kernel.
+    /// The packages of `kept` with modules of a kernel installed.
     kept_modules: Vec<(&'a Kept, Build)>,
     /// Who answers to each name, by its own or by one it provides.
     providers: HashMap<String, Vec<Provider>>,
@@ -136,7 +136,7 @@ impl<'a> Graph<'a> {
         }
     }
 
-    /// The installed builds with modules of a kernel.
+    /// The installed builds with modules of a kernel installed.
     pub(super) fn installed_modules(&self) -> impl Iterator<Item = &Build> {
         let offered = self.nodes().filter(|node| node.offer.modules);
         offered

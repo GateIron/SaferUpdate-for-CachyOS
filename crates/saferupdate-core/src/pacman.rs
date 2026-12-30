@@ -208,6 +208,7 @@ impl PackageManager for Pacman {
         transaction.sysupgrade()?;
         let no_additions = BTreeMap::new();
         let localdb = transaction.localdb();
+        let releases = kernel_releases(localdb);
         let sync = Path::new(transaction.dbpath()).join("sync");
         let mut entries = Entries::new(sync, transaction.dbext());
         let offers = transaction
@@ -226,7 +227,7 @@ impl PackageManager for Pacman {
                     relations: relations(package),
                     installed: installed.map(installed_build),
                     kernel: installed.is_some_and(installs_kernel),
-                    modules: installed.is_some_and(installs_modules),
+                    modules: installed.is_some_and(|package| installs_modules(package, &releases)),
                 })
             })
             .collect::<Result<Vec<_>, Error>>()?;
@@ -242,7 +243,7 @@ impl PackageManager for Pacman {
                 name: package.name().to_owned(),
                 build: installed_build(package),
                 foreign: is_foreign(&transaction, package),
-                modules: installs_modules(package),
+                modules: installs_modules(package, &releases),
             })
             .collect();
         Ok(Pending { offers, kept })
@@ -788,20 +789,38 @@ pub(crate) fn installs_kernel(package: &Package) -> bool {
         .files()
         .files()
         .iter()
-        .any(|file| names_kernel_package(file.name()))
+        .any(|file| kernel_release(file.name()).is_some())
 }
 
-/// Whether an installed package installs modules of a kernel.
-fn installs_modules(package: &Package) -> bool {
+/// Whether an installed package installs modules of one of the kernels with
+/// `releases`.
+fn installs_modules(package: &Package, releases: &BTreeSet<Vec<u8>>) -> bool {
     let files = package.files();
     files.files().iter().any(|file| {
-        let path = file.name();
-        path.starts_with(b"usr/lib/modules/")
-            && path
-                .split(|&byte| byte == b'/')
-                .next_back()
-                .is_some_and(|name| name.windows(3).any(|part| part == b".ko"))
+        let Some(path) = file.name().strip_prefix(b"usr/lib/modules/") else {
+            return false;
+        };
+        let mut parts = path.split(|&byte| byte == b'/');
+        let is_module = |name: &[u8]| name.windows(3).any(|part| part == b".ko");
+        parts
+            .next()
+            .is_some_and(|release| releases.contains(release))
+            && parts.next_back().is_some_and(is_module)
     })
+}
+
+/// The releases of the kernels installed.
+fn kernel_releases(localdb: &Db) -> BTreeSet<Vec<u8>> {
+    let mut releases = BTreeSet::new();
+    for package in localdb.pkgs() {
+        let files = package.files();
+        let found = files
+            .files()
+            .iter()
+            .filter_map(|file| kernel_release(file.name()));
+        releases.extend(found.map(<[u8]>::to_vec));
+    }
+    releases
 }
 
 /// Whether `package` satisfies `dependency`, by its name or by what it
@@ -819,12 +838,13 @@ fn strings(list: AlpmList<&Dep>) -> Vec<String> {
     list.iter().map(ToString::to_string).collect()
 }
 
-/// Whether a path is the file in which a kernel names the package it came
-/// from, `usr/lib/modules/<release>/pkgbase`, which no other package has.
-fn names_kernel_package(path: &[u8]) -> bool {
+/// The release of the kernel that installs `path`, if that is the file in
+/// which a kernel names the package it came from,
+/// `usr/lib/modules/<release>/pkgbase`, which no other package has.
+fn kernel_release(path: &[u8]) -> Option<&[u8]> {
     path.strip_prefix(b"usr/lib/modules/")
         .and_then(|rest| rest.strip_suffix(b"/pkgbase"))
-        .is_some_and(|release| !release.is_empty() && !release.contains(&b'/'))
+        .filter(|release| !release.is_empty() && !release.contains(&b'/'))
 }
 
 /// Fails unless every package the transaction removes is one that a package
@@ -907,7 +927,7 @@ fn need_on<'a>(alpm: &Alpm, dependent: &'a Package, package: &str) -> Option<&'a
 
 #[cfg(test)]
 mod tests {
-    use super::{cache_servers, configured_alpm, link_local_db, names_kernel_package};
+    use super::{cache_servers, configured_alpm, kernel_release, link_local_db};
     use alpm::{SigLevel, Usage};
     use pacmanconf::Config;
     use std::fs;
@@ -1078,16 +1098,19 @@ mod tests {
 
     #[test]
     fn a_kernel_is_known_by_the_file_naming_its_package() {
-        assert!(names_kernel_package(
-            b"usr/lib/modules/7.3.8-1-cachyos/pkgbase"
-        ));
-        assert!(!names_kernel_package(
-            b"usr/lib/modules/7.3.8-1-cachyos/vmlinuz"
-        ));
-        assert!(!names_kernel_package(
-            b"usr/lib/modules/7.3.8-1-cachyos/extra/pkgbase"
-        ));
-        assert!(!names_kernel_package(b"usr/lib/modules//pkgbase"));
-        assert!(!names_kernel_package(b"usr/share/doc/pkgbase"));
+        assert_eq!(
+            kernel_release(b"usr/lib/modules/7.3.8-1-cachyos/pkgbase"),
+            Some(b"7.3.8-1-cachyos".as_slice())
+        );
+        assert_eq!(
+            kernel_release(b"usr/lib/modules/7.3.8-1-cachyos/vmlinuz"),
+            None
+        );
+        assert_eq!(
+            kernel_release(b"usr/lib/modules/7.3.8-1-cachyos/extra/pkgbase"),
+            None
+        );
+        assert_eq!(kernel_release(b"usr/lib/modules//pkgbase"), None);
+        assert_eq!(kernel_release(b"usr/share/doc/pkgbase"), None);
     }
 }

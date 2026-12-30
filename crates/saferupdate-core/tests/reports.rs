@@ -100,6 +100,9 @@ fn a_build_made_since_waits_when_nothing_says_it_fixes_the_problem() {
     // Of a word in its text alone, as any form or log has.
     waits(reported().changed("20261224-2: Fix license files", days_ago(1)));
     waits(reported().changed("20261224-2: Fix the order they load in", days_ago(1)));
+    // One that may not work, and one that is only in the next build.
+    waits(reported().changed("20261224-2: Try to fix #1", days_ago(1)));
+    waits(reported().changed("upgpkg: 20261224-3: Fix wifi (#1)", days_ago(1)));
     // Before the report, and after the build.
     waits(reported().changed("Revert ath11k update", days_ago(3)));
     waits(reported().changed("Revert ath11k update", days_ago(0)));
@@ -366,9 +369,10 @@ fn a_report_about_the_build_installed_does_not_hold_the_next() {
     installs(&plan, "linux-firmware-atheros");
 }
 
-/// CachyOS builds Arch's package again some days after Arch does.
+/// CachyOS builds Arch's package again some days after Arch does, and Arch
+/// may build its own again with nothing put right.
 #[test]
-fn a_report_that_names_no_version_is_about_what_cachyos_builds_soon_after() {
+fn a_report_that_names_no_version_is_about_what_is_built_again_soon_after() {
     let machine = |published| {
         Machine::new().installed([pkg("rabbitmq", "4.2-1")]).repo(
             "cachyos-extra-v3",
@@ -388,6 +392,10 @@ fn a_report_that_names_no_version_is_about_what_cachyos_builds_soon_after() {
     ));
     installs(&later, "rabbitmq");
     installs(&fixed, "rabbitmq");
+
+    let mut unnamed = Recorded::new().reported("linux-firmware", "wifi is gone", "", days_ago(2));
+    let rebuilt = plan(&firmware("20261224-2", days_ago(1)), &mut unnamed);
+    assert_eq!(problems(&rebuilt).0, ["wifi is gone"]);
 }
 
 #[test]

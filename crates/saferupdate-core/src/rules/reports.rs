@@ -80,8 +80,8 @@ pub(super) struct OpenProblems<'r> {
 enum Bearing {
     /// It is about that build.
     ThisBuild,
-    /// It is about an earlier build of the same version, or about the build
-    /// of Arch's that this one may be a copy of.
+    /// It is about an earlier build of the same version, or about a build
+    /// that this one may be made again from.
     EarlierBuild,
     /// It is about an earlier version, newer than the one installed.
     EarlierVersion,
@@ -256,7 +256,7 @@ impl OpenProblems<'_> {
         for (report, bearing) in self.about(node, version, published) {
             let counts = match bearing {
                 Bearing::ThisBuild => true,
-                Bearing::EarlierBuild => !self.is_fixed(report, node, published),
+                Bearing::EarlierBuild => !self.is_fixed(report, node, version, published),
                 Bearing::EarlierVersion => self.now < later,
             };
             if counts {
@@ -284,13 +284,13 @@ impl OpenProblems<'_> {
         let installed = node.installed_version();
         let filed = self.by_project.get(&project(node.base()));
         // CachyOS builds Arch's packages again, some of them days later.
-        let is_copy = !self.rules.is_arch_s(node) || is_built_again(version);
+        let is_again = !self.rules.is_arch_s(node) || is_built_again(version);
         let lag = days(self.rules.later_version_days);
         let filed = filed.into_iter().flatten().filter_map(move |report| {
             let named = named(report).collect::<Vec<_>>();
             let of_build = |was_out| bearing(&named, installed, version, was_out, true);
             let bearing = of_build(published <= report.opened).or_else(|| {
-                let may_be_same = is_copy && published <= report.opened + lag;
+                let may_be_same = is_again && published <= report.opened + lag;
                 (may_be_same && of_build(true).is_some()).then_some(Bearing::EarlierBuild)
             })?;
             Some((report, bearing))
@@ -318,8 +318,9 @@ impl OpenProblems<'_> {
     /// gives the report's number, or says it fixes something and shares a
     /// word with the report's title, or a name with a number in it, such as
     /// `ath11k`, with its text. Any other word may be from the form it was
-    /// written on, or from a log.
-    fn is_fixed(&self, report: &Report, node: &Node<'_>, published: i64) -> bool {
+    /// written on, or from a log. A change that names a later release is not
+    /// in this build, which can be out only after that change was made.
+    fn is_fixed(&self, report: &Report, node: &Node<'_>, version: &str, published: i64) -> bool {
         let Some(changes) = self.changes.get(&report.link) else {
             return false;
         };
@@ -333,13 +334,25 @@ impl OpenProblems<'_> {
         let said: HashSet<&str> = words(&title).chain(words(&text).filter(is_model)).collect();
         let number = format!("#{}", report.number);
         let base = node.base().to_lowercase();
+        let (version, release) = parts(version);
+        let is_later = |title: &str| {
+            versions(title).map(parts).any(|(named, its_release)| {
+                let releases = its_release.zip(release);
+                named == version
+                    && releases.is_some_and(|(its, own)| vercmp(its, own) == Ordering::Greater)
+            })
+        };
         changes
             .iter()
             .filter(|change| (report.opened..=published).contains(&change.made))
+            .filter(|change| !is_later(&change.title))
             .any(|change| {
                 let title = change.title.to_lowercase();
                 let is_fix_word =
                     |word: &str| self.rules.arch.fix_words.iter().any(|fix| **fix == *word);
+                if words(&title).any(|word| TRYING.contains(&word)) {
+                    return false;
+                }
                 has_word(&title, &number)
                     || words(&title).any(is_fix_word)
                         && words(&title).any(|word| {
@@ -355,10 +368,13 @@ impl OpenProblems<'_> {
 }
 
 /// Words in the title of any change, which say nothing of what it changes.
-const GENERIC: [&str; 10] = [
-    "build", "from", "package", "release", "update", "upgpkg", "upstream", "version", "with",
-    "this",
+const GENERIC: [&str; 17] = [
+    "after", "build", "does", "from", "into", "package", "python3", "release", "that", "then",
+    "this", "update", "upgpkg", "upstream", "version", "when", "with",
 ];
+
+/// Words in the title of a change that may not put anything right.
+const TRYING: [&str; 5] = ["attempt", "attempts", "tries", "try", "trying"];
 
 fn words(text: &str) -> impl Iterator<Item = &str> {
     text.split(|c: char| !c.is_alphanumeric())
@@ -453,11 +469,12 @@ fn parts(version: &str) -> (&str, Option<&str>) {
     }
 }
 
-/// Whether CachyOS built `version` again from Arch's package, by its release.
+/// Whether `version` was built before, by its release: `2` is Arch's second
+/// build, and `1.1` is CachyOS's of Arch's first.
 fn is_built_again(version: &str) -> bool {
     version
         .rsplit_once('-')
-        .is_some_and(|(_, release)| release.contains('.'))
+        .is_some_and(|(_, release)| release != "1")
 }
 
 /// How a report that names the versions `named`, if any, bears on the build

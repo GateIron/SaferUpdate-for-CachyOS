@@ -871,7 +871,7 @@ impl<'w, E: Fn(&mut BTreeMap<String, HoldReason>, &Keeps<'_>)> Walk<'w, E> {
     /// The archived builds that come with those `taken`, of packages that
     /// require one of them at its exact version, from a source of their
     /// own, and fit it neither as installed nor as offered. Nothing when one
-    /// has no build that fits. A kernel's module is not among them: its
+    /// is ignored or has no build that fits. A kernel's module is not among them: its
     /// kernel chooses a build itself, by the days it has been out.
     fn followers(
         &self,
@@ -893,10 +893,10 @@ impl<'w, E: Fn(&mut BTreeMap<String, HoldReason>, &Keeps<'_>)> Walk<'w, E> {
                 continue;
             }
             let members = self.graph.built_together(node);
-            if members
-                .iter()
-                .any(|member| self.rules.starts_machine(member))
-            {
+            if members.iter().any(|member| {
+                self.rules.starts_machine(member)
+                    || self.decided.get(member.name()) == Some(&HoldReason::Ignored)
+            }) {
                 return None;
             }
             // Not asked how long they have been out, nor about reports: their

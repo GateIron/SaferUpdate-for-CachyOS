@@ -2243,6 +2243,54 @@ fn what_pacman_ignores_takes_no_older_build() {
     }
 }
 
+/// The older driver has waited its days, and its 32-bit libraries fit it
+/// alone.
+#[test]
+fn an_older_driver_brings_nothing_that_is_ignored() {
+    let machine = Machine::new()
+        .installed([
+            pkg("nvidia-utils", "615-1"),
+            pkg("lib32-nvidia-utils", "615-1").depends("nvidia-utils=615"),
+        ])
+        .repo(
+            KERNEL_REPO,
+            [
+                pkg("nvidia-utils", "625-1").built(days_ago(3)),
+                pkg("lib32-nvidia-utils", "625-1")
+                    .depends("nvidia-utils=625")
+                    .built(days_ago(3)),
+            ],
+        );
+    let older = |machine: Machine| {
+        let mut recorded = Recorded::new()
+            .archived(KERNEL_REPO, "nvidia-utils", "620-1", days_ago(30), &[])
+            .archived(
+                KERNEL_REPO,
+                "lib32-nvidia-utils",
+                "620-1",
+                days_ago(30),
+                &["nvidia-utils=620"],
+            );
+        let plan = machine.plan_with(&Rules::default(), &mut recorded);
+        plan.archived().len()
+    };
+
+    assert_eq!(older(machine.clone()), 2);
+    assert_eq!(older(machine.ignoring("lib32-nvidia-utils")), 0);
+}
+
+/// The headers need the kernel at no version, and with them alone DKMS
+/// removes the modules of the kernel that stays.
+#[test]
+fn a_kernel_that_is_ignored_keeps_its_headers() {
+    let plan = nvidia_machine("620.85.02-1", "620.85.02")
+        .ignoring("linux-a")
+        .plan();
+
+    assert_eq!(waits_for(&plan, "linux-a-headers"), "linux-a");
+    installs(&plan, "linux-b-headers");
+}
+
 #[test]
 fn the_rest_waits_for_a_new_glibc_that_is_ignored_and_not_for_an_old_one() {
     let machine = |age| {

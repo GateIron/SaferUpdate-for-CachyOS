@@ -126,8 +126,8 @@ impl<'a> Graph<'a> {
     /// it, and every package whose upgrade the build it keeps, from `keeps`
     /// or else the installed one, would no longer fit. Each names the
     /// package it waits for. `ties` says which count as built on it. What is
-    /// ignored may never install, so only what would no longer fit waits with
-    /// it.
+    /// ignored may never install, so of what is built on it only what needs
+    /// its new build waits.
     pub(super) fn expand(
         &self,
         holds: &mut BTreeMap<String, HoldReason>,
@@ -187,8 +187,8 @@ impl<'a> Graph<'a> {
                 .filter_map(|name| dependents.get(name))
                 .flatten()
                 .filter(|(_, dependency)| match ties {
-                    Ties::BuiltOn => self.ties(held, dependency, holds, keeps),
-                    Ties::Needing => self.needs_new_build(held, dependency, holds, keeps),
+                    Ties::BuiltOn if !is_ignored => self.ties(held, dependency, holds, keeps),
+                    _ => self.needs_new_build(held, dependency, holds, keeps),
                 })
                 .map(|&(node, dependency)| {
                     let reason = HoldReason::DependsOnHeld {
@@ -216,7 +216,6 @@ impl<'a> Graph<'a> {
             let links: Vec<_> = same_source
                 .chain(same_group)
                 .chain(built_on_it)
-                .filter(|_| !is_ignored)
                 .chain(kept_needs)
                 .collect();
             for (node, reason) in links {

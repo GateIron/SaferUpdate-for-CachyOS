@@ -100,9 +100,10 @@ fn a_build_made_since_waits_when_nothing_says_it_fixes_the_problem() {
     // Of a word in its text alone, as any form or log has.
     waits(reported().changed("20261224-2: Fix license files", days_ago(1)));
     waits(reported().changed("20261224-2: Fix the order they load in", days_ago(1)));
-    // One that may not work, and one that is only in the next build.
+    // One that may not work, and those only in a later build.
     waits(reported().changed("20261224-2: Try to fix #1", days_ago(1)));
     waits(reported().changed("upgpkg: 20261224-3: Fix wifi (#1)", days_ago(1)));
+    waits(reported().changed("upgpkg: 20270105-1: Fix wifi (#1)", days_ago(1)));
     // Before the report, and after the build.
     waits(reported().changed("Revert ath11k update", days_ago(3)));
     waits(reported().changed("Revert ath11k update", days_ago(0)));
@@ -364,9 +365,12 @@ fn a_report_about_the_build_installed_does_not_hold_the_next() {
         days_ago(2),
     );
 
-    let plan = plan(&firmware("20261110-2", days_ago(1)), &mut recorded);
+    let named = plan(&firmware("20261110-2", days_ago(1)), &mut recorded);
+    let mut recorded = Recorded::new().reported("linux-firmware", "wifi drops", "", days_ago(2));
+    let unnamed = plan(&firmware("20261110-2", days_ago(1)), &mut recorded);
 
-    installs(&plan, "linux-firmware-atheros");
+    installs(&named, "linux-firmware-atheros");
+    installs(&unnamed, "linux-firmware-atheros");
 }
 
 /// CachyOS builds Arch's package again some days after Arch does, and Arch

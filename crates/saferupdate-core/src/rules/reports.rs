@@ -283,8 +283,10 @@ impl OpenProblems<'_> {
     ) -> impl Iterator<Item = (&'p Report, Bearing)> {
         let installed = node.installed_version();
         let filed = self.by_project.get(&project(node.base()));
-        // CachyOS builds Arch's packages again, some of them days later.
-        let is_again = !self.rules.is_arch_s(node) || is_built_again(version);
+        // CachyOS builds Arch's packages again, some of them days later. A
+        // machine with an earlier build of the version has the problem now.
+        let has_version = installed.is_some_and(|installed| parts(installed).0 == parts(version).0);
+        let is_again = !has_version && (!self.rules.is_arch_s(node) || is_built_again(version));
         let lag = days(self.rules.later_version_days);
         let filed = filed.into_iter().flatten().filter_map(move |report| {
             let named = named(report).collect::<Vec<_>>();
@@ -318,8 +320,8 @@ impl OpenProblems<'_> {
     /// gives the report's number, or says it fixes something and shares a
     /// word with the report's title, or a name with a number in it, such as
     /// `ath11k`, with its text. Any other word may be from the form it was
-    /// written on, or from a log. A change that names a later release is not
-    /// in this build, which can be out only after that change was made.
+    /// written on, or from a log. A change that names a later build is not
+    /// in this one, which can be out only after that change was made.
     fn is_fixed(&self, report: &Report, node: &Node<'_>, version: &str, published: i64) -> bool {
         let Some(changes) = self.changes.get(&report.link) else {
             return false;
@@ -338,8 +340,9 @@ impl OpenProblems<'_> {
         let is_later = |title: &str| {
             versions(title).map(parts).any(|(named, its_release)| {
                 let releases = its_release.zip(release);
-                named == version
-                    && releases.is_some_and(|(its, own)| vercmp(its, own) == Ordering::Greater)
+                releases.is_some_and(|(its, own)| {
+                    vercmp(named, version).then(vercmp(its, own)) == Ordering::Greater
+                })
             })
         };
         changes

@@ -240,6 +240,7 @@ pub fn plan_with_news(
                 },
                 installed: Some(build("1-1")),
                 kernel: false,
+                modules: false,
             })
             .collect(),
         kept: Vec::new(),
@@ -396,6 +397,7 @@ fn offer(package: &Package, offered: &Build, current: &Build) -> Offer {
         relations: relations(offered),
         installed: Some(installed_build(current)),
         kernel: package.kernel,
+        modules: false,
     }
 }
 

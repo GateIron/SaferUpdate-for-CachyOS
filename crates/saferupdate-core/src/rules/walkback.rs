@@ -30,7 +30,7 @@ use crate::offered::{FirstOffered, replaces};
 use crate::plan::{ArchivedBuild, HoldReason, Upcoming, UpcomingBuild};
 use crate::planner::Replacement;
 use crate::sources::{Archive, Issue};
-use alpm::{Dep, Depend, vercmp};
+use alpm::{Dep, DepModVer, Depend, vercmp};
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -145,7 +145,7 @@ impl BootRules {
         let units: Vec<Unit<'_>> = self
             .units(graph, &decided)
             .into_iter()
-            .map(|members| self.unit(members, &mut builds, known))
+            .map(|members| self.unit(graph, members, &mut builds, known))
             .collect();
         let walk = Walk {
             graph,
@@ -212,6 +212,7 @@ impl BootRules {
     /// offered, and the archived ones.
     fn unit<'g>(
         &self,
+        graph: &Graph<'_>,
         members: Vec<&'g Node<'g>>,
         builds: &mut ArchivedBuilds<'_>,
         known: &Known<'_>,
@@ -247,7 +248,7 @@ impl BootRules {
             out_since,
         );
         let older = self
-            .archived(&members, builds)
+            .archived(graph, &members, builds)
             .into_iter()
             .filter_map(|archived| {
                 let version = archived[0].version.clone();
@@ -271,9 +272,11 @@ impl BootRules {
     /// newer than the first one's installed, had for every member, and not
     /// built again since. A later build of the same version that needs
     /// another exact version of something, as a kernel's module does of the
-    /// driver, was made to fit that, and the earlier one still counts.
+    /// driver, was made to fit that, and the earlier one still counts. There
+    /// are none when a module might not load with one.
     fn archived(
         &self,
+        graph: &Graph<'_>,
         members: &[&Node<'_>],
         builds: &mut ArchivedBuilds<'_>,
     ) -> Vec<Vec<ArchivedBuild>> {
@@ -281,6 +284,9 @@ impl BootRules {
         let Some(installed) = members[0].installed_version() else {
             return Vec::new();
         };
+        if parts_a_module(graph, members) {
+            return Vec::new();
+        }
         let repository = &leader.package.repository;
         let is_archived = self.archive.repositories.contains(repository);
         let had: Vec<Vec<ArchivedBuild>> = members
@@ -341,14 +347,18 @@ impl BootRules {
                 .iter()
                 .any(|member| holds.get(member.name()) == Some(&HoldReason::Ignored))
         };
-        let waiting: Vec<&Node<'_>> = self.units(graph, holds).into_iter().flatten().collect();
+        let units = self.units(graph, holds).into_iter();
+        let waiting: Vec<&Node<'_>> = units
+            .filter(|members| !parts_a_module(graph, members))
+            .flatten()
+            .collect();
         let mut worth: BTreeMap<&str, &Node<'_>> =
             waiting.iter().map(|node| (node.name(), *node)).collect();
         for node in graph.nodes() {
             let waits = holds.contains_key(node.name());
             if waits && waiting.iter().any(|held| node.offered().pins(held.name())) {
                 let together = graph.built_together(node);
-                if !ignored(&together) {
+                if !ignored(&together) && !parts_a_module(graph, &together) {
                     worth.extend(together.into_iter().map(|node| (node.name(), node)));
                 }
             }
@@ -905,7 +915,7 @@ impl<'w, E: Fn(&mut BTreeMap<String, HoldReason>, &Keeps<'_>)> Walk<'w, E> {
             // the rest.
             let follower = self
                 .rules
-                .archived(&members, builds)
+                .archived(self.graph, &members, builds)
                 .iter()
                 .filter_map(|from_archive| self.take(&members, from_archive, builds))
                 .find(|members| members.iter().all(|member| fits(&member.build)))?;
@@ -913,6 +923,29 @@ impl<'w, E: Fn(&mut BTreeMap<String, HoldReason>, &Keeps<'_>)> Walk<'w, E> {
         }
         Some(followers)
     }
+}
+
+/// Whether an older build of `members`, built from the same source, might
+/// leave a module that does not load, with nothing to say so: Arch's modules,
+/// such as `nvidia-open`, are each built for one build of its kernel and need
+/// it at no version. So it is for a kernel with such a module installed, and
+/// for such a module.
+fn parts_a_module(graph: &Graph<'_>, members: &[&Node<'_>]) -> bool {
+    let is_kernel = |name: &str| {
+        let mut kernels = members.iter().filter(|member| member.offer().kernel);
+        kernels.any(|kernel| kernel.name() == name)
+    };
+    if !members.iter().any(|member| member.offer().kernel) {
+        return members.iter().any(|member| member.offer().modules);
+    }
+    let others = graph
+        .nodes()
+        .filter(|node| node.base() != members[0].base())
+        .filter_map(Node::installed)
+        .chain(graph.kept().map(|(_, build)| build));
+    others.flat_map(Build::depends).any(|dependency| {
+        is_kernel(dependency.name()) && !matches!(dependency.depmodver(), DepModVer::Eq(_))
+    })
 }
 
 /// Whether the builds in `changed` fit with everything on the machine once

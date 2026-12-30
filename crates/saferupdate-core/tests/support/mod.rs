@@ -201,6 +201,16 @@ impl Pkg {
         self
     }
 
+    /// Installs a module of the kernel `release`.
+    pub fn module(mut self, release: &str) -> Self {
+        let file = format!(
+            "usr/lib/modules/{release}/extramodules/{}.ko.zst",
+            self.name
+        );
+        self.files = vec![file];
+        self
+    }
+
     /// A file it installs, besides a file naming its version in
     /// `usr/share/<name>/version`.
     pub fn file(mut self, path: &str, contents: Vec<u8>) -> Self {

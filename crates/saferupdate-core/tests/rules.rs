@@ -2309,3 +2309,82 @@ fn the_rest_waits_for_a_new_glibc_that_is_ignored_and_not_for_an_old_one() {
     holds(&machine(1).plan(), "editor");
     installs(&machine(40).plan(), "editor");
 }
+
+/// Arch's kernel, with a module built for it that needs it at no version,
+/// and the driver, with an older build of each kept that has waited.
+fn arch_machine(module: Pkg) -> (Machine, Kept) {
+    let machine = Machine::new()
+        .installed([
+            pkg("linux", "7.3.8-1").kernel(),
+            module.module("7.3.8-arch1-1"),
+            pkg("nvidia-utils", "620-1"),
+        ])
+        .repo(
+            "extra",
+            [
+                pkg("linux", "7.4.2-1").without_files().built(days_ago(1)),
+                pkg("nvidia-open", "625-2")
+                    .depends("linux")
+                    .depends("nvidia-utils=625")
+                    .built(days_ago(1)),
+                pkg("nvidia-utils", "625-1").built(days_ago(1)),
+            ],
+        );
+    let mut kept = Kept::default();
+    for (name, version, depends) in [
+        ("linux", "7.4.1-1", ""),
+        ("nvidia-open", "621-1", "linux nvidia-utils=621"),
+        ("nvidia-utils", "621-1", ""),
+    ] {
+        kept.add(KeptBuild {
+            build: ArchivedBuild {
+                name: name.to_owned(),
+                version: version.to_owned(),
+                repository: "extra".to_owned(),
+                url: format!("https://mirror.example/{name}-{version}-any.pkg.tar.zst"),
+                published: days_ago(16),
+                size: Some(1),
+            },
+            base: name.to_owned(),
+            depends: names_in(depends),
+            provides: Vec::new(),
+        });
+    }
+    (machine, kept)
+}
+
+#[test]
+fn no_older_build_leaves_a_module_that_may_not_load() {
+    let settle = |machine: &Machine, kept: &Kept| {
+        let mut local = Local {
+            kept: kept.clone(),
+            ..Local::default()
+        };
+        let plan = machine.plan_at(
+            &Rules::default(),
+            &mut Recorded::new(),
+            &mut local,
+            days_ago(0),
+        );
+        (plan, local.worth_keeping)
+    };
+    let (machine, kept) = arch_machine(
+        pkg("nvidia-open", "620-1")
+            .depends("linux")
+            .depends("nvidia-utils=620"),
+    );
+    let (without_module, _) = arch_machine(pkg("firmware", "1-1"));
+
+    let (plan, worth_keeping) = settle(&machine, &kept);
+
+    assert_eq!(archived_versions(&plan), []);
+    assert_eq!(plan.upcoming(), []);
+    let names = |builds: Vec<KeptBuild>| -> Vec<String> {
+        builds.into_iter().map(|kept| kept.build.name).collect()
+    };
+    assert_eq!(names(worth_keeping), ["nvidia-utils"]);
+    assert_eq!(
+        archived_versions(&settle(&without_module, &kept).0),
+        [("nvidia-utils", "621-1"), ("linux", "7.4.1-1")]
+    );
+}

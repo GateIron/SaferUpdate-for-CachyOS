@@ -226,6 +226,7 @@ impl PackageManager for Pacman {
                     relations: relations(package),
                     installed: installed.map(installed_build),
                     kernel: installed.is_some_and(installs_kernel),
+                    modules: installed.is_some_and(installs_modules),
                 })
             })
             .collect::<Result<Vec<_>, Error>>()?;
@@ -787,6 +788,19 @@ pub(crate) fn installs_kernel(package: &Package) -> bool {
         .files()
         .iter()
         .any(|file| names_kernel_package(file.name()))
+}
+
+/// Whether an installed package installs modules of a kernel.
+fn installs_modules(package: &Package) -> bool {
+    let files = package.files();
+    files.files().iter().any(|file| {
+        let path = file.name();
+        path.starts_with(b"usr/lib/modules/")
+            && path
+                .split(|&byte| byte == b'/')
+                .next_back()
+                .is_some_and(|name| name.windows(3).any(|part| part == b".ko"))
+    })
 }
 
 /// Whether `package` satisfies `dependency`, by its name or by what it

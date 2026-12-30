@@ -120,6 +120,8 @@ pub struct Offer {
     pub installed: Option<InstalledBuild>,
     /// Whether the build installed now installs a kernel.
     pub kernel: bool,
+    /// Whether the build installed now installs modules of a kernel.
+    pub modules: bool,
 }
 
 /// An installed package that an upgrade leaves as it is.
@@ -1779,6 +1781,7 @@ mod tests {
             relations: super::Relations::default(),
             installed: None,
             kernel: false,
+            modules: false,
         }
     }
 

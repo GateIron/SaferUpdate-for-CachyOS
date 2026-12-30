@@ -438,10 +438,10 @@ impl Rules {
     }
 
     /// Where CachyOS's reports are on GitHub, as `owner/name`, and the label
-    /// of a problem among them.
-    pub(crate) fn cachyos_reports(&self) -> (&str, &str) {
+    /// of a problem among them, unless no title makes one serious.
+    pub(crate) fn cachyos_reports(&self) -> Option<(&str, &str)> {
         let reports = &self.reports.cachyos;
-        (&reports.repository, &reports.label)
+        (!reports.phrases.is_empty()).then_some((&reports.repository, &reports.label))
     }
 
     /// How long the reports are used again without asking.

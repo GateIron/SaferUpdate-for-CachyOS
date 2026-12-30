@@ -78,10 +78,10 @@ impl Running {
         let idle = Paths::idle(dir.path());
         fs::write(
             &idle.config,
-            // The news is read from no feed, so that nothing here is read
-            // from the web.
+            // The news is read from no feed and no report counts, so that
+            // nothing here is read from the web.
             format!(
-                "[schedule]\ncountdown_seconds = {countdown_seconds}\n[news]\nfeeds = []\n{settings}"
+                "[schedule]\ncountdown_seconds = {countdown_seconds}\n[reports.arch]\nlabels = []\n[reports.cachyos]\nphrases = []\n[news]\nfeeds = []\n{settings}"
             ),
         )
         .unwrap();

@@ -364,6 +364,25 @@ fn what_pacman_ignores_waits() {
     installs(&plan, "editor");
 }
 
+/// It may never install, and the installed build is all this needs.
+#[test]
+fn what_needs_only_the_build_installed_does_not_wait_with_what_is_ignored() {
+    let plan = Machine::new()
+        .installed([pkg("qt6-base", "1-1"), pkg("viewer", "1-1")])
+        .repo(
+            "extra",
+            [
+                pkg("qt6-base", "2-1"),
+                pkg("viewer", "2-1").depends("qt6-base"),
+            ],
+        )
+        .ignoring("qt6-base")
+        .plan();
+
+    assert_eq!(holds(&plan, "qt6-base"), &HoldReason::Ignored);
+    installs(&plan, "viewer");
+}
+
 #[test]
 fn what_pacman_ignores_by_group_waits() {
     let plan = Machine::new()

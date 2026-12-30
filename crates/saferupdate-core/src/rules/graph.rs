@@ -125,7 +125,9 @@ impl<'a> Graph<'a> {
     /// the same release group), every package whose new build is built on
     /// it, and every package whose upgrade the build it keeps, from `keeps`
     /// or else the installed one, would no longer fit. Each names the
-    /// package it waits for. `ties` says which count as built on it.
+    /// package it waits for. `ties` says which count as built on it. What is
+    /// ignored may never install, so only what would no longer fit waits with
+    /// it.
     pub(super) fn expand(
         &self,
         holds: &mut BTreeMap<String, HoldReason>,
@@ -157,6 +159,7 @@ impl<'a> Graph<'a> {
             .collect();
         while let Some(held) = queue.pop_front() {
             let waits_for = || held.name().to_owned();
+            let is_ignored = holds.get(held.name()) == Some(&HoldReason::Ignored);
             let same_source = by_base[held.base()].iter().map(|&node| {
                 let reason = HoldReason::SameSource {
                     waits_for: waits_for(),
@@ -213,6 +216,7 @@ impl<'a> Graph<'a> {
             let links: Vec<_> = same_source
                 .chain(same_group)
                 .chain(built_on_it)
+                .filter(|_| !is_ignored)
                 .chain(kept_needs)
                 .collect();
             for (node, reason) in links {

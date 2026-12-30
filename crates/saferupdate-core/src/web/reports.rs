@@ -22,8 +22,8 @@ const MAX_VERSION_LINES: usize = 6;
 
 pub(super) struct ProblemReports {
     arch: ArchReports,
-    /// CachyOS's list.
-    cachyos: String,
+    /// CachyOS's list, if any of it counts.
+    cachyos: Option<String>,
     http: Http,
     /// How long pages kept are used again without asking.
     fresh_for: Duration,
@@ -35,13 +35,15 @@ pub(super) struct ProblemReports {
 impl ProblemReports {
     /// The reports where `rules` say they are.
     pub(super) fn new(rules: &Rules) -> Self {
-        let (repository, label) = rules.cachyos_reports();
-        Self {
-            arch: rules.arch_reports().clone(),
-            cachyos: format!(
+        let cachyos = rules.cachyos_reports().map(|(repository, label)| {
+            format!(
                 "{GITHUB_API}repos/{repository}/issues?state=open&per_page=100&labels={}",
                 percent_encode(label)
-            ),
+            )
+        });
+        Self {
+            arch: rules.arch_reports().clone(),
+            cachyos,
             http: Http::default(),
             fresh_for: rules.reports_fresh_for(),
             kept: None,
@@ -65,10 +67,11 @@ impl ProblemReports {
         let mut open = OpenReports::default();
         let mut seen = BTreeSet::new();
         let addresses = self.arch.addresses();
-        lists.retain(|address, _| addresses.contains(address) || *address == self.cachyos);
-        for address in addresses.iter().chain([&self.cachyos]) {
+        let is_cachyos = |address: &String| self.cachyos.as_ref() == Some(address);
+        lists.retain(|address, _| addresses.contains(address) || is_cachyos(address));
+        for address in addresses.iter().chain(&self.cachyos) {
             let pages = lists.entry(address.clone()).or_default();
-            let read = if *address == self.cachyos {
+            let read = if is_cachyos(address) {
                 let headers = &GITHUB_HEADERS;
                 pages.read(
                     address,

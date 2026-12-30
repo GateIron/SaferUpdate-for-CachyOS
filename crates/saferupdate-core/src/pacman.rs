@@ -242,6 +242,7 @@ impl PackageManager for Pacman {
                 name: package.name().to_owned(),
                 build: installed_build(package),
                 foreign: is_foreign(&transaction, package),
+                modules: installs_modules(package),
             })
             .collect();
         Ok(Pending { offers, kept })

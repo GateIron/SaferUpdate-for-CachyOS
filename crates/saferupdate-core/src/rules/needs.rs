@@ -118,6 +118,10 @@ pub(crate) fn needs(graph: &Graph<'_>, updates: &[ForeignUpdate]) -> Needs {
             }
         }
     }
+    for (module, kernel) in graph.modules() {
+        add(module.name(), kernel.name());
+        add(kernel.name(), module.name());
+    }
     let foreign: HashSet<&str> = updates.iter().map(|update| update.name.as_str()).collect();
     let upgraded = graph
         .nodes()

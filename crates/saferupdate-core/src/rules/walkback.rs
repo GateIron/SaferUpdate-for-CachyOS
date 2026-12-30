@@ -30,7 +30,7 @@ use crate::offered::{FirstOffered, replaces};
 use crate::plan::{ArchivedBuild, HoldReason, Upcoming, UpcomingBuild};
 use crate::planner::Replacement;
 use crate::sources::{Archive, Issue};
-use alpm::{Dep, DepModVer, Depend, vercmp};
+use alpm::{Dep, Depend, vercmp};
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -931,20 +931,16 @@ impl<'w, E: Fn(&mut BTreeMap<String, HoldReason>, &Keeps<'_>)> Walk<'w, E> {
 /// it at no version. So it is for a kernel with such a module installed, and
 /// for such a module.
 fn parts_a_module(graph: &Graph<'_>, members: &[&Node<'_>]) -> bool {
-    let is_kernel = |name: &str| {
-        let mut kernels = members.iter().filter(|member| member.offer().kernel);
-        kernels.any(|kernel| kernel.name() == name)
-    };
-    if !members.iter().any(|member| member.offer().kernel) {
+    let mut kernels = members
+        .iter()
+        .filter(|member| member.offer().kernel)
+        .peekable();
+    if kernels.peek().is_none() {
         return members.iter().any(|member| member.offer().modules);
     }
-    let others = graph
-        .nodes()
-        .filter(|node| node.base() != members[0].base())
-        .filter_map(Node::installed)
-        .chain(graph.kept().map(|(_, build)| build));
-    others.flat_map(Build::depends).any(|dependency| {
-        is_kernel(dependency.name()) && !matches!(dependency.depmodver(), DepModVer::Eq(_))
+    kernels.any(|kernel| {
+        let mut modules = graph.installed_modules();
+        modules.any(|module| module.needs_any(kernel.name()))
     })
 }
 

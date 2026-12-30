@@ -133,6 +133,8 @@ pub struct Kept {
     pub build: InstalledBuild,
     /// Whether no repository has it.
     pub foreign: bool,
+    /// Whether it installs modules of a kernel.
+    pub modules: bool,
 }
 
 /// How a package's new build relates to other packages, as its database

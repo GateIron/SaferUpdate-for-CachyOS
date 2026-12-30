@@ -17,6 +17,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 pub(crate) struct Graph<'a> {
     nodes: Vec<Node<'a>>,
     kept: Vec<(&'a str, Build)>,
+    /// The packages of `kept` with modules of a kernel.
+    kept_modules: Vec<(&'a Kept, Build)>,
     /// Who answers to each name, by its own or by one it provides.
     providers: HashMap<String, Vec<Provider>>,
 }
@@ -61,6 +63,11 @@ impl<'a> Graph<'a> {
     pub(crate) fn new(offers: &'a [Offer], kept: &'a [Kept]) -> Self {
         let mut nodes: Vec<Node<'a>> = offers.iter().map(Node::new).collect();
         nodes.sort_by(|a, b| a.name().cmp(b.name()));
+        let kept_modules = kept
+            .iter()
+            .filter(|kept| kept.modules)
+            .map(|kept| (kept, Build::installed(&kept.build)))
+            .collect();
         let kept: Vec<(&'a str, Build)> = kept
             .iter()
             .map(|kept| (kept.name.as_str(), Build::installed(&kept.build)))
@@ -85,6 +92,7 @@ impl<'a> Graph<'a> {
         Self {
             nodes,
             kept,
+            kept_modules,
             providers,
         }
     }
@@ -107,6 +115,47 @@ impl<'a> Graph<'a> {
         self.kept.iter().map(|(name, build)| (*name, build))
     }
 
+    /// Holds each kernel with an installed module built for the build of it
+    /// installed now, until the module has a new build too. One from the AUR
+    /// is built again here.
+    fn hold_for_modules(&self, holds: &mut BTreeMap<String, HoldReason>) {
+        for (module, build) in &self.kept_modules {
+            if module.foreign {
+                continue;
+            }
+            for kernel in self.nodes().filter(|node| node.offer.kernel) {
+                if build.needs_any(kernel.name()) {
+                    holds.entry(kernel.name().to_owned()).or_insert_with(|| {
+                        HoldReason::NeededByHeld {
+                            waits_for: module.name.clone(),
+                            dependency: kernel.name().to_owned(),
+                        }
+                    });
+                }
+            }
+        }
+    }
+
+    /// The installed builds with modules of a kernel.
+    pub(super) fn installed_modules(&self) -> impl Iterator<Item = &Build> {
+        let offered = self.nodes().filter(|node| node.offer.modules);
+        offered
+            .filter_map(Node::installed)
+            .chain(self.kept_modules.iter().map(|(_, build)| build))
+    }
+
+    /// Each package offered with modules for a kernel that is offered too,
+    /// and that kernel: the modules of one build load only with the kernel
+    /// of the same time, though they need it at no version.
+    pub(super) fn modules(&self) -> impl Iterator<Item = (&Node<'a>, &Node<'a>)> {
+        let modules = self.nodes().filter(|node| node.offer.modules);
+        modules.flat_map(|module| {
+            self.nodes()
+                .filter(|kernel| module.is_built_for(kernel))
+                .map(move |kernel| (module, kernel))
+        })
+    }
+
     /// Holds every package that does not wait yet, for `reason`.
     pub(super) fn hold_all(
         &self,
@@ -122,12 +171,14 @@ impl<'a> Graph<'a> {
 
     /// Adds to `holds` what waits with each package in it, until nothing
     /// more does: the rest of its release (built from the same source, or in
-    /// the same release group), every package whose new build is built on
+    /// the same release group), the modules built for a kernel and it, every
+    /// package whose new build is built on
     /// it, and every package whose upgrade the build it keeps, from `keeps`
     /// or else the installed one, would no longer fit. Each names the
     /// package it waits for. `ties` says which count as built on it. What is
     /// ignored may never install, so of what is built on it only what needs
-    /// its new build waits.
+    /// its new build waits. A kernel waits, too, while a module for it has no
+    /// new build.
     pub(super) fn expand(
         &self,
         holds: &mut BTreeMap<String, HoldReason>,
@@ -135,6 +186,7 @@ impl<'a> Graph<'a> {
         ties: Ties,
         is_release_group: impl Fn(&str) -> bool,
     ) {
+        self.hold_for_modules(holds);
         let mut by_base: HashMap<&str, Vec<&Node<'a>>> = HashMap::new();
         let mut by_group: HashMap<&str, Vec<&Node<'a>>> = HashMap::new();
         let mut by_name: HashMap<&str, &Node<'a>> = HashMap::new();
@@ -152,6 +204,7 @@ impl<'a> Graph<'a> {
                     .push((node, dependency));
             }
         }
+        let modules: Vec<_> = self.modules().collect();
         let mut queue: VecDeque<&Node<'a>> = self
             .nodes
             .iter()
@@ -214,6 +267,7 @@ impl<'a> Graph<'a> {
                     })
                 });
             let links: Vec<_> = same_source
+                .chain(with_modules(held, &modules))
                 .chain(same_group)
                 .chain(built_on_it)
                 .chain(kept_needs)
@@ -375,6 +429,31 @@ impl<'a> Graph<'a> {
     }
 }
 
+/// What waits with `held` among `modules` and the kernels they are for.
+fn with_modules<'g, 'a>(
+    held: &Node<'a>,
+    modules: &[(&'g Node<'a>, &'g Node<'a>)],
+) -> impl Iterator<Item = (&'g Node<'a>, HoldReason)> {
+    modules.iter().filter_map(|&(module, kernel)| {
+        let waits_for = held.name().to_owned();
+        let dependency = kernel.name().to_owned();
+        if kernel.name() == held.name() {
+            let reason = HoldReason::DependsOnHeld {
+                waits_for,
+                dependency,
+            };
+            return Some((module, reason));
+        }
+        (module.name() == held.name()).then(|| {
+            let reason = HoldReason::NeededByHeld {
+                waits_for,
+                dependency,
+            };
+            (kernel, reason)
+        })
+    })
+}
+
 impl<'a> Node<'a> {
     fn new(offer: &'a Offer) -> Self {
         let relations = &offer.relations;
@@ -395,6 +474,12 @@ impl<'a> Node<'a> {
 
     pub(super) fn name(&self) -> &'a str {
         &self.offer.package.name
+    }
+
+    /// Whether it has modules built for `kernel`, which it needs at no
+    /// version.
+    fn is_built_for(&self, kernel: &Node<'_>) -> bool {
+        self.offer.modules && kernel.offer.kernel && self.offered.needs_any(kernel.name())
     }
 
     /// The source package it is built from.
@@ -503,6 +588,13 @@ impl Build {
                 dependency.name() == name && matches!(dependency.depmodver(), DepModVer::Eq(_))
             })
             .all(|dependency| build.satisfies(name, dependency))
+    }
+
+    /// Whether this build requires `name` at no exact version.
+    pub(super) fn needs_any(&self, name: &str) -> bool {
+        self.depends.iter().any(|dependency| {
+            dependency.name() == name && !matches!(dependency.depmodver(), DepModVer::Eq(_))
+        })
     }
 
     /// Whether this build requires an exact version of `name`.

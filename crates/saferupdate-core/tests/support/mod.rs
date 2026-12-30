@@ -196,6 +196,7 @@ impl Pkg {
             "usr/lib/modules/".to_owned(),
             format!("usr/lib/modules/{release}/"),
             format!("usr/lib/modules/{release}/pkgbase"),
+            format!("usr/lib/modules/{release}/kernel/fs/ext4.ko.zst"),
             format!("usr/lib/modules/{release}/vmlinuz"),
         ];
         self

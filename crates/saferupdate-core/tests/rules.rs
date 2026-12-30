@@ -2388,3 +2388,125 @@ fn no_older_build_leaves_a_module_that_may_not_load() {
         [("nvidia-utils", "621-1"), ("linux", "7.4.1-1")]
     );
 }
+
+/// Arch's kernel, its graphics module and the driver, each with a new build
+/// this many days old. The module's fits `driver`.
+fn arch_graphics(kernel: i64, driver: (&str, i64)) -> Machine {
+    let (version, age) = driver;
+    let needs_driver = format!("nvidia-utils={version}");
+    Machine::new()
+        .installed([
+            pkg("linux", "7.3.8-1").kernel(),
+            pkg("nvidia-open", "620-8")
+                .depends("linux")
+                .depends("nvidia-utils=620")
+                .module("7.3.8-arch1-1"),
+            pkg("nvidia-utils", "620-1"),
+        ])
+        .repo(
+            "extra",
+            [
+                pkg("linux", "7.4.2-1")
+                    .without_files()
+                    .built(days_ago(kernel)),
+                pkg("nvidia-open", &format!("{version}-9"))
+                    .depends("linux")
+                    .depends(&needs_driver)
+                    .built(days_ago(age)),
+                pkg("nvidia-utils", &format!("{version}-1")).built(days_ago(age)),
+            ],
+        )
+}
+
+fn installed_by(plan: &Plan) -> Vec<&str> {
+    let packages = plan.packages().iter();
+    packages
+        .filter(|entry| entry.status == Status::Install)
+        .map(|entry| entry.package.name.as_str())
+        .collect()
+}
+
+#[test]
+fn a_kernel_and_the_module_built_for_it_install_together() {
+    let rules = Rules::default();
+    let plan = |machine: Machine| machine.plan_with(&rules, &mut Recorded::new());
+    let reported = || {
+        Recorded::new()
+            .reported("nvidia-open", "black screen", "", days_ago(3))
+            .about_versions(&["620-9"])
+    };
+
+    let ready = plan(arch_graphics(20, ("620", 20)));
+    assert_eq!(installed_by(&ready), ["linux", "nvidia-open"]);
+    let waiting = [
+        plan(arch_graphics(20, ("625", 1))),
+        plan(arch_graphics(20, ("620", 20)).ignoring("linux")),
+        plan(arch_graphics(20, ("620", 20)).ignoring("nvidia-open")),
+        arch_graphics(20, ("620", 20)).plan_with(&rules, &mut reported()),
+    ];
+    for plan in &waiting {
+        assert_eq!(installed_by(plan), Vec::<&str>::new());
+    }
+}
+
+#[test]
+fn a_kernel_and_the_module_built_for_it_are_checked_together() {
+    let plan = arch_graphics(5, ("620", 5)).plan_with(&Rules::default(), &mut Recorded::new());
+
+    let sets: Vec<_> = plan.sets().iter().map(|set| &set.packages).collect();
+    assert_eq!(sets, [&["linux", "nvidia-open"]]);
+}
+
+#[test]
+fn a_kernel_waits_for_its_module_s_new_build_even_with_an_urgent_fix() {
+    let machine = |module: Pkg| {
+        Machine::new()
+            .installed([pkg("linux", "7.3.8-1").kernel(), module.clone()])
+            .repo(
+                "extra",
+                [
+                    pkg("linux", "7.4.2-1").without_files().built(days_ago(20)),
+                    module.without_files(),
+                ],
+            )
+    };
+    let module = || pkg("nvidia-open", "620-8").depends("linux");
+    let urgent = || Recorded::new().flaw("CVE-2026-1", true, "linux", "7.3.8-1", "7.4.0-1");
+    let plan =
+        |module: Pkg, mut found: Recorded| machine(module).plan_with(&Rules::default(), &mut found);
+
+    for found in [Recorded::new(), urgent()] {
+        let plan = plan(module().module("7.3.8-arch1-1"), found);
+        assert_eq!(installed_by(&plan), Vec::<&str>::new());
+        assert_eq!(
+            holds(&plan, "linux"),
+            &HoldReason::NeededByHeld {
+                waits_for: "nvidia-open".to_owned(),
+                dependency: "linux".to_owned(),
+            }
+        );
+    }
+    assert_eq!(installed_by(&plan(module(), urgent())), ["linux"]);
+}
+
+#[test]
+fn a_package_with_no_module_leaves_the_kernel_its_older_builds() {
+    let machine = Machine::new()
+        .installed([
+            pkg("linux", "7.3.8-1").kernel(),
+            pkg("kernel-tools", "1-1").depends("linux"),
+        ])
+        .repo(
+            "extra",
+            [pkg("linux", "7.4.2-1").without_files().built(days_ago(1))],
+        );
+    let (_, kept) = arch_machine(pkg("firmware", "1-1"));
+    let mut local = Local {
+        kept,
+        ..Local::default()
+    };
+
+    let plan = machine.plan_settled(&Rules::default(), &mut Recorded::new(), &mut local);
+
+    assert_eq!(archived_versions(&plan), [("linux", "7.4.1-1")]);
+}

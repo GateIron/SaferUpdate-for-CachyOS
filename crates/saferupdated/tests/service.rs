@@ -705,6 +705,41 @@ fn the_scheduled_update_waits_for_a_check_to_end() {
 }
 
 #[test]
+fn the_scheduled_update_waits_for_a_check_begun_as_it_looks_for_a_newer_saferupdate() {
+    let sandbox = Machine::new()
+        .installed([pkg("editor", "2-1"), pkg("saferupdate", "0.1-1")])
+        .mirror("core", [pkg("editor", "2-1")])
+        .sandbox(&[None], &["LocalFileSigLevel = Optional"]);
+    let release = OwnRelease::new(&pkg("saferupdate", "9.9-1"));
+    release.hold_signature();
+    // The look reads this, and a check does not.
+    let mountinfo = &sandbox.target.mountinfo;
+    let mounts = fs::read(mountinfo).unwrap();
+    fs::remove_file(mountinfo).unwrap();
+    mknodat(CWD, mountinfo, FileType::Fifo, Mode::RUSR | Mode::WUSR, 0).unwrap();
+    let service = env!("CARGO_BIN_EXE_saferupdated").into();
+    let running = Running::updating_itself(&sandbox, service, &release);
+
+    let service = running.service();
+    let scheduled = thread::spawn(move || service.run_schedule());
+    // Opens once the look does.
+    let mut looking = fs::OpenOptions::new().write(true).open(mountinfo).unwrap();
+    let service = running.service();
+    let checked = thread::spawn(move || service.check());
+    running.wait_for_state("checking");
+    fs::remove_file(mountinfo).unwrap();
+    fs::write(mountinfo, &mounts).unwrap();
+    looking.write_all(&mounts).unwrap();
+    drop(looking);
+    // The scheduled update must find the check running.
+    thread::sleep(Duration::from_millis(500));
+    release.arrive_for_good();
+
+    checked.join().unwrap().unwrap();
+    assert_eq!(scheduled.join().unwrap().unwrap(), "nothing_to_install");
+}
+
+#[test]
 fn a_cancel_while_it_updates_itself_stops_the_command_line_too() {
     for (by_signal, code) in [(true, 130), (false, 1)] {
         let sandbox = older_saferupdate();

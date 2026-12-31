@@ -7,7 +7,9 @@ use crate::error::Error;
 use async_io::Timer;
 use saferupdate_core::apply::Cancel;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+const POLL: Duration = Duration::from_millis(50);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum State {
@@ -98,15 +100,34 @@ impl Activity {
         while state != State::KeepingUpdates && self.state() == State::KeepingUpdates {
             // Gone since is as good as stopped.
             let _ = self.cancel();
-            Timer::after(Duration::from_millis(50)).await;
+            Timer::after(POLL).await;
         }
         self.begin(state)
     }
 
-    /// Returns once no check is running.
-    pub async fn check_over(&self) {
-        while self.state() == State::Checking {
-            Timer::after(Duration::from_millis(50)).await;
+    /// Returns once no check is running, or at `until`.
+    pub async fn check_over(&self, until: Instant) {
+        while self.state() == State::Checking && Instant::now() < until {
+            Timer::after(POLL).await;
+        }
+    }
+
+    /// Starts an operation as [`Self::begin_first`] does, once no check is
+    /// running, for which it waits no longer than `until`.
+    pub async fn begin_after_check(
+        &self,
+        state: State,
+        until: Instant,
+    ) -> Result<Operation, Error> {
+        loop {
+            self.check_over(until).await;
+            match self.begin_first(state).await {
+                // Idle is a check that ended just after it was in the way.
+                Err(Error::Busy)
+                    if matches!(self.state(), State::Checking | State::Idle)
+                        && Instant::now() < until => {}
+                begun => return begun,
+            }
         }
     }
 
@@ -213,6 +234,30 @@ impl Drop for Operation {
 mod tests {
     use super::{Activity, Ending, State};
     use crate::error::Error;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn only_a_check_is_waited_for_and_not_for_ever() {
+        let activity = Activity::default();
+        let begin = |within| {
+            let until = Instant::now() + Duration::from_millis(within);
+            async_io::block_on(activity.begin_after_check(State::Updating, until))
+        };
+        let checking = activity.begin(State::Checking).unwrap();
+        assert_eq!(begin(100).err(), Some(Error::Busy));
+
+        let ending = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            drop(checking);
+        });
+        let updating = begin(60_000).unwrap();
+        ending.join().unwrap();
+
+        let started = Instant::now();
+        assert_eq!(begin(60_000).err(), Some(Error::Busy));
+        assert!(started.elapsed() < Duration::from_secs(30));
+        drop(updating);
+    }
 
     #[test]
     fn one_operation_runs_at_a_time() {

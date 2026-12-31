@@ -27,10 +27,13 @@ use std::fs;
 use std::io;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use zbus::message::Header;
 use zbus::object_server::SignalEmitter;
 use zbus::{Connection, interface};
+
+/// The longest the scheduled update waits for a check to end.
+const CHECK_ENDS_WITHIN: Duration = Duration::from_secs(30 * 60);
 
 pub struct Settings {
     pub target: Target,
@@ -178,11 +181,17 @@ impl Service {
             return Ok("not_due".to_owned());
         }
         // An open window checks at any time, and would cost the night's update.
-        self.activity.check_over().await;
+        let until = Instant::now() + CHECK_ENDS_WITHIN;
+        self.activity.check_over(until).await;
         if self.itself_first(&emitter, rules.clone()).await? {
             return Ok("updated_itself".to_owned());
         }
-        let operation = self.begin(State::Checking, &emitter).await?;
+        // One may have started while it looked for a newer SaferUpdate.
+        let operation = self
+            .activity
+            .begin_after_check(State::Checking, until)
+            .await?;
+        self.state_changed(&emitter).await?;
         let outcome = self
             .scheduled(&operation, connection, &emitter, rules)
             .await;

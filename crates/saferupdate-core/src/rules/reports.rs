@@ -8,17 +8,20 @@
 //! serious it is; it may name no version. CachyOS keeps all its reports
 //! together, so one counts only when its title names the package, the version
 //! and what goes wrong.
+//!
+//! One whose title names a package that has nothing but firmware is about the
+//! hardware that loads it, and counts only on a machine that may.
 
 use super::graph::{Graph, Node};
 use super::values::{DirectoryUrl, FreshMinutes, GitHubRepository, Phrase};
 use super::{boot::has_word, days};
 use crate::plan::{HoldReason, Problem};
-use crate::sources::{PackageChange, Report, Reports};
-use crate::web::percent_encode;
+use crate::sources::{Hardware, PackageChange, Report, Reports};
+use crate::web::{percent_encode, reports::MAX_TEXT};
 use alpm::vercmp;
 use serde::Deserialize;
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -73,6 +76,8 @@ pub(super) struct OpenProblems<'r> {
     /// What changed in a package since a report was opened, by the report's
     /// link.
     changes: HashMap<String, Vec<PackageChange>>,
+    /// The links of those about hardware that this machine does not have.
+    elsewhere: HashSet<String>,
 }
 
 /// How a report bears on a build.
@@ -93,6 +98,7 @@ impl ReportRules {
         &self,
         graph: &Graph<'_>,
         source: &mut dyn Reports,
+        hardware: &mut dyn Hardware,
         now: i64,
         warnings: &mut Vec<String>,
     ) -> OpenProblems<'_> {
@@ -108,6 +114,7 @@ impl ReportRules {
             by_project: HashMap::new(),
             titled: Vec::new(),
             changes: HashMap::new(),
+            elsewhere: HashSet::new(),
         };
         for report in known.reports {
             if report.opened + days(self.days) <= now {
@@ -121,6 +128,22 @@ impl ReportRules {
                     .push(report),
                 None if self.cachyos.is_serious(&report.title) => problems.titled.push(report),
                 None => {}
+            }
+        }
+        for node in graph
+            .nodes()
+            .filter(|node| !node.offer().firmware.is_empty())
+        {
+            let (version, published) = offered(node);
+            let reports: Vec<Report> = problems
+                .about(node, version, published)
+                .map(|(report, _)| report.clone())
+                .collect();
+            for report in reports {
+                let files = firmware_reported(&report, &graph.built_together(node));
+                if !files.is_empty() && !hardware.may_load(&files) {
+                    problems.elsewhere.insert(report.link);
+                }
             }
         }
         for node in graph.nodes() {
@@ -324,7 +347,9 @@ impl OpenProblems<'_> {
             )?;
             Some((report, bearing))
         });
-        filed.chain(titled)
+        filed
+            .chain(titled)
+            .filter(|(report, _)| !self.elsewhere.contains(&report.link))
     }
 
     /// Whether `report`, filed with Arch, was closed and so counts no more
@@ -409,6 +434,63 @@ const TRYING: [&str; 5] = ["attempt", "attempts", "tries", "try", "trying"];
 fn words(text: &str) -> impl Iterator<Item = &str> {
     text.split(|c: char| !c.is_alphanumeric())
         .filter(|word| !word.is_empty())
+}
+
+/// The firmware that `report` is about, of the packages `members` built from
+/// one source: the files that the kernel's messages in it say could not be
+/// loaded, or else all of each package its title names. None when that may not
+/// be all it is about.
+fn firmware_reported(report: &Report, members: &[&Node<'_>]) -> Vec<String> {
+    let title = report.title.to_lowercase();
+    let named: Vec<&[String]> = members
+        .iter()
+        .filter(|member| names_package(&title, member.name()))
+        .map(|member| member.offer().firmware.as_slice())
+        .collect();
+    let names_all = members
+        .iter()
+        .any(|member| names_package(&title, member.base()));
+    if names_all || named.iter().any(|files| files.is_empty()) {
+        return Vec::new();
+    }
+    let files = named.concat();
+    let failed: BTreeSet<&str> = report.text.lines().filter_map(not_loaded).collect();
+    let is_whole = report.text.chars().count() < MAX_TEXT;
+    let has = |file: &&str| files.iter().any(|has| without_compression(has) == *file);
+    if is_whole && !failed.is_empty() && failed.iter().all(has) {
+        return failed.into_iter().map(str::to_owned).collect();
+    }
+    files
+        .iter()
+        .map(|file| without_compression(file).to_owned())
+        .collect()
+}
+
+/// The file that `line`, a message of the kernel's, says it could not load,
+/// as a path under `/usr/lib/firmware`. One it did not find is often one that
+/// the driver goes on without, or finds later in the start.
+fn not_loaded(line: &str) -> Option<&str> {
+    const NOT_FOUND: &str = "-2";
+    let (said, error) = line.split_once(" failed with error ")?;
+    let (said, path) = said.rsplit_once(' ')?;
+    if error.trim() == NOT_FOUND
+        || !["loading", "Direct firmware load for"]
+            .iter()
+            .any(|start| said.ends_with(start))
+    {
+        return None;
+    }
+    let path = path
+        .trim_start_matches("/usr")
+        .trim_start_matches("/lib/firmware/");
+    Some(without_compression(path))
+}
+
+/// The kernel asks for a file by its name without this.
+fn without_compression(file: &str) -> &str {
+    file.strip_suffix(".zst")
+        .or_else(|| file.strip_suffix(".xz"))
+        .unwrap_or(file)
 }
 
 /// Whether `text` has the package `name`, apart from any other package whose

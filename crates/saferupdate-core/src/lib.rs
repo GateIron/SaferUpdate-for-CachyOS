@@ -10,6 +10,7 @@ pub mod bus;
 mod elf;
 mod entries;
 mod error;
+mod firmware;
 mod foreign;
 mod gateiron;
 pub mod hardware;

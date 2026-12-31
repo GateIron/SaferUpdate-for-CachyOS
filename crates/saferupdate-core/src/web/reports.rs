@@ -15,7 +15,7 @@ use std::time::Duration;
 
 /// The most of a report's text kept, in characters: the start says what is
 /// wrong, and logs follow.
-const MAX_TEXT: usize = 4_000;
+pub(crate) const MAX_TEXT: usize = 4_000;
 
 const MAX_VERSION_LINES: usize = 6;
 

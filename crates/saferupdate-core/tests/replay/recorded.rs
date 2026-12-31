@@ -192,4 +192,8 @@ impl Hardware for Nothing {
     fn device_list(&mut self, _: &Path) -> Option<BTreeSet<u16>> {
         None
     }
+
+    fn may_load(&mut self, _: &[String]) -> bool {
+        true
+    }
 }

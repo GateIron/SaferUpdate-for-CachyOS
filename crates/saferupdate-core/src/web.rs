@@ -5,7 +5,7 @@
 //! [`Web::keeping_in`] says what is kept between runs.
 
 mod flaws;
-mod reports;
+pub(crate) mod reports;
 
 use flaws::FlawLists;
 use reports::ProblemReports;

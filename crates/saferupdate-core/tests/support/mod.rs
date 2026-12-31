@@ -134,6 +134,18 @@ impl Pkg {
         self
     }
 
+    /// Nothing but these files of firmware, compressed as Arch does, and a
+    /// license.
+    pub fn firmware(mut self, files: &[&str]) -> Self {
+        let license = format!("usr/share/licenses/{}/LICENSE", self.name);
+        self.files = files
+            .iter()
+            .map(|file| format!("usr/lib/firmware/{file}.zst"))
+            .chain([license])
+            .collect();
+        self
+    }
+
     pub fn name(&self) -> &str {
         &self.name
     }
@@ -1014,6 +1026,8 @@ pub struct RecordedNews {
 pub struct RecordedHardware {
     devices: Vec<PciDevice>,
     lists: BTreeMap<PathBuf, BTreeSet<u16>>,
+    /// The firmware its drivers load, or none when that cannot be told.
+    loads: Option<Vec<String>>,
 }
 
 #[derive(Default)]
@@ -1381,6 +1395,11 @@ impl Recorded {
         self
     }
 
+    pub fn loads_firmware(mut self, files: &[&str]) -> Self {
+        self.hardware.loads = Some(names(files));
+        self
+    }
+
     pub fn device_list(mut self, path: &str, ids: &[u16]) -> Self {
         self.hardware
             .lists
@@ -1502,6 +1521,11 @@ impl Hardware for RecordedHardware {
 
     fn device_list(&mut self, path: &Path) -> Option<BTreeSet<u16>> {
         self.lists.get(path).cloned()
+    }
+
+    fn may_load(&mut self, files: &[String]) -> bool {
+        let loads = self.loads.as_ref();
+        loads.is_none_or(|loads| loads.iter().any(|file| files.contains(file)))
     }
 }
 

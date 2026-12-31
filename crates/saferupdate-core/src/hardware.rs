@@ -3,8 +3,9 @@
 
 //! The machine's hardware, as the kernel lists it in sysfs.
 
+use crate::firmware;
 use crate::sources::{Hardware, PciDevice};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -13,6 +14,9 @@ use std::path::{Path, PathBuf};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Sysfs {
     root: PathBuf,
+    /// Whether a driver may load one of some files, for those asked about:
+    /// all the modules are read to tell.
+    loads: BTreeMap<Vec<String>, bool>,
 }
 
 impl Sysfs {
@@ -21,6 +25,7 @@ impl Sysfs {
     pub fn under(root: &Path) -> Self {
         Self {
             root: root.to_owned(),
+            loads: BTreeMap::new(),
         }
     }
 
@@ -63,6 +68,15 @@ impl Hardware for Sysfs {
                 .filter_map(|id| u16::from_str_radix(id, 16).ok())
                 .collect(),
         )
+    }
+
+    fn may_load(&mut self, files: &[String]) -> bool {
+        if let Some(&may_load) = self.loads.get(files) {
+            return may_load;
+        }
+        let may_load = firmware::may_load(&self.root, files).unwrap_or(true);
+        self.loads.insert(files.to_vec(), may_load);
+        may_load
     }
 }
 

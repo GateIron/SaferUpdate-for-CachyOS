@@ -226,6 +226,7 @@ pub fn plan_with_news(
                 installed: Some(build("1-1")),
                 kernel: false,
                 modules: false,
+                firmware: Vec::new(),
             })
             .collect(),
         kept: Vec::new(),
@@ -375,6 +376,7 @@ fn offer(package: &Package, offered: &Build, current: &Build) -> Offer {
         installed: Some(installed_build(current)),
         kernel: package.kernel,
         modules: false,
+        firmware: Vec::new(),
     }
 }
 

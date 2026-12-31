@@ -224,6 +224,7 @@ impl PackageManager for Pacman {
                     installed: installed.map(installed_build),
                     kernel: installed.is_some_and(installs_kernel),
                     modules: installed.is_some_and(|package| installs_modules(package, &releases)),
+                    firmware: installed.map(firmware).unwrap_or_default(),
                 })
             })
             .collect::<Result<Vec<_>, Error>>()?;
@@ -778,6 +779,20 @@ pub(crate) fn module_release(path: &str) -> Option<&str> {
     let (release, module) = path.strip_prefix("usr/lib/modules/")?.split_once('/')?;
     let name = module.rsplit('/').next()?;
     name.contains(".ko").then_some(release)
+}
+
+/// The firmware an installed package has, as paths under `/usr/lib/firmware`:
+/// none when it has anything else but licenses.
+fn firmware(package: &Package) -> Vec<String> {
+    let files = package.files();
+    files
+        .files()
+        .iter()
+        .map(|file| String::from_utf8_lossy(file.name()))
+        .filter(|file| !file.ends_with('/') && !file.starts_with("usr/share/licenses/"))
+        .map(|file| Some(file.strip_prefix("usr/lib/firmware/")?.to_owned()))
+        .collect::<Option<_>>()
+        .unwrap_or_default()
 }
 
 fn kernel_releases(localdb: &Db) -> BTreeSet<String> {

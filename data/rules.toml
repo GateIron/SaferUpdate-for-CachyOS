@@ -97,6 +97,11 @@ repositories = ["cachyos", "cachyos-v3", "cachyos-v4"]
 # that has been out later_version_days. One that names no version is about the
 # build that was out when it was opened, and about that build made again, as
 # CachyOS makes Arch's again, within later_version_days after.
+#
+# A report whose title names packages that have nothing but firmware counts
+# where a driver may load it: the files the kernel's own messages in the report
+# say failed to load, or else any file of those packages. Every other report
+# counts everywhere.
 [reports]
 days = 60
 later_version_days = 7

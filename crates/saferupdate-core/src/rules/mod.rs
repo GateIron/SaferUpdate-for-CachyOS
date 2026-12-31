@@ -568,9 +568,9 @@ impl Rules {
         let unread = issues.as_ref().and_then(|issues| issues.as_ref().err());
         self.hurry(graph, &fixes, unread, offered, now, &mut own, &mut warnings);
         holds.append(&mut own);
-        let problems = self
-            .reports
-            .read(graph, sources.reports, now, &mut warnings);
+        let problems =
+            self.reports
+                .read(graph, sources.reports, sources.hardware, now, &mut warnings);
         problems.nominate(graph, &mut holds);
         let foundation = holds
             .keys()
@@ -731,7 +731,13 @@ impl Rules {
             .nominate(graph, issues.as_ref(), offered, now, &mut by_rule[1]);
         self.releases.nominate(graph, offered, now, &mut by_rule[2]);
         self.reports
-            .read(graph, sources.reports, now, &mut Vec::new())
+            .read(
+                graph,
+                sources.reports,
+                sources.hardware,
+                now,
+                &mut Vec::new(),
+            )
             .nominate(graph, &mut by_rule[3]);
         by_rule
     }

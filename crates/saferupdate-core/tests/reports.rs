@@ -7,10 +7,10 @@
 mod support;
 
 use saferupdate_core::kept::Kept;
-use saferupdate_core::plan::{HoldReason, Plan, Status};
+use saferupdate_core::plan::{HoldReason, Plan, PlanEntry, Status};
 use saferupdate_core::planner::Local;
 use saferupdate_core::rules::Rules;
-use support::{Machine, Recorded, days_ago, holds, installs, pkg};
+use support::{Machine, Pkg, Recorded, days_ago, holds, installs, pkg};
 
 const DAY: i64 = 86_400;
 
@@ -213,6 +213,60 @@ fn of_what_is_built_from_the_same_source_the_one_named_is_reported() {
             HoldReason::ReportedProblem { .. }
         ));
     }
+}
+
+#[test]
+fn a_report_about_firmware_holds_it_only_where_a_driver_loads_it() {
+    const WIFI: &str = "ath11k/WCN6855/hw2.1/amss.bin";
+    const BLUETOOTH: &str = "qca/rampatch_usb_00130200.bin";
+    let firmware = |version: &str| {
+        let atheros = pkg("linux-firmware-atheros", version)
+            .firmware(&[WIFI, BLUETOOTH])
+            .base("linux-firmware")
+            .published(days_ago(3));
+        let intel = pkg("linux-firmware-intel", version)
+            .firmware(&["intel/ibt-20-1-3.sfi"])
+            .base("linux-firmware")
+            .published(days_ago(3));
+        [atheros, intel]
+    };
+    let machine = Machine::new()
+        .installed(firmware("20261110-1"))
+        .repo("core", firmware("20261224-1").map(Pkg::without_files));
+    let failed = format!(
+        "mhi mhi0: loading /lib/firmware/{WIFI}.zst failed with error -22\n\
+         mhi mhi0: Direct firmware load for {WIFI} failed with error -22"
+    );
+    let not_found = format!("mhi0: Direct firmware load for {WIFI} failed with error -2");
+    let other = "Direct firmware load for iwlwifi-7265-17.ucode failed with error -22";
+    let waits = |title: &str, text: &str, loads: &[&str]| {
+        let mut recorded = Recorded::new()
+            .reported("linux-firmware", title, text, days_ago(2))
+            .loads_firmware(loads);
+        let plan = plan(&machine, &mut recorded);
+        let held = |entry: &&PlanEntry| matches!(entry.status, Status::Hold { .. });
+        match plan.packages().iter().filter(held).count() {
+            0 => false,
+            // They install together or not at all.
+            2 => true,
+            some => panic!("{some} of the two wait"),
+        }
+    };
+
+    assert!(waits(TITLE, &failed, &[WIFI]));
+    assert!(!waits(TITLE, &failed, &[BLUETOOTH]));
+    assert!(!waits(TITLE, "", &["intel/ibt-20-1-3.sfi"]));
+    // It may be about any file of the package.
+    for text in ["", &not_found, &format!("{failed}\n{other}")] {
+        assert!(waits(TITLE, text, &[BLUETOOTH]), "{text}");
+    }
+    // Or of any package.
+    assert!(waits("20261224: no wifi", &failed, &[]));
+    assert!(waits(
+        "linux-firmware 20261224 broke linux-firmware-atheros",
+        "",
+        &[]
+    ));
 }
 
 #[test]

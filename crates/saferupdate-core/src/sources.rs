@@ -494,6 +494,11 @@ pub trait Hardware {
     /// The device IDs listed in the file at `path`, as chwd keeps them:
     /// hexadecimal, separated by white space. None when it cannot be read.
     fn device_list(&mut self, path: &Path) -> Option<BTreeSet<u16>>;
+
+    /// Whether a driver may load one of `files`, as paths under
+    /// `/usr/lib/firmware`, for a device in the machine or one that may be
+    /// plugged into it. It may where that cannot be told.
+    fn may_load(&mut self, files: &[String]) -> bool;
 }
 
 /// A release on GitHub of a file that `releases/latest/download/` serves:

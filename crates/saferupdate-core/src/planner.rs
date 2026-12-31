@@ -122,6 +122,9 @@ pub struct Offer {
     /// Whether the build installed now installs modules of a kernel installed
     /// now.
     pub modules: bool,
+    /// The files the build installed now has, as paths under
+    /// `/usr/lib/firmware`, if it installs nothing but firmware.
+    pub firmware: Vec<String>,
 }
 
 /// An installed package that an upgrade leaves as it is.
@@ -1976,6 +1979,10 @@ mod tests {
         fn device_list(&mut self, _: &Path) -> Option<BTreeSet<u16>> {
             None
         }
+
+        fn may_load(&mut self, _: &[String]) -> bool {
+            true
+        }
     }
 
     impl Releases for Silent {
@@ -2032,6 +2039,7 @@ mod tests {
             installed: None,
             kernel: false,
             modules: false,
+            firmware: Vec::new(),
         }
     }
 

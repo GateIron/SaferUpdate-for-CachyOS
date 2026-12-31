@@ -5,6 +5,8 @@
 
 use alpm::{DownloadEvent, DownloadResult};
 use std::collections::{BTreeMap, VecDeque};
+use std::ffi::OsStr;
+use std::path::Path;
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
@@ -119,8 +121,6 @@ pub(super) struct Meter {
 struct File {
     downloaded: u64,
     done: bool,
-    /// A signature, which libalpm fetches if it can and counts apart.
-    optional: bool,
 }
 
 impl Meter {
@@ -145,12 +145,14 @@ impl Meter {
     }
 
     fn event_at(&mut self, now: Instant, file: &str, event: &DownloadEvent) -> Option<Downloaded> {
+        // libalpm calls a signature optional only where pacman's SigLevel
+        // does, so its name tells it from a package.
+        if Path::new(file).extension() == Some(OsStr::new("sig")) {
+            return None;
+        }
         let entry = self.files.entry(file.to_owned()).or_default();
         let finished = match event {
-            DownloadEvent::Init(init) => {
-                entry.optional = init.optional;
-                false
-            }
+            DownloadEvent::Init(_) => false,
             DownloadEvent::Progress(progress) => {
                 entry.downloaded = u64::try_from(progress.downloaded).unwrap_or(0);
                 false
@@ -190,11 +192,7 @@ impl Meter {
 
     /// Bytes downloaded so far, signatures left out.
     pub(super) fn bytes(&self) -> u64 {
-        self.files
-            .values()
-            .filter(|file| !file.optional)
-            .map(|file| file.downloaded)
-            .sum()
+        self.files.values().map(|file| file.downloaded).sum()
     }
 
     pub(super) fn remaining(&self) -> u64 {
@@ -227,11 +225,7 @@ impl Meter {
         Downloaded {
             bytes: self.bytes(),
             total: self.total.max(self.bytes()),
-            files: self
-                .files
-                .values()
-                .filter(|file| file.done && !file.optional)
-                .count(),
+            files: self.files.values().filter(|file| file.done).count(),
             total_files: self.total_files,
             speed,
         }
@@ -255,19 +249,22 @@ mod tests {
     fn counts_bytes_and_files_without_signatures() {
         let start = Instant::now();
         let mut meter = Meter::new(3000, 2);
-        let init = |optional| DownloadEvent::Init(DownloadEventInit { optional });
-        meter.event_at(start, "a.pkg.tar.zst", &init(false));
-        meter.event_at(start, "a.pkg.tar.zst.sig", &init(true));
-        meter.event_at(start, "a.pkg.tar.zst.sig", &progress(500, 500));
+        let init = DownloadEvent::Init(DownloadEventInit { optional: false });
+        let completed = |total| {
+            DownloadEvent::Completed(DownloadEventCompleted {
+                total,
+                result: DownloadResult::Success,
+            })
+        };
+        meter.event_at(start, "a.pkg.tar.zst", &init);
+        meter.event_at(start, "a.pkg.tar.zst.sig", &init);
+        meter.event_at(start, "a.pkg.tar.zst.sig", &completed(500));
         meter.event_at(start, "a.pkg.tar.zst", &progress(1000, 1000));
         let done = meter
             .event_at(
                 start + Duration::from_secs(2),
                 "a.pkg.tar.zst",
-                &DownloadEvent::Completed(DownloadEventCompleted {
-                    total: 1000,
-                    result: DownloadResult::Success,
-                }),
+                &completed(1000),
             )
             .expect("a finished file is reported");
 

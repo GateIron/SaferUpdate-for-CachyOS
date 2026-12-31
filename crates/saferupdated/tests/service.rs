@@ -31,7 +31,6 @@ use zbus::proxy::CacheProperties;
 
 const CONTRACT: &str = include_str!("../../../dbus/com.gateiron.SaferUpdate1.xml");
 
-/// The service on its own bus, with the system around it.
 struct Running {
     system: System,
     bus: PrivateBus,
@@ -47,17 +46,16 @@ impl Running {
         Self::start(dir, &paths, policy, &[], 60)
     }
 
-    /// A service updating `sandbox`, giving a signed-in person
-    /// `countdown_seconds` to postpone a scheduled update, with polkit
-    /// allowing everything and logind listing `sessions`.
+    /// A service updating `sandbox`, with polkit allowing everything. A
+    /// signed-in person has `countdown_seconds` to postpone a scheduled
+    /// update.
     fn updating(sandbox: &Sandbox, countdown_seconds: u32, sessions: &[Session]) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let paths = Self::paths(&dir, sandbox, countdown_seconds, "");
         Self::start(dir, &paths, Policy::Allow, sessions, 60)
     }
 
-    /// The same, with no one signed in, for the service at `service` and
-    /// `release`.
+    /// The same, with no one signed in, run from the file `service`.
     fn updating_itself(sandbox: &Sandbox, service: PathBuf, release: &OwnRelease) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let keys = format!("[gateiron]\nkeys = '''\n{}'''\n", release.signer.key);
@@ -78,8 +76,7 @@ impl Running {
         let idle = Paths::idle(dir.path());
         fs::write(
             &idle.config,
-            // The news is read from no feed and no report counts, so that
-            // nothing here is read from the web.
+            // No feed, label or phrase: nothing here is read from the web.
             format!(
                 "[schedule]\ncountdown_seconds = {countdown_seconds}\n[reports.arch]\nlabels = []\n[reports.cachyos]\nphrases = []\n[news]\nfeeds = []\n{settings}"
             ),
@@ -117,12 +114,10 @@ impl Running {
         service_on(&self.client)
     }
 
-    /// Where systemd's units are for the service.
     fn units(&self) -> PathBuf {
         self.dir.path().join("units")
     }
 
-    /// The command line with `args`, to run against this bus.
     fn command_line(&self, args: &[&str]) -> Command {
         // Cargo names only this package's programs to its tests; the
         // command line's is built beside them when the workspace is.
@@ -138,8 +133,7 @@ impl Running {
         command
     }
 
-    /// The command line, run with `args` against this bus: its exit code,
-    /// standard output and standard error.
+    /// Its exit code, standard output and standard error.
     fn saferupdate(&self, args: &[&str]) -> (Option<i32>, String, String) {
         let output = self.command_line(args).output().unwrap();
         (
@@ -149,7 +143,6 @@ impl Running {
         )
     }
 
-    /// Waits until the service's state is `state`.
     fn wait_for_state(&self, state: &str) {
         let started = Instant::now();
         while self.service().state().unwrap() != state {
@@ -162,7 +155,7 @@ impl Running {
     }
 }
 
-/// The service through `connection`, its properties read afresh each time.
+/// Its properties are read afresh each time.
 fn service_on(connection: &Connection) -> SaferUpdate<'static> {
     SaferUpdate::builder(connection)
         .cache_properties(CacheProperties::No)
@@ -170,7 +163,6 @@ fn service_on(connection: &Connection) -> SaferUpdate<'static> {
         .unwrap()
 }
 
-/// The name of the error a call failed with.
 fn error_name<T: std::fmt::Debug>(result: zbus::Result<T>) -> String {
     match result {
         Err(zbus::Error::MethodError(name, _, _)) => name.as_str().to_owned(),
@@ -183,7 +175,6 @@ fn busy() -> String {
     "com.gateiron.SaferUpdate1.Error.Busy".to_owned()
 }
 
-/// An editor installed at 1, which its mirror offers at 2.
 fn editor_sandbox() -> Sandbox {
     Machine::new()
         .installed([pkg("editor", "1-1")])
@@ -200,8 +191,7 @@ fn now() -> u64 {
 
 // --- The interface.
 
-/// Each member of the interface as a line, sorted: a method or signal with
-/// its arguments, a property with its type, access and change signal.
+/// Each member of the interface as a line, sorted.
 fn members(xml: &str) -> Vec<String> {
     let options = ParsingOptions {
         allow_dtd: true,
@@ -309,8 +299,8 @@ fn a_boot_package_installed_since_boot_needs_a_restart() {
     assert!(running.service().restart_needed().unwrap());
 }
 
-/// Cut off, it could answer no call: it ends well before it would for
-/// being idle, for the next call to start it afresh.
+/// Cut off, it can answer no call: it ends, for the next call to start it
+/// afresh.
 #[test]
 fn the_service_ends_when_cut_off_the_bus() {
     let mut running = Running::idle(Policy::Allow);
@@ -467,8 +457,7 @@ fn only_the_plan_s_news_is_acknowledged_and_old_news_is_forgotten() {
     );
 }
 
-/// What the window shows set aside in the plan kept for `sandbox`, as it
-/// sends it to be installed.
+/// What the kept plan set aside, as the window sends it back to install.
 fn shown(sandbox: &Sandbox) -> String {
     let plan = Plan::read(&sandbox.target.plan()).unwrap();
     serde_json::to_string(&plan.set_aside()).unwrap()
@@ -628,7 +617,7 @@ impl OwnRelease {
         self.dir.path().join(file)
     }
 
-    /// Has the signature come only once [`Self::arrive`] is called.
+    /// A FIFO: reading the signature blocks until [`Self::arrive`].
     fn hold_signature(&self) {
         let signature = self.signature();
         fs::remove_file(&signature).unwrap();
@@ -651,7 +640,6 @@ fn updating_from(saferupdate: Pkg) -> Sandbox {
         .sandbox(&[None], &["LocalFileSigLevel = Optional"])
 }
 
-/// What SaferUpdate updating itself goes before is stopped with it.
 #[test]
 fn a_cancel_while_it_updates_itself_stops_the_scheduled_update() {
     let sandbox = older_saferupdate();
@@ -702,8 +690,8 @@ fn a_cancel_while_it_updates_itself_stops_the_command_line_too() {
         if by_signal {
             let pid = Pid::from_raw(i32::try_from(command_line.id()).unwrap()).unwrap();
             kill_process(pid, Signal::INT).unwrap();
-            // Its cancel, sent once it hears the signal, comes before the
-            // release.
+            // The command line must send its cancel before the release
+            // arrives.
             thread::sleep(Duration::from_millis(500));
         } else {
             running.service().cancel().unwrap();
@@ -915,8 +903,7 @@ fn the_command_line_checks_and_shows_the_plan() {
     );
 }
 
-/// A settings file the rules refuse pauses updates, says why, and is
-/// never replaced by the shipped rules; put right, it counts at the next
+/// They never fall back to the shipped rules, and a fix counts at the next
 /// call, with the service still running.
 #[test]
 fn invalid_settings_pause_updates_until_they_are_put_right() {
@@ -1140,8 +1127,8 @@ fn an_update_polkit_refuses_tells_the_person_how_to_be_allowed() {
 
 // --- The bus policy, as shipped.
 
-/// Another user, as `dbus-send` run as nobody calls on the bus: whether
-/// the call succeeded, and what it printed.
+/// A call on the bus as the user nobody: whether it succeeded, and what was
+/// printed.
 fn as_nobody(running: &Running, args: &[&str]) -> (bool, String) {
     let output = Command::new("dbus-send")
         .uid(65_534)

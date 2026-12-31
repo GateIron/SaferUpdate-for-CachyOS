@@ -1,10 +1,10 @@
 // SPDX-FileCopyrightText: 2026 GateIron, LLC
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Making the plan's sync databases the system's, under pacman's lock, so
-//! that what installs is what was planned. Until a package installs, the
-//! system's own can be put back: new databases beside old packages are the
-//! partial upgrade that installing anything else would then make.
+//! Making the plan's sync databases the system's, under pacman's lock, so that
+//! what installs is what was planned. Until a package installs, the system's
+//! own can be put back: with new databases beside old packages, installing
+//! anything else would be a partial upgrade.
 
 use super::Refusal;
 use crate::Error;
@@ -52,12 +52,11 @@ pub(super) struct Swap {
 }
 
 impl Swap {
-    /// Whether anything is left to put back.
     pub(super) fn is_pending(&self) -> bool {
         self.seeded.is_some() || self.replaced.is_some()
     }
 
-    /// Puts the system's databases back, the latest change first.
+    /// The latest change is undone first.
     pub(super) fn undo(&mut self) -> io::Result<()> {
         if let Some(replaced) = self.replaced.take() {
             replaced.undo()?;
@@ -69,7 +68,6 @@ impl Swap {
     }
 }
 
-/// The system's sync databases, replaced by the plan's.
 #[must_use = "the old databases are put back only by undo"]
 pub(super) struct Replaced {
     dir: PathBuf,
@@ -79,18 +77,16 @@ pub(super) struct Replaced {
 /// What was at a database's path before, kept in a temporary file beside
 /// it, which is removed when it is no longer needed.
 enum Before {
-    /// Nothing.
     Nothing,
-    /// The old file, exchanged with the new one.
     Exchanged(TempPath),
-    /// The old file, moved aside: the plan's databases have none.
+    /// The plan's databases have no such file.
     MovedAside(TempPath),
 }
 
 impl Replaced {
-    /// Replaces each repository's database and its signature in `to` with
-    /// the one in `from`, each file whole. A signature the plan's database
-    /// does not have is moved aside, since it would not match.
+    /// Replaces each repository's database and its signature in `to` with the
+    /// one in `from`. A signature the plan's database does not have is moved
+    /// aside, since it would not match.
     pub(super) fn replace(from: &Path, to: &Path, repos: &[String]) -> io::Result<Self> {
         let mut replaced = Self {
             dir: to.to_owned(),
@@ -113,7 +109,6 @@ impl Replaced {
         Ok(replaced)
     }
 
-    /// Puts the system's own databases back.
     pub(super) fn undo(mut self) -> io::Result<()> {
         while let Some((target, before)) = self.files.pop() {
             match before {

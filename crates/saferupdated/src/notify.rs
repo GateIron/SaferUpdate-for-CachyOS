@@ -11,7 +11,6 @@ use std::os::linux::net::SocketAddrExt;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::net::{SocketAddr, UnixDatagram};
 
-/// The service has its name and serves calls.
 pub fn ready() {
     send("READY=1");
 }
@@ -22,8 +21,8 @@ pub fn stopping() {
     send("STOPPING=1");
 }
 
-/// Sends `state`, when systemd started the service. A service started any
-/// other way has no one to tell, and a failure costs only the message.
+/// Sends `state`, when systemd started the service: started any other way,
+/// there is no one to tell.
 fn send(state: &str) {
     if let Some(socket) = env::var_os("NOTIFY_SOCKET")
         && let Err(error) = send_to(&socket, state)

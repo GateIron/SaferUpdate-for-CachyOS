@@ -1,19 +1,17 @@
 // SPDX-FileCopyrightText: 2026 GateIron, LLC
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! What a prepared transaction must do to be the plan: install exactly the
-//! packages the plan installs, at their versions from their repositories,
-//! and the archived builds it chose and GateIron's releases, from their
-//! files, and remove exactly what those replace and what the plan removes
-//! from their way. libalpm prepares the
-//! transaction on databases that may have moved since the plan was made.
+//! What a prepared transaction must do to be the plan: install exactly what
+//! the plan installs, each at its version and from its repository or file, and
+//! remove exactly what those replace and what the plan removes. libalpm
+//! prepares the transaction on databases that may have moved since the plan
+//! was made.
 
 use super::interrupted::{Installing, Source};
 use crate::plan::{ForeignUpdate, Plan, Status};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-/// What the plan expects a transaction to do.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Expected {
     installs: BTreeMap<String, Build>,
@@ -38,7 +36,7 @@ impl fmt::Display for Build {
 }
 
 impl Expected {
-    /// The updates from the AUR in `updates`, from the files built.
+    /// The packages in `updates`, each from its file.
     pub(super) fn built<'u>(updates: impl IntoIterator<Item = &'u ForeignUpdate>) -> Self {
         let installs = updates
             .into_iter()
@@ -56,7 +54,6 @@ impl Expected {
         }
     }
 
-    /// The packages `names`, removed.
     pub(super) fn removing(names: &[String]) -> Self {
         Self {
             installs: BTreeMap::new(),
@@ -123,13 +120,12 @@ impl Expected {
         Self { installs, removes }
     }
 
-    /// Whether it installs nothing and removes nothing.
     pub(super) fn is_empty(&self) -> bool {
         self.installs.is_empty() && self.removes.is_empty()
     }
 
-    /// Takes out the packages named and what they replace, as a
-    /// transaction of their own, leaving the rest.
+    /// Takes out the packages named, as a transaction of their own that
+    /// removes nothing, leaving the rest.
     pub(super) fn split_off(&mut self, names: &[String]) -> Self {
         let installs = names
             .iter()
@@ -142,7 +138,7 @@ impl Expected {
     }
 
     /// How a transaction installing `installs`, by name, and removing
-    /// `removes` differs from what is expected. None means it is the plan.
+    /// `removes` differs from what is expected: empty when it does not.
     pub(super) fn differences<'a>(
         &self,
         installs: impl IntoIterator<Item = (&'a str, Build)>,

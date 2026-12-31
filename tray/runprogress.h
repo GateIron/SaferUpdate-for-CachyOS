@@ -10,15 +10,14 @@
 
 #include <optional>
 
-// How far the operation running has got, from the service's progress
-// signals; it starts again with each operation.
+// From the service's progress signals. It starts again with each operation.
 class RunProgress : public QObject
 {
     Q_OBJECT
     QML_ELEMENT
     QML_UNCREATABLE("Follows the service")
 
-    // The step the operation is on, in a word or two for a person; empty before the first.
+    // In a word or two for a person; empty before the first.
     Q_PROPERTY(QString step READ step NOTIFY changed)
     // Whether stopping it now leaves the computer as it was: so until packages install.
     Q_PROPERTY(bool cancellable READ cancellable NOTIFY changed)

@@ -8,7 +8,6 @@
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-/// The calls running, and when the last ended.
 #[derive(Clone)]
 pub struct Lifetime {
     shared: Arc<(Mutex<Life>, Condvar)>,
@@ -39,7 +38,6 @@ impl Lifetime {
         }
     }
 
-    /// Counts a call as running until the guard is dropped.
     pub fn call(&self) -> Call {
         self.life().calls += 1;
         Call {
@@ -60,8 +58,8 @@ impl Lifetime {
     }
 
     /// Once the name is given up, waits until no call runs and none has for
-    /// `grace`, counted from now, so that a call the bus routed here just
-    /// before is still answered, stopping or not.
+    /// `grace`, counted from now, so that a call the bus sent here just before
+    /// is still answered.
     pub fn drain(&self, grace: Duration) {
         self.life().last = Instant::now();
         self.wait_quiet(grace, false);

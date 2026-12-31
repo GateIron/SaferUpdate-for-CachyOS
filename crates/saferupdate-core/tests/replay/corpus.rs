@@ -1,10 +1,9 @@
 // SPDX-FileCopyrightText: 2026 GateIron, LLC
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The record of a year of releases that the replay runs on, written by
+//! The year of releases that the replay runs on, written by
 //! `examples/replay-corpus.rs` to `corpus.json` beside this file. It holds
-//! only what the rules read: for each package of one desktop, its builds and
-//! the relations between them, and the kernel tracker's issues.
+//! only what the rules read.
 
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -21,14 +20,12 @@ pub struct Corpus {
 pub struct Package {
     pub name: String,
     pub repository: String,
-    /// Whether it installs a kernel.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub kernel: bool,
-    /// Each version in Arch's archive, as Arch's archive dates it: what the
-    /// release rule's history answers. None for CachyOS's own packages.
+    /// Each version uploaded to Arch's archive; none for CachyOS's packages.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub uploaded: Vec<Uploaded>,
-    /// Each build that reached the repositories, oldest first.
+    /// Those that reached the repositories, oldest first.
     pub builds: Vec<Build>,
 }
 
@@ -49,15 +46,14 @@ pub struct Build {
     pub base: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub groups: Vec<String>,
-    /// Its dependencies on packages in the corpus.
+    /// Only those on packages in the corpus.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub depends: Vec<String>,
-    /// What it provides that a package in the corpus depends on.
+    /// Only what a package in the corpus depends on.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub provides: Vec<String>,
 }
 
-/// CachyOS's kernel tracker.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Tracker {

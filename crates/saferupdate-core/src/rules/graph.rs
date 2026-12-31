@@ -1,9 +1,9 @@
 // SPDX-FileCopyrightText: 2026 GateIron, LLC
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The packages an upgrade offers and the installed ones it keeps, with
-//! their relations read as libalpm reads them, and what waits with a
-//! package that waits.
+//! The packages an upgrade offers and the installed ones it keeps, with their
+//! relations read as libalpm reads them, and what waits with a package that
+//! waits.
 
 use crate::offered::Release;
 use crate::plan::HoldReason;
@@ -17,21 +17,19 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 pub(crate) struct Graph<'a> {
     nodes: Vec<Node<'a>>,
     kept: Vec<(&'a str, Build)>,
-    /// The packages of `kept` with modules of a kernel installed.
+    /// Those of `kept` with modules of an installed kernel.
     kept_modules: Vec<(&'a Kept, Build)>,
     /// Who answers to each name, by its own or by one it provides.
     providers: HashMap<String, Vec<Provider>>,
 }
 
-/// A package in [`Graph::providers`].
+/// An index in `nodes`, for a new build, or in `kept`.
 #[derive(Clone, Copy)]
 enum Provider {
-    /// The new build of an offered package.
     Offered(usize),
     Kept(usize),
 }
 
-/// A package the upgrade offers.
 pub(super) struct Node<'a> {
     offer: &'a Offer,
     offered: Build,
@@ -51,7 +49,6 @@ pub(crate) enum Ties {
 /// name: older builds from the archive.
 pub(super) type Keeps<'b> = HashMap<&'b str, &'b Build>;
 
-/// One build of a package, with its relations as libalpm reads them.
 #[derive(Clone)]
 pub(super) struct Build {
     version: Version,
@@ -101,8 +98,7 @@ impl<'a> Graph<'a> {
         self.nodes.iter()
     }
 
-    /// `node`, then the other packages offered that are built from its
-    /// source.
+    /// `node`, then the other packages offered from its source.
     pub(super) fn built_together<'g>(&'g self, node: &'g Node<'a>) -> Vec<&'g Node<'a>> {
         let siblings = self
             .nodes()
@@ -110,14 +106,13 @@ impl<'a> Graph<'a> {
         std::iter::once(node).chain(siblings).collect()
     }
 
-    /// The installed packages the upgrade keeps, with their builds.
     pub(super) fn kept(&self) -> impl Iterator<Item = (&'a str, &Build)> {
         self.kept.iter().map(|(name, build)| (*name, build))
     }
 
     /// Holds each kernel with an installed module built for the build of it
-    /// installed now, until the module has a new build too. One from the AUR
-    /// is built again here.
+    /// installed now, until the module has a new build too. A module from the
+    /// AUR holds none, as it is built again here.
     fn hold_for_modules(&self, holds: &mut BTreeMap<String, HoldReason>) {
         for (module, build) in &self.kept_modules {
             if module.foreign {
@@ -136,7 +131,7 @@ impl<'a> Graph<'a> {
         }
     }
 
-    /// The installed builds with modules of a kernel installed.
+    /// The installed builds with modules of an installed kernel.
     pub(super) fn installed_modules(&self) -> impl Iterator<Item = &Build> {
         let offered = self.nodes().filter(|node| node.offer.modules);
         offered
@@ -169,16 +164,15 @@ impl<'a> Graph<'a> {
         }
     }
 
-    /// Adds to `holds` what waits with each package in it, until nothing
-    /// more does: the rest of its release (built from the same source, or in
-    /// the same release group), the modules built for a kernel and it, every
-    /// package whose new build is built on
-    /// it, and every package whose upgrade the build it keeps, from `keeps`
-    /// or else the installed one, would no longer fit. Each names the
-    /// package it waits for. `ties` says which count as built on it. What is
-    /// ignored may never install, so of what is built on it only what needs
-    /// its new build waits. A kernel waits, too, while a module for it has no
-    /// new build.
+    /// Adds to `holds` what waits with each package in it, until nothing more
+    /// does: the rest of its release (built from the same source, or in the
+    /// same release group), a module with the kernel it is built for, every
+    /// package whose new build is built on it, as `ties` counts them, and every
+    /// package whose upgrade the build it keeps, from `keeps` or else the
+    /// installed one, would no longer fit. Each names the package it waits for.
+    /// What is ignored may never install, so of what is built on it only what
+    /// needs its new build waits. A kernel waits, too, while a module for it
+    /// has no new build.
     pub(super) fn expand(
         &self,
         holds: &mut BTreeMap<String, HoldReason>,
@@ -284,17 +278,16 @@ impl<'a> Graph<'a> {
     /// Whether a package with `dependency` is built on `held`'s new build,
     /// and so waits with it.
     ///
-    /// It reaches the package by name, or through something it provides at
-    /// a version, a soname among them: a provide named with no version is a
-    /// virtual package that others answer to as well, such as a graphics
-    /// driver. A pin to an exact version of the package by name that the
-    /// build it keeps, from `keeps` or else the installed one, also satisfies
-    /// is no tie: with no release in it, it says the dependent fits either
-    /// build, as every NVIDIA module requires its driver's version, which a
-    /// rebuild of that version keeps. A soname
-    /// is no such pin, keeping its number while a release adds symbols that
-    /// a dependent built against it may use. And there is no tie when what
-    /// stays on the machine satisfies the dependency anyway.
+    /// It reaches the package by name, or through something it provides at a
+    /// version, such as a soname: a provide named with no version is a virtual
+    /// package that others answer to as well, such as a graphics driver.
+    ///
+    /// A pin by name to an exact version that the build it keeps, from `keeps`
+    /// or else the installed one, also satisfies is no tie: with no release in
+    /// it, it fits either build, as every NVIDIA module requires its driver's
+    /// version. A soname is no such pin: it keeps its number while a release
+    /// adds symbols that a dependent built against it may use. Nor is there a
+    /// tie when what stays on the machine satisfies the dependency anyway.
     pub(super) fn ties(
         &self,
         held: &Node<'a>,
@@ -374,7 +367,6 @@ impl<'a> Graph<'a> {
             })
     }
 
-    /// Whether the upgrade offers `package`.
     pub(super) fn offers(&self, package: &str) -> bool {
         self.nodes
             .binary_search_by(|node| node.name().cmp(package))
@@ -487,7 +479,6 @@ impl<'a> Node<'a> {
         &self.offer.relations.base
     }
 
-    /// The build offered, as the record of releases takes it.
     pub(super) fn release(&self) -> Release {
         let package = &self.offer().package;
         Release {
@@ -498,7 +489,7 @@ impl<'a> Node<'a> {
         }
     }
 
-    /// The version installed now, unless the package is new to the machine.
+    /// None when the package is new to the machine.
     pub(super) fn installed_version(&self) -> Option<&'a str> {
         self.offer
             .installed
@@ -516,12 +507,11 @@ impl<'a> Node<'a> {
         }
     }
 
-    /// The build installed now, unless the package is new to the machine.
+    /// None when the package is new to the machine.
     pub(super) fn installed(&self) -> Option<&Build> {
         self.installed.as_ref()
     }
 
-    /// The build the upgrade offers.
     pub(super) fn offered(&self) -> &Build {
         &self.offered
     }
@@ -560,7 +550,6 @@ impl Build {
         Self::new(&build.version, &build.depends, &build.provides)
     }
 
-    /// A build kept in an archive, at `version`.
     pub(super) fn archived(version: &str, relations: &Relations) -> Self {
         Self::new(version, &relations.depends, &relations.provides)
     }
@@ -604,7 +593,6 @@ impl Build {
         })
     }
 
-    /// Whether this build of `name` satisfies `dependency`.
     pub(super) fn satisfies(&self, name: &str, dependency: &Dep) -> bool {
         satisfies(dependency, name, &self.version, self.provides.iter())
     }

@@ -29,8 +29,6 @@ use zbus::interface;
 use zbus::names::BusName;
 use zbus::zvariant::{OwnedObjectPath, OwnedValue, Type};
 
-/// What the service is started with: every path inside the test's own
-/// directory.
 pub struct Paths {
     pub pacman_conf: PathBuf,
     pub state_dir: PathBuf,
@@ -39,7 +37,7 @@ pub struct Paths {
     pub cache_dir: PathBuf,
     pub config: PathBuf,
     pub units: PathBuf,
-    /// GateIron's releases, when any are given.
+    /// A directory that stands in for GateIron's releases on GitHub.
     pub releases: Option<PathBuf>,
     /// The service's own file.
     pub service: PathBuf,
@@ -62,11 +60,8 @@ impl Paths {
     }
 }
 
-/// The service's bus policy, as shipped.
 const SHIPPED_POLICY: &str = include_str!("../../../../dbus/com.gateiron.SaferUpdate1.conf");
 
-/// A dbus-daemon of the test's own, gone with it, and the service it
-/// starts.
 pub struct PrivateBus {
     _dir: tempfile::TempDir,
     daemon: Child,
@@ -74,8 +69,7 @@ pub struct PrivateBus {
 }
 
 impl PrivateBus {
-    /// A bus that starts the service with `paths`, exiting after
-    /// `idle_seconds` with no call.
+    /// The service exits after `idle_seconds` with no call.
     pub fn start(paths: &Paths, idle_seconds: u64) -> Self {
         let dir = tempfile::tempdir().expect("a temporary directory");
         // Open to other users, whom a test running as root calls as.
@@ -170,7 +164,6 @@ impl PrivateBus {
         }
     }
 
-    /// A new connection to the bus.
     pub fn connect(&self) -> Connection {
         zbus::blocking::connection::Builder::address(self.address.as_str())
             .unwrap()
@@ -178,7 +171,6 @@ impl PrivateBus {
             .expect("the bus accepts a connection")
     }
 
-    /// The process serving the service now, if one is.
     pub fn service_pid(&self) -> Option<u32> {
         let connection = self.connect();
         let dbus = DBusProxy::new(&connection).unwrap();
@@ -186,13 +178,12 @@ impl PrivateBus {
         dbus.get_connection_unix_process_id(name).ok()
     }
 
-    /// Ends the bus, which cuts every connection to it off.
     pub fn cut_off(&mut self) {
         self.daemon.kill().unwrap();
         self.daemon.wait().unwrap();
     }
 
-    /// Waits until no process serves the service, for up to `limit`.
+    /// False if a process still serves the service after `limit`.
     pub fn wait_for_exit(&self, limit: Duration) -> bool {
         let started = Instant::now();
         while self.service_pid().is_some() {
@@ -223,14 +214,12 @@ impl Drop for PrivateBus {
     }
 }
 
-/// The services the test plays.
 const PLAYED: [&str; 3] = [
     "org.freedesktop.PolicyKit1",
     "org.freedesktop.login1",
     "org.freedesktop.systemd1",
 ];
 
-/// How polkit answers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Policy {
     Allow,
@@ -241,7 +230,6 @@ pub enum Policy {
     Dismissed,
 }
 
-/// A question polkit was asked.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Asked {
     pub action: String,
@@ -260,7 +248,6 @@ pub struct Session {
 }
 
 impl Session {
-    /// A person at the desktop.
     pub fn desktop() -> Self {
         Self {
             class: "user",
@@ -281,8 +268,7 @@ impl Session {
     }
 }
 
-/// polkit, logind and systemd as the service sees them, played on the
-/// private bus, and what each was asked.
+/// polkit, logind and systemd, played on the private bus.
 pub struct System {
     _connection: Connection,
     asked: Arc<Mutex<Vec<Asked>>>,
@@ -345,12 +331,10 @@ impl System {
         }
     }
 
-    /// What polkit was asked, in order.
     pub fn asked(&self) -> Vec<Asked> {
         lock(&self.asked).clone()
     }
 
-    /// The calls systemd took, in order, and forgets them.
     pub fn take_systemd_calls(&self) -> Vec<String> {
         std::mem::take(&mut *lock(&self.systemd))
     }

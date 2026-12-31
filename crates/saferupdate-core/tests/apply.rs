@@ -5,10 +5,8 @@
 //! for it and served over HTTP, through the real libalpm and pacman's own
 //! sandboxed downloader.
 //!
-//! Installing takes root, and these tests are only ever run as root in a
-//! throwaway container, never on a working machine, so they are ignored
-//! unless asked for, and fail outside one. CI runs them in its Arch Linux
-//! container. To run them by hand, from the repository:
+//! Installing takes root: those tests are ignored unless asked for, and fail
+//! outside a throwaway container. To run them, from the repository:
 //!
 //! ```sh
 //! podman run --rm -v "$PWD":/src:ro,Z -w /src -e CARGO_TARGET_DIR=/tmp/target \
@@ -45,14 +43,11 @@ fn serially() -> MutexGuard<'static, ()> {
     SERIAL.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Whether this is a throwaway container, run as root.
 fn in_container() -> bool {
     let container = Path::new("/.dockerenv").exists() || Path::new("/run/.containerenv").exists();
     container && rustix::process::geteuid().is_root()
 }
 
-/// Takes the lock for a test that installs, which runs only as root in a
-/// throwaway container.
 fn installing() -> MutexGuard<'static, ()> {
     assert!(
         in_container(),
@@ -61,7 +56,6 @@ fn installing() -> MutexGuard<'static, ()> {
     serially()
 }
 
-/// An update of the sandbox, which this process's SIGINT goes to.
 fn update<'a>(sandbox: &Sandbox, rules: &'a Rules) -> Update<'a> {
     let update = Update::new(sandbox.target.clone(), rules);
     pass_signals(update.cancel());
@@ -173,7 +167,6 @@ fn the_plan_installs_and_its_record_says_so() {
     assert_eq!(kept, serde_json::to_value(&record).unwrap());
 }
 
-/// The player's next build, which needs no codec and conflicts with it.
 fn player_2() -> support::Pkg {
     pkg("player", "2-1").conflicts("codec")
 }
@@ -187,7 +180,6 @@ fn makes_way_for(player: support::Pkg, codec: support::Pkg) -> Machine {
         .mirror("extra", [player, pkg("codec", "1-1")])
 }
 
-/// A package holding a library alone.
 fn library(name: &str, version: &str) -> support::Pkg {
     pkg(name, version).file(&format!("usr/lib/lib{name}.so.1"), Vec::new())
 }
@@ -239,8 +231,7 @@ fn a_package_installed_for_itself_makes_way_once_approved() {
     assert_made_way(&sandbox, &record);
 }
 
-/// pacman's keyring installs first, on its own; a package merely named like
-/// one does not.
+/// A package merely named like a keyring does not.
 #[test]
 #[ignore = "installs packages: root in a throwaway container only"]
 fn keyrings_install_first_on_their_own() {
@@ -428,8 +419,8 @@ fn upgraded_by_hand(offered: &[support::Pkg]) -> Machine {
         .mirror("core", mirror)
 }
 
-/// What the person left half done is finished: the rest of the upgrade
-/// installs, as pacman would upgrade it, and what they installed stays.
+/// The rest installs as pacman would upgrade it, and what the person
+/// installed stays.
 #[test]
 #[ignore = "installs packages: root in a throwaway container only"]
 fn a_partial_upgrade_made_by_hand_catches_up() {
@@ -1554,7 +1545,6 @@ fn local_aur(sandbox: &mut Sandbox, listed: &str, version: &str, build: &str) ->
     aur
 }
 
-/// An AUR with no repositories yet, which `sandbox` clones from.
 fn empty_aur(sandbox: &mut Sandbox) -> tempfile::TempDir {
     let aur = tempfile::tempdir().unwrap();
     fs::set_permissions(aur.path(), PermissionsExt::from_mode(0o755)).unwrap();
@@ -1690,12 +1680,10 @@ fn an_update_from_the_aur_builds_as_its_account_after_the_rest() {
     assert!(!changes.contains(".SRCINFO"), "{changes}");
 }
 
-/// The editor machine with `app` from the AUR, whose update needs
-/// `helper`, new from the AUR, as `depends` or as `make_depends` say, and
-/// which has waited since `since`, with what a person approving it would
-/// approve. makepkg checks what a PKGBUILD depends on against the
-/// container's own system, not the sandbox's, so `app`'s leaves `helper`
-/// out: the AUR's answer is what orders the builds.
+/// `app`'s update needs `helper`, new from the AUR and waiting since `since`;
+/// with the approval a person would give it. makepkg checks what a PKGBUILD
+/// depends on against the container's own system, not the sandbox's, so
+/// `app`'s leaves `helper` out: the AUR's answer is what orders the builds.
 fn needing_helper(
     depends: &[&str],
     make_depends: &[&str],
@@ -1973,7 +1961,7 @@ fn news_acknowledged_holds_the_update_no_more() {
     assert_eq!(support::installs(&plan, "editor").version, "2-1");
 }
 
-/// Here because a directory is in the record's place.
+/// A directory is in the record's place.
 #[test]
 #[ignore = "installs packages: root in a throwaway container only"]
 fn a_wait_whose_start_cannot_be_kept_is_said_to_start_again() {
@@ -2059,9 +2047,7 @@ fn cut_short(sandbox: &Sandbox, at: Option<&str>) {
     cut_short_in(sandbox, at, false);
 }
 
-/// Runs an update of `sandbox`, or `finishing` one cut short, in a process
-/// of its own, which the sandbox kills partway, or which kills itself as
-/// package `at` starts to install.
+/// As [`cut_short`], or `finishing` a run cut short.
 fn cut_short_in(sandbox: &Sandbox, at: Option<&str>, finishing: bool) {
     use std::os::unix::process::ExitStatusExt;
     let mut child = Command::new(std::env::current_exe().unwrap());
@@ -2088,7 +2074,7 @@ fn cut_short_in(sandbox: &Sandbox, at: Option<&str>, finishing: bool) {
     assert!(sandbox.db().join("db.lck").exists());
 }
 
-/// The update `cut_short` runs, in its own process; elsewhere, nothing.
+/// Not a test of its own: what [`cut_short`] runs in its own process.
 #[test]
 #[ignore = "installs packages: root in a throwaway container only"]
 fn cut_short_run() {
@@ -2117,7 +2103,6 @@ fn cut_short_run() {
     panic!("the run was to be cut short, and ended: {record:#?}");
 }
 
-/// What finishing `sandbox` records, checked against the record's schema.
 fn finish(sandbox: &Sandbox) -> LastRun {
     let rules = Rules::default();
     let record = update(sandbox, &rules)
@@ -2127,8 +2112,6 @@ fn finish(sandbox: &Sandbox) -> LastRun {
     record
 }
 
-/// The kernel and the editor at 2-1, the boot image built for that kernel,
-/// and nothing left of the run cut short.
 fn assert_finished(sandbox: &Sandbox, record: &LastRun) {
     assert_eq!(record.outcome, Outcome::Finished, "{record:#?}");
     assert!(
@@ -2304,7 +2287,6 @@ fn with_no_run_cut_short_finishing_records_nothing() {
     assert!(!sandbox.target.last_run().exists());
 }
 
-/// What a run cut short had already removed, the run that finishes it says.
 #[test]
 #[ignore = "installs packages: root in a throwaway container only"]
 fn a_removal_before_a_run_was_cut_short_is_in_the_record_of_its_finish() {
@@ -2382,8 +2364,7 @@ fn a_run_that_failed_partway_is_finished_at_the_next_start() {
     assert_finished(&sandbox, &record);
 }
 
-/// A configuration file changed since stays, with the package's beside it,
-/// as pacman leaves it.
+/// The package's goes beside it, as pacman leaves it.
 #[test]
 #[ignore = "installs packages: root in a throwaway container only"]
 fn finishing_keeps_a_changed_configuration_file() {
@@ -2420,7 +2401,6 @@ fn finishing_keeps_a_changed_configuration_file() {
     );
 }
 
-/// What finishing `sandbox` refuses, for the reason the record gives.
 fn refused(sandbox: &Sandbox) -> String {
     let record = finish(sandbox);
     assert_eq!(record.outcome, Outcome::Refused, "{record:#?}");

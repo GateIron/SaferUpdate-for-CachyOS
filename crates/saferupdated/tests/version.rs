@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 GateIron, LLC
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! `saferupdated --version`, run as a person would run it.
+//! `saferupdated --version`.
 
 use std::process::Command;
 

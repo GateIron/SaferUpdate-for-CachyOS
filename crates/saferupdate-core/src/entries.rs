@@ -1,11 +1,9 @@
 // SPDX-FileCopyrightText: 2026 GateIron, LLC
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! When each package reached its repository. libalpm does not say, but the
-//! repository's database does: it is a tar archive, whose entry for a
-//! package is dated when the package was added, be it from a build, a
-//! testing repository or another one. A build's own date can be weeks
-//! earlier.
+//! When each package reached its repository, which libalpm does not say. A
+//! repository's database is a tar archive, whose entry for a package is dated
+//! when the package was added. That can be weeks after it was built.
 
 use flate2::bufread::MultiGzDecoder;
 use std::collections::HashMap;
@@ -13,7 +11,7 @@ use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 
-/// How a gzip and a zstd stream begin.
+/// The first bytes of a stream.
 const GZIP: &[u8] = &[0x1f, 0x8b];
 const ZSTD: &[u8] = &[0x28, 0xb5, 0x2f, 0xfd];
 
@@ -35,9 +33,9 @@ impl Entries {
         }
     }
 
-    /// When `repository` got `package` at `version`, in seconds since the
-    /// Unix epoch. None when its database does not say, with why on standard
-    /// error when it cannot be read.
+    /// When `repository` got `package`, in seconds since the Unix epoch. None
+    /// when its database does not say, or cannot be read, which goes to
+    /// standard error.
     pub(crate) fn date(&mut self, repository: &str, package: &str, version: &str) -> Option<i64> {
         if !self.read.contains_key(repository) {
             let path = self.dir.join(format!("{repository}{}", self.extension));
@@ -53,8 +51,8 @@ impl Entries {
     }
 }
 
-/// The date of each package's entry in the database at `path`, by the
-/// package's name and version, as `mesa-1:26.3.3-1`.
+/// The date of each package's entry, by name and version, as
+/// `mesa-1:26.3.3-1`.
 fn dates(path: &Path) -> io::Result<HashMap<String, i64>> {
     let mut archive = tar::Archive::new(decompressed(BufReader::new(File::open(path)?))?);
     let mut dates = HashMap::new();
@@ -75,8 +73,7 @@ fn dates(path: &Path) -> io::Result<HashMap<String, i64>> {
     Ok(dates)
 }
 
-/// `database` as the tar archive it holds. Arch compresses its databases
-/// with gzip and CachyOS with zstd.
+/// Arch compresses its databases with gzip and CachyOS with zstd.
 fn decompressed(mut database: impl BufRead + 'static) -> io::Result<Box<dyn Read>> {
     let start = database.fill_buf()?;
     Ok(if start.starts_with(GZIP) {
@@ -96,7 +93,6 @@ mod tests {
 
     const MOVED: u64 = 1_798_107_270;
 
-    /// A database with systemd's entry dated `date`.
     fn database(date: u64) -> Vec<u8> {
         let mut archive = tar::Builder::new(Vec::new());
         let desc = "%NAME%\nsystemd\n\n%VERSION%\n263-1\n\n";

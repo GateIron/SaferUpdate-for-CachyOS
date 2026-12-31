@@ -29,7 +29,6 @@ using namespace Qt::StringLiterals;
 
 namespace
 {
-// A notification as the server was asked to show it.
 struct Shown {
     uint id;
     QString summary;
@@ -58,7 +57,6 @@ public:
     QList<Shown> shown;
     QList<uint> closed;
 
-    // The person chose the action with these words.
     void choose(const Shown &notification, const QString &words)
     {
         const qsizetype at = notification.actions.indexOf(words);

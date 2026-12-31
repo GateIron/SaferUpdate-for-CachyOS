@@ -19,7 +19,6 @@ namespace
 const QString serviceName = u"com.gateiron.SaferUpdate1"_s;
 const QString objectPath = u"/com/gateiron/SaferUpdate1"_s;
 
-// The updates of a JSON list of them, each by its name and version.
 QString named(const QString &updates)
 {
     QStringList names;

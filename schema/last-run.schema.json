@@ -58,7 +58,7 @@
       "type": "boolean"
     },
     "reviews": {
-      "description": "What changed in the build of each update from the AUR it installed, for a person to review. A record from before these were listed has none.",
+      "description": "What changed in the build of each update from the AUR it installed, for a person to review.",
       "type": "array",
       "default": [],
       "items": {
@@ -268,7 +268,7 @@
           ]
         },
         {
-          "description": "It would remove installed packages in its way that no other package needs, but that the machine may still have a use for. That is for a person to approve.",
+          "description": "It would remove installed packages in its way that no other package needs, but that the machine may still have a use for. A person has to approve that.",
           "type": "object",
           "properties": {
             "kind": {
@@ -662,7 +662,7 @@
           ]
         },
         {
-          "description": "No one maintains it in the AUR, so anyone may adopt it and change its build, and give it up again.",
+          "description": "No one maintains it in the AUR, so anyone may adopt it and change its build.",
           "type": "object",
           "properties": {
             "kind": {
@@ -736,7 +736,7 @@
           ]
         },
         {
-          "description": "Those who maintain it in the AUR took it over, it was first needed, new to the machine, or SaferUpdate first saw it, not long ago, and this build of it is new: each waits as the first did.",
+          "description": "Those who maintain it in the AUR took it over, it was first needed, or SaferUpdate first saw it, not long ago, so each new build of it waits as the first did.",
           "type": "object",
           "properties": {
             "kind": {
@@ -1082,12 +1082,12 @@
           "const": "nothing_to_install"
         },
         {
-          "description": "It was asked to stop: before anything installed, and nothing did, or while the updates from the AUR built, and what installed is listed.",
+          "description": "It was asked to stop, before anything installed or while the updates from the AUR built. What installed is listed.",
           "type": "string",
           "const": "cancelled"
         },
         {
-          "description": "A check refused it before anything installed, and nothing did.",
+          "description": "A check refused it before anything installed.",
           "type": "string",
           "const": "refused"
         },
@@ -1102,7 +1102,7 @@
           "const": "finished"
         },
         {
-          "description": "A run was cut short while it installed, before it changed anything, so nothing needed finishing, as the errors say. Nothing installed.",
+          "description": "A run was cut short while it installed, before it changed anything, so nothing needed finishing. Nothing installed.",
           "type": "string",
           "const": "interrupted"
         }
@@ -1131,7 +1131,7 @@
       "type": "object",
       "properties": {
         "because": {
-          "description": "How it was in the way of what installed, unless a package that installed replaces it. A record from before this was kept has none.",
+          "description": "How it was in the way of what installed. None when a package that installed replaces it, and in older records.",
           "anyOf": [
             {
               "$ref": "#/$defs/InTheWay"
@@ -1161,7 +1161,7 @@
       "type": "object",
       "properties": {
         "changes": {
-          "description": "The changes, as a diff.",
+          "description": "The file that has the changes, as a diff.",
           "type": "string"
         },
         "name": {

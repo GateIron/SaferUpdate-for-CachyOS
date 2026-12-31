@@ -18,7 +18,6 @@ use std::time::{Duration, UNIX_EPOCH};
 use zbus::zvariant::OwnedObjectPath;
 use zbus::{Connection, proxy};
 
-/// The timer that starts the scheduled update.
 const TIMER: &str = "saferupdate-update.timer";
 
 /// A time of day, local, to the minute.
@@ -29,7 +28,7 @@ pub struct Time {
 }
 
 impl Time {
-    /// The time the update runs at unless moved.
+    /// The same as in `systemd/saferupdate-update.timer`.
     pub const DEFAULT: Self = Self { hour: 3, minute: 0 };
 }
 
@@ -61,7 +60,6 @@ impl fmt::Display for Time {
     }
 }
 
-/// The scheduled update's time, and when it was set.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Setting {
     pub time: Time,
@@ -74,14 +72,14 @@ pub struct Setting {
 const ON_TIME: SignedDuration = SignedDuration::from_hours(2);
 
 impl Setting {
-    /// Whether the scheduled update should run `now`: on time, or as a
-    /// night made up once the last update is `catch_up_after` old.
-    /// `last_update` is when the last update ended well, in seconds since
-    /// the Unix epoch, if one did.
+    /// Whether the scheduled update should run `now`: on time, or as a night
+    /// made up once the last update is `catch_up_after` old. `last_update` is
+    /// when the last update ended well, in seconds since the Unix epoch, if
+    /// one did.
     ///
     /// A time that had passed when it was set is not on time that day: the
     /// timer, restarted with its new time, fires at once for the time it
-    /// missed, which nobody chose to run.
+    /// missed.
     pub fn due(
         &self,
         now: &ZonedDateTime,
@@ -130,14 +128,12 @@ impl Timer {
         }
     }
 
-    /// Whether the timer is on, as systemd at `connection` says.
     pub async fn enabled(&self, connection: &Connection) -> zbus::Result<bool> {
         let systemd = SystemdProxy::new(connection).await?;
         Ok(systemd.get_unit_file_state(TIMER).await? == "enabled")
     }
 
-    /// The time the timer starts the update at, as its drop-in says, and
-    /// when that was written.
+    /// As the timer's drop-in says.
     pub fn setting(&self) -> Setting {
         let path = self.drop_in();
         let time = std::fs::read_to_string(&path).ok().and_then(|text| {
@@ -157,8 +153,7 @@ impl Timer {
         }
     }
 
-    /// Turns the timer on at `time` through systemd at `connection`, and
-    /// restarts it so the new time takes.
+    /// Restarts the timer so that the new time takes.
     pub async fn enable(&self, connection: &Connection, time: Time) -> Result<(), Error> {
         let _changing = self.changing.lock().await;
         let path = self.drop_in();
@@ -175,8 +170,7 @@ impl Timer {
         Ok(())
     }
 
-    /// Turns the timer off through systemd at `connection`, keeping its
-    /// time.
+    /// Keeps the time it had.
     pub async fn disable(&self, connection: &Connection) -> Result<(), Error> {
         let _changing = self.changing.lock().await;
         let systemd = SystemdProxy::new(connection).await?;

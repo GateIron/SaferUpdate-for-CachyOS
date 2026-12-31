@@ -10,12 +10,13 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use tempfile::NamedTempFile;
 
-/// Writes `contents` to `path` with `mode`: to a new file beside it, synced,
-/// then renamed over it, and the directory synced so the rename lasts.
+/// Writes `contents` to `path` with `mode`. Once it returns, the change lasts
+/// through a crash.
 ///
 /// # Errors
 ///
-/// When any of those steps fails; the file is then as it was.
+/// When any step fails. The file is then as it was, unless the last step,
+/// syncing the directory, is what failed.
 pub fn write(path: &Path, contents: &[u8], mode: u32) -> io::Result<()> {
     let dir = parent(path);
     let mut file = NamedTempFile::new_in(dir)?;

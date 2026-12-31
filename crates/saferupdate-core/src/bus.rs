@@ -16,13 +16,13 @@ pub const PATH: &str = "/com/gateiron/SaferUpdate1";
 
 pub use client::*;
 
-/// The proxy, in a module of its own: the signal types the macro makes for
-/// it carry no documentation.
+/// In a module of its own, as the signal types the macro makes carry no
+/// documentation.
 #[allow(missing_docs)]
 mod client {
-    /// A client of the service. Its operations reply when they end, so a
-    /// client sets no timeout on the connection's calls, and each allows the
-    /// person to be asked for a password.
+    /// A client of the service. An operation replies when it ends, so a client
+    /// sets no timeout on the connection's calls. `allow_interactive_auth`
+    /// lets the person be asked for a password.
     #[zbus::proxy(
         interface = "com.gateiron.SaferUpdate1",
         default_service = "com.gateiron.SaferUpdate1",
@@ -39,7 +39,6 @@ mod client {
         #[zbus(allow_interactive_auth)]
         fn update(&self, skip_wait: bool) -> zbus::Result<()>;
 
-        /// Stops the operation running.
         #[zbus(allow_interactive_auth)]
         fn cancel(&self) -> zbus::Result<()>;
 
@@ -72,7 +71,6 @@ mod client {
         #[zbus(allow_interactive_auth)]
         fn keep_waiting(&self) -> zbus::Result<()>;
 
-        /// Acknowledges the news items with these ids.
         #[zbus(allow_interactive_auth)]
         fn acknowledge_news(&self, ids: &[&str]) -> zbus::Result<()>;
 
@@ -112,7 +110,6 @@ mod client {
         #[zbus(property)]
         fn last_run(&self) -> zbus::Result<String>;
 
-        /// Whether the scheduled update is on.
         #[zbus(property)]
         fn schedule_enabled(&self) -> zbus::Result<bool>;
 
@@ -128,15 +125,12 @@ mod client {
         #[zbus(property)]
         fn countdown_ends(&self) -> zbus::Result<u64>;
 
-        /// Whether the machine must restart to run what is installed.
         #[zbus(property)]
         fn restart_needed(&self) -> zbus::Result<bool>;
 
-        /// An operation moved on to `step`.
         #[zbus(signal)]
         fn step_started(&self, step: &str) -> zbus::Result<()>;
 
-        /// How far a download has come.
         #[zbus(signal)]
         fn download_progress(
             &self,
@@ -151,7 +145,6 @@ mod client {
         #[zbus(signal)]
         fn package_progress(&self, name: &str, done: u32, total: u32) -> zbus::Result<()>;
 
-        /// The mirrors were tested.
         #[zbus(signal)]
         fn mirrors_tested(&self, tests: Vec<(&str, u64)>, chosen: &str) -> zbus::Result<()>;
 

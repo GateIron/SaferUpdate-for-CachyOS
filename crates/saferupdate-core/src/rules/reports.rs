@@ -23,12 +23,12 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct ReportRules {
-    /// Days from when a report was opened that it counts.
+    /// Days a report counts, from when it was opened.
     pub(super) days: u32,
-    /// Days a later version than the one reported is out before it may
-    /// install.
+    /// Days a later version than the one reported is out before it may install.
+    /// A package made again within as many days of a report counts as the build
+    /// reported.
     pub(super) later_version_days: u32,
-    /// How long the answers are used again without asking.
     pub(super) fresh_minutes: FreshMinutes,
     pub(super) arch: ArchReports,
     pub(super) cachyos: CachyReports,
@@ -39,7 +39,7 @@ pub(super) struct ReportRules {
 #[serde(deny_unknown_fields)]
 pub(crate) struct ArchReports {
     pub(super) api: DirectoryUrl,
-    /// The group the projects are in.
+    /// The group on GitLab the projects are in.
     pub(super) group: String,
     /// The labels of a serious report.
     pub(super) labels: Vec<String>,
@@ -51,7 +51,6 @@ pub(crate) struct ArchReports {
     pub(super) fix_words: Vec<Phrase>,
 }
 
-/// CachyOS's reports about its packages, on GitHub.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct CachyReports {
@@ -78,7 +77,6 @@ pub(super) struct OpenProblems<'r> {
 /// How a report bears on a build.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Bearing {
-    /// It is about that build.
     ThisBuild,
     /// It is about an earlier build of the same version, or about a build
     /// that this one may be made again from.
@@ -88,9 +86,8 @@ enum Bearing {
 }
 
 impl ReportRules {
-    /// The reports that count at `now`, with what changed since in each
-    /// package `graph` offers a later build of. What could not be read is
-    /// added to `warnings`.
+    /// The reports that count at `now`, with what changed since in each package
+    /// `graph` offers a later build of.
     pub(super) fn read(
         &self,
         graph: &Graph<'_>,
@@ -163,7 +160,7 @@ impl ReportRules {
 }
 
 impl ArchReports {
-    /// Where the serious reports open are listed, one address for each label.
+    /// Where the open reports are listed, one address for each label.
     pub(crate) fn addresses(&self) -> Vec<String> {
         let group = percent_encode(&self.group);
         self.labels
@@ -178,13 +175,13 @@ impl ArchReports {
             .collect()
     }
 
-    /// Where its GitLab answers, which every address asked starts with.
+    /// Every address asked starts with it.
     pub(crate) fn api(&self) -> &str {
         &self.api
     }
 
-    /// Where the changes made to the package of `project` since `since`, as
-    /// RFC 3339 writes a time, are listed.
+    /// Lists the changes made to the package of `project` since `since`, a time
+    /// as RFC 3339 writes it.
     pub(crate) fn changes(&self, project: &str, since: &str) -> String {
         let path = percent_encode(&format!("{}/{project}", self.group));
         format!(
@@ -202,7 +199,7 @@ impl CachyReports {
     }
 }
 
-/// The build `node` offers, and since when it has been out.
+/// The version `node` offers, and since when it has been out.
 fn offered<'a>(node: &Node<'a>) -> (&'a str, i64) {
     let offer = node.offer();
     let published = offer.published.unwrap_or(offer.package.build_date);
@@ -211,8 +208,9 @@ fn offered<'a>(node: &Node<'a>) -> (&'a str, i64) {
 
 impl OpenProblems<'_> {
     /// Adds to `holds` each package whose build is reported: of packages built
-    /// from the same source, those the reports name, if they name any. A report
-    /// counts over a wait for time, which ends with the later of the two.
+    /// from the same source, only those the reports name, if they name any. A
+    /// report counts over a wait for time, and then ends with the later of the
+    /// two.
     pub(super) fn nominate(&self, graph: &Graph<'_>, holds: &mut BTreeMap<String, HoldReason>) {
         for node in graph.nodes() {
             let (version, published) = offered(node);
@@ -315,13 +313,13 @@ impl OpenProblems<'_> {
         filed.chain(titled)
     }
 
-    /// Whether a change to the package since `report`, and before the build
-    /// out since `published`, says that it puts right what was reported: it
-    /// gives the report's number, or says it fixes something and shares a
-    /// word with the report's title, or a name with a number in it, such as
-    /// `ath11k`, with its text. Any other word may be from the form it was
-    /// written on, or from a log. A change that names a later build is not
-    /// in this one, which can be out only after that change was made.
+    /// Whether a change to the package since `report`, and before the build out
+    /// since `published`, says that it puts right what was reported. It gives
+    /// the report's number, or says it fixes something and shares a word with
+    /// the report's title, or a name with a number in it, such as `ath11k`,
+    /// with its text: any other word there may be from its form or a log. A
+    /// change that names a later build is not in this one, which may have come
+    /// out after the change was made.
     fn is_fixed(&self, report: &Report, node: &Node<'_>, version: &str, published: i64) -> bool {
         let Some(changes) = self.changes.get(&report.link) else {
             return false;

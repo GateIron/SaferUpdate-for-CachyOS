@@ -15,19 +15,16 @@ use crate::sources::{Issue, Tracker, Unavailable};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 
-/// What the tracker said, when a boot package was offered and it was asked.
 pub(super) type TrackerAnswer = Result<Vec<Issue>, Unavailable>;
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct BootRules {
-    /// Days a build is out before it may install.
     pub(super) wait_days: u32,
-    /// Days a build is out before it may install when it builds again a
-    /// version already waiting, whose wait it otherwise takes over.
+    /// For a build that builds again a version already waiting, whose wait it
+    /// otherwise takes over.
     pub(super) replacement_wait_days: u32,
-    /// Days a build is out before it may install when it fixes a serious
-    /// security flaw.
+    /// For a build that fixes a serious security flaw.
     pub(super) urgent_wait_days: u32,
     /// What starts the machine besides the kernels.
     pub(super) packages: Vec<String>,
@@ -39,9 +36,7 @@ pub(super) struct BootRules {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct TrackerRules {
-    /// The tracker on GitHub.
     pub(super) repository: GitHubRepository,
-    /// How long its answer is used again without asking it.
     pub(super) fresh_minutes: FreshMinutes,
     /// What a title says when a build does not boot.
     pub(super) phrases: Vec<Phrase>,
@@ -49,7 +44,6 @@ pub(super) struct TrackerRules {
     pub(super) excluded_phrases: Vec<Phrase>,
 }
 
-/// Where older builds are kept.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct ArchiveRules {
@@ -59,19 +53,16 @@ pub(super) struct ArchiveRules {
 }
 
 impl BootRules {
-    /// Whether a package starts the machine: an installed kernel, or one of
-    /// the packages named.
+    /// Whether a package is an installed kernel or one the rules name.
     pub(super) fn starts_machine(&self, node: &Node<'_>) -> bool {
         let offer = node.offer();
         offer.kernel || self.names(&offer.package.name)
     }
 
-    /// Whether the rules name `package` as starting the machine.
     pub(super) fn names(&self, package: &str) -> bool {
         self.packages.iter().any(|named| named == package)
     }
 
-    /// The builds `graph` offers of what starts the machine.
     pub(super) fn offered(&self, graph: &Graph<'_>) -> impl Iterator<Item = Release> {
         graph
             .nodes()
@@ -79,7 +70,7 @@ impl BootRules {
             .map(Node::release)
     }
 
-    /// Asks the tracker for its open issues, when a boot package is offered.
+    /// None when no boot package is offered.
     pub(super) fn read_tracker(
         &self,
         graph: &Graph<'_>,
@@ -171,18 +162,16 @@ impl BootRules {
 }
 
 impl TrackerRules {
-    /// The numbers of the issues whose titles say that `version`, built
-    /// at `built`, does not boot. A title names a series only for the builds
-    /// made when the issue was opened: its reporter could not have seen a
-    /// later one. Avoid asking which were out by then: a repository dates a
-    /// build again when it is moved, and a report would stop counting.
+    /// The numbers of the issues whose titles say that `version`, built at
+    /// `built`, does not boot. A title names a series only for the builds made
+    /// when the issue was opened: its reporter could not have seen a later one.
+    /// Avoid asking which were out by then: a repository dates a build again
+    /// when it is moved, and a report would stop counting.
     ///
-    /// A title that names the build reports it whatever else it says. Avoid
-    /// reading "works" or "OK" beside a build as clearing it: no rule reads
-    /// every title right ("6.17 boots to a black screen. Revert to 6.16
-    /// works"), and a build cleared wrongly can stop a machine starting,
-    /// where one held wrongly only waits until the report closes or a newer
-    /// build qualifies.
+    /// Avoid reading "works" or "OK" beside a build as clearing it: no rule
+    /// reads every title right ("6.17 boots to a black screen. Revert to 6.16
+    /// works"), and a build cleared wrongly can stop a machine starting, where
+    /// one held wrongly only waits.
     pub(super) fn reports(&self, issues: &[Issue], version: &str, built: i64) -> Vec<u64> {
         issues
             .iter()
@@ -242,9 +231,9 @@ fn names_build(title: &str, version: &str, by_series: bool) -> bool {
     names_pkgver || names_series
 }
 
-/// Where `text` stands in a title as a version of its own: not run into
-/// other digits or dots, nor followed by more of a number or a pre-release
-/// tag. What follows each.
+/// What follows each place where `text` stands in a title as a version of its
+/// own: not run into other digits or dots, nor followed by more of a number or
+/// a pre-release tag.
 fn written<'t>(title: &'t str, text: &'t str) -> impl Iterator<Item = &'t str> + 't {
     title.match_indices(text).filter_map(move |(start, _)| {
         let before = title[..start].chars().next_back();
@@ -376,7 +365,6 @@ mod tests {
         assert!(!reported("Does not boot on 7.3.6-1", "7.3.7-2"));
     }
 
-    /// #1163 names 7.2.11-2 and, in shorthand, 7.2.11-3.
     #[test]
     fn a_release_in_shorthand_names_that_build_too() {
         let title = "linux-cachyos-hardened 7.2.11-2/-3: boot panic";
@@ -413,9 +401,6 @@ mod tests {
         }
     }
 
-    /// #1010 names the 7.2 series, and 7.2.2-1 by itself. Its reporter saw
-    /// only the builds out by then, so a 7.2 build after it waits only its
-    /// days, unless a title names it.
     #[test]
     fn a_series_names_only_the_builds_out_when_its_issue_was_opened() {
         let title =
@@ -433,7 +418,6 @@ mod tests {
         );
     }
 
-    /// "Works", "OK" or "fixed in" beside a build does not clear it.
     #[test]
     fn a_build_named_beside_works_or_ok_is_still_reported() {
         for (title, version) in [

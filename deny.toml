@@ -6,9 +6,8 @@ targets = ["x86_64-unknown-linux-gnu"]
 all-features = true
 
 [licenses]
-# Only licences the FSF lists as compatible with GPLv3, so that every
-# dependency can be distributed in a GPL-3.0-or-later program. The list is
-# the policy, not an inventory of what is in use now.
+# Only licences the FSF lists as compatible with GPLv3. The list is the policy,
+# not an inventory of what is in use now.
 allow = [
     "0BSD",
     "Apache-2.0",

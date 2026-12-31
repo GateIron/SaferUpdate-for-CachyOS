@@ -20,7 +20,6 @@ class Plan : public QObject
 
     Q_PROPERTY(bool valid READ valid NOTIFY changed)
     Q_PROPERTY(QDateTime created READ created NOTIFY changed)
-    // Every update, as a person chooses among them.
     Q_PROPERTY(UpdateChoice *updates READ updates CONSTANT)
     Q_PROPERTY(PackageList *removals READ removals CONSTANT)
     Q_PROPERTY(QStringList warnings READ warnings NOTIFY changed)

@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 GateIron, LLC
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Whether the machine runs older builds than are installed, as the
-//! packages show it, whatever any run's record says.
+//! Whether the machine runs older builds than are installed, told by when each
+//! package was installed.
 
 use super::Target;
 use crate::Error;
@@ -72,8 +72,7 @@ pub(super) fn running_kernel(root: &Path) -> Option<String> {
     Some(fs::read_to_string(pkgbase).ok()?.trim().to_owned())
 }
 
-/// When the machine started, in seconds since the Unix epoch, as the
-/// kernel gives it.
+/// In seconds since the Unix epoch.
 fn boot_time() -> Option<i64> {
     fs::read_to_string("/proc/stat")
         .ok()?

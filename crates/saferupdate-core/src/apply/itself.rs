@@ -1,11 +1,10 @@
 // SPDX-FileCopyrightText: 2026 GateIron, LLC
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! SaferUpdate updating itself before anything else, so that its newest
-//! build decides what the rest of the update does. It installs alone, from
-//! its signed release, and only where what is installed already does for it:
-//! one that needs more installs with the rest, as any update.
-//! Temporary, with the rules' `[gateiron]`.
+//! SaferUpdate updating itself before anything else, so that its newest build
+//! decides what the rest of the update does. It installs alone, from its
+//! signed release, when it needs nothing that is not installed; else it
+//! installs with the rest. Temporary, with the rules' `[gateiron]`.
 
 use super::handle::Handle;
 use super::interrupted::Installing;

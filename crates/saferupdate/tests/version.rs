@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 GateIron, LLC
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! `saferupdate --version`, run as a person would run it, and the release
-//! workflow's check that a tag names that version.
+//! `saferupdate --version`, and the release workflow's check that a tag names
+//! that version.
 
 use std::process::{Command, Output};
 

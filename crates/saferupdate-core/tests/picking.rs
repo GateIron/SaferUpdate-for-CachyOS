@@ -27,8 +27,8 @@ fn pick(name: &str, version: &str) -> Pick {
 }
 
 /// The plan for `machine` when a person picked `picks`, by name and version,
-/// each told of as waiting or ready, and why each of them that does not install was
-/// left out.
+/// each shown as waiting if `told_waits` and as ready otherwise, and why each
+/// that does not install was left out.
 fn picked_as(
     told_waits: bool,
     machine: &Machine,
@@ -55,17 +55,15 @@ fn picked(machine: &Machine, picks: &[(&str, &str)]) -> Plan {
     picked_from(machine, &mut Recorded::new(), picks)
 }
 
-/// What a plan says of picking `name`.
 fn picking<'p>(plan: &'p Plan, name: &str) -> &'p Picking {
     &plan.package(name).expect("it is in the plan").picking
 }
 
-/// What `name` needs of the other updates.
 fn needs(plan: &Plan, name: &str) -> Vec<String> {
     picking(plan, name).needs.iter().cloned().collect()
 }
 
-/// The names of the updates in each set, after the set's own.
+/// Each set's name, and the updates in it.
 fn sets(plan: &Plan) -> Vec<(Option<&str>, Vec<&str>)> {
     plan.sets()
         .iter()
@@ -414,7 +412,7 @@ fn new_kernel() -> Machine {
         )
 }
 
-/// The new kernel, with the archive's builds of it that waited `ages` days.
+/// The archive's builds of the kernel, by version, each out for so many days.
 fn older_kernels(ages: &[(&str, i64)]) -> Recorded {
     let repository = "cachyos-v3";
     ages.iter()
@@ -504,8 +502,9 @@ fn an_older_build_that_waits_installs_when_picked() {
     holds(&plan, "linux-a");
 }
 
-/// Two kernels whose modules fit only the new driver, which has waited, and
-/// a third that fits the driver installed.
+/// The three kernels' builds at 7.4.0 fit only the new driver, whose wait
+/// ends before theirs; the third has an older build too, which fits the
+/// driver installed.
 #[test]
 fn older_kernels_for_one_new_driver_are_listed_together() {
     let driver = |version: &str, age| pkg("nvidia-utils", version).built(days_ago(age));
@@ -759,7 +758,7 @@ fn every_reason_an_update_waits_is_given() {
     assert!(tool.picking.may_be_picked);
 }
 
-/// Approving it lifted only one of its two reasons once.
+/// Picking it lifts only one of its two reasons.
 #[test]
 fn an_update_that_waits_twice_installs_when_picked_and_approved() {
     let (machine, mut recorded, mut local) = tool_waiting_twice();
@@ -822,7 +821,6 @@ fn a_library_brings_the_build_again_of_what_needs_it() {
     assert_eq!(foreign(&plan, "app").status, Status::Install);
 }
 
-/// Why each of `picks` that does not install was left out, on `machine`.
 fn left_out(machine: &Machine, sources: &mut Recorded, picks: &[(&str, &str)]) -> Vec<String> {
     picked_as(true, machine, sources, picks).1
 }

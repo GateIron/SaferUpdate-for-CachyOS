@@ -2,22 +2,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Working out the plan. The rules decide first what waits. The package
-//! manager then tries the full upgrade without it; when it refuses, its
-//! reasons come back as data. A dependency left unmet is added when exactly
-//! one package satisfies it, and otherwise the upgrade that brought the
-//! problem in waits, with the reason. That repeats until the package manager
+//! manager then tries the full upgrade without it, and says why when it
+//! refuses. A dependency left unmet is met by adding the package of that name,
+//! or the only one that provides it; when there is neither, the upgrade that
+//! brought the problem in waits. That repeats until the package manager
 //! accepts what is left.
 //!
-//! An installed package in the way of an upgrade is removed when the package
-//! manager shows that nothing needs it any more, and nothing else says that
-//! the machine may have a use for it. When something does, the upgrade waits
-//! for a person to approve it.
+//! An installed package in the way of an upgrade is removed when no package
+//! needs it. When the machine may still have a use for it, the upgrade waits
+//! for a person to approve that.
 //!
-//! Updates to foreign packages come from the AUR, and for now GateIron's
-//! own from their releases. What they need from the repositories is added
-//! to the upgrade the same way, and what they cannot have makes them wait.
-//! A library that drops a soname a foreign package needs installs only with
-//! that package built again; while the build waits, so does the library.
+//! What foreign updates need from the repositories is added the same way. A
+//! library that drops a soname a foreign package needs installs only with that
+//! package built again; while the build waits, so does the library.
 
 use crate::Error;
 use crate::foreign;
@@ -40,8 +37,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// What the planner asks of the package manager, so that planning can run on
-/// the machine's databases or on recorded ones.
+/// What the planner asks of the package manager: the machine's databases, or
+/// recorded ones.
 pub trait PackageManager {
     /// Every package a full upgrade would install as its own target, with
     /// nothing held back, and every installed package it leaves as it is.
@@ -55,10 +52,9 @@ pub trait PackageManager {
     /// back.
     fn ignores(&self, package: &str) -> bool;
 
-    /// Tries a full upgrade that holds back `held` and installs `added`
-    /// with it, each added package for the dependency it satisfies, and
-    /// `archived` in place of the builds installed, taking `assumed` as
-    /// installed, and that removes `removed`.
+    /// Tries a full upgrade that holds back `held`, removes `removed`, and
+    /// installs `added`, each for the dependency it satisfies, and `archived`
+    /// in place of the builds installed, taking `assumed` as installed.
     ///
     /// # Errors
     ///
@@ -273,8 +269,8 @@ pub struct Local {
     pub approved: Vec<Held>,
     /// What a person picked to install, and nothing else, if one did.
     pub picks: Option<Vec<Pick>>,
-    /// Set by [`plan`]: what says, for each of the `picks` that does not
-    /// install, why.
+    /// Set by [`plan`]: for each of the `picks` that does not install, a
+    /// sentence that says why.
     pub left_out: Vec<String>,
 }
 
@@ -291,9 +287,9 @@ pub struct Pick {
 
 impl Local {
     /// Whether a person approved `name` at `version` while it waited for
-    /// `reason`. An approval holds only for what was shown: should the AUR
-    /// have changed since, such as by changing hands again, it is asked
-    /// afresh. One that removes some of what was shown is no different.
+    /// `reason`. An approval holds only for the reason shown, such as one
+    /// change of hands and not the next, or for removing no more than was
+    /// shown.
     #[must_use]
     pub fn approves(&self, name: &str, version: &str, reason: &HoldReason) -> bool {
         self.approved
@@ -315,9 +311,7 @@ impl Local {
 const MAX_ATTEMPTS: usize = 100;
 
 /// Works out what a full upgrade would install, and what waits, as of
-/// `created`: by `rules`, which read `sources`, and by what the package
-/// manager accepts, with the updates to foreign packages, and what `local`
-/// settles. When a person picked what installs, that installs and nothing
+/// `created`. When a person picked what installs, that installs and nothing
 /// else, but for what cannot.
 ///
 /// # Errors
@@ -385,18 +379,16 @@ pub fn plan(
     Ok(plan)
 }
 
-/// What an upgrade is to install.
 enum Choice {
     /// What the rules let in.
     Recommended,
     /// All that a person could pick, to find what no choice of theirs would
     /// install.
     Everything,
-    /// What a person picked.
     Picked {
         /// What they left out, by name, and why it waits.
         rest: BTreeMap<String, HoldReason>,
-        /// The archived builds, by name and version.
+        /// By name and version.
         archived: BTreeSet<(String, String)>,
     },
 }
@@ -430,9 +422,7 @@ struct Planning<'p, 's, M> {
 
 /// An upgrade the package manager accepts, and what waits.
 struct Settled {
-    /// What was decided for each package.
     resolution: Resolution,
-    /// What the package manager would install.
     installs: Vec<PendingUpgrade>,
     archived: Vec<ArchivedEntry>,
     upcoming: Vec<Upcoming>,
@@ -471,8 +461,7 @@ impl Settled {
         Ok((plan, self.warnings))
     }
 
-    /// The packages new to the machine that install, each by name, with what
-    /// needs it.
+    /// The packages new to the machine that install, with what needs each.
     fn added(&self) -> impl Iterator<Item = (&str, &Need)> {
         self.installs
             .iter()
@@ -482,7 +471,7 @@ impl Settled {
             })
     }
 
-    /// Why each foreign update waits, or that it installs, by name.
+    /// Each foreign update by name, with why it waits, if it does.
     fn foreign(&self) -> impl Iterator<Item = (&str, Option<&HoldReason>)> {
         self.foreign.iter().map(|entry| {
             let reason = match &entry.status {
@@ -505,8 +494,6 @@ impl Settled {
 }
 
 impl<M: PackageManager> Planning<'_, '_, M> {
-    /// Works out what installs and what waits when `choice` says what is to
-    /// install.
     fn settle(&mut self, choice: &Choice) -> Result<Settled, Error> {
         let updates = &self.found.updates;
         let mut held = self.found.held.clone();
@@ -619,8 +606,8 @@ impl<M: PackageManager> Planning<'_, '_, M> {
         decisions
     }
 
-    /// Whether the `archived` builds have what was learned of them once all
-    /// but `holds` installs.
+    /// Whether the `archived` builds will have what they were learned to need,
+    /// once all but `holds` installs.
     fn have_what_they_need(
         &self,
         archived: &[Replacement],
@@ -667,7 +654,6 @@ impl<M: PackageManager> Planning<'_, '_, M> {
         resolution
     }
 
-    /// The version of each update, by name.
     fn versions(&self) -> impl Iterator<Item = (&str, &str)> {
         let offers = self
             .offers
@@ -689,9 +675,9 @@ impl<M: PackageManager> Planning<'_, '_, M> {
             .collect()
     }
 
-    /// The choice of a person who picked `picks`, of what `recommended`
-    /// settled. Only the build they were shown installs: another could bring
-    /// what they were not. One shown ready stays if it waits by now.
+    /// The choice of a person who picked `picks` of what `recommended`
+    /// settled. Only the build they were shown installs, and one shown to them
+    /// as ready stays if it waits by now.
     fn picked(&self, picks: &[Pick], recommended: &Settled) -> Choice {
         let waits = recommended.held();
         let versions: BTreeMap<&str, &str> = self.versions().collect();
@@ -780,7 +766,7 @@ impl<M: PackageManager> Planning<'_, '_, M> {
         Choice::Picked { rest, archived }
     }
 
-    /// Why each of `picks` that `settled` leaves out does not install, where
+    /// Why each of `picks` that `settled` leaves out does not install.
     /// `recommended` is what installs with none picked.
     fn left_out(&self, picks: &[Pick], recommended: &Settled, settled: &Settled) -> Vec<String> {
         let versions: BTreeMap<&str, &str> = self.versions().collect();
@@ -826,8 +812,8 @@ impl<M: PackageManager> Planning<'_, '_, M> {
             .collect()
     }
 
-    /// What picking each update by hand comes with, by its name, beside
-    /// what is `recommended`, and the sets of them.
+    /// What picking each update by hand comes with, by its name, and the sets
+    /// of them.
     fn picking(&mut self, recommended: &Settled) -> (BTreeMap<String, Picking>, Vec<Set>) {
         let updates = &self.found.updates;
         let waits = recommended.held();
@@ -985,8 +971,8 @@ fn unbuilt<'e>(
     })
 }
 
-/// The news that asks for manual steps with an update, read only when there
-/// is one: the items unread, and a warning if the news could not be read.
+/// The unread news that asks for manual steps, and a warning if it could not
+/// be read. Read only when there is an update.
 fn unread_news(
     rules: &Rules,
     sources: &mut Sources<'_>,
@@ -1007,8 +993,8 @@ fn unread_news(
     rules.unread_news(sources.news, now, &local.acknowledged, &packages)
 }
 
-/// The foreign updates without the builds again for libraries that wait:
-/// one the AUR has newer stays as an update.
+/// The foreign updates, without the rebuilds for libraries that wait. One the
+/// AUR has newer stays as an update.
 fn without_needless_rebuilds(
     entries: Vec<ForeignEntry>,
     holds: &BTreeMap<String, HoldReason>,
@@ -1034,14 +1020,12 @@ fn without_needless_rebuilds(
         .collect()
 }
 
-/// A package added to the upgrade to satisfy a dependency.
 struct Addition {
     need: Need,
     /// The pending upgrades it was added for, which wait if it cannot come.
     added_for: BTreeSet<String>,
 }
 
-/// An installed package to remove, in the way of upgrades.
 struct Removing {
     removal: Removal,
     /// Why it goes only with a person's approval, if it does.
@@ -1050,7 +1034,6 @@ struct Removing {
     removed_for: BTreeSet<String>,
 }
 
-/// What to do about a problem.
 enum Remedy {
     /// Add a package for a dependency.
     Add { package: String, need: Need },
@@ -1063,26 +1046,22 @@ enum Remedy {
     Hold(HoldReason),
 }
 
-/// What has been decided so far: what waits, what is added, and what is
-/// removed.
+/// What has been decided so far.
 struct Resolution {
     /// Every package the upgrade offers.
     pending: BTreeSet<String>,
-    /// The version of each package the upgrade offers, and of each foreign
-    /// update.
+    /// Of each package the upgrade offers, and of each foreign update.
     versions: BTreeMap<String, String>,
     holds: BTreeMap<String, HoldReason>,
     additions: BTreeMap<String, Addition>,
     removals: BTreeMap<String, Removing>,
     /// The installed packages found needed, which stay.
     needed: BTreeSet<String>,
-    /// The upgrades that install only with a person's approval of what they
-    /// remove, with that reason, when all that a person could pick is to
-    /// install.
+    /// The upgrades that a person would have to approve, for what they remove.
+    /// Set only for [`Choice::Everything`].
     asked: BTreeMap<String, HoldReason>,
 }
 
-/// The packages of `offers` that pacman's configuration ignores, which wait.
 fn ignored(
     offers: &[Offer],
     manager: &impl PackageManager,
@@ -1095,8 +1074,8 @@ fn ignored(
 }
 
 impl Resolution {
-    /// Starts from what the rules hold, and what pacman's configuration
-    /// ignores, which stands over any rule.
+    /// Adds to `holds` what pacman's configuration ignores, which stands over
+    /// any rule.
     fn new(
         offers: &[Offer],
         manager: &impl PackageManager,
@@ -1122,9 +1101,9 @@ impl Resolution {
         }
     }
 
-    /// Has every installed package stay that the foreign `updates` or the
-    /// `archived` builds need, as the package manager, which is not told
-    /// what those need, cannot say so; and the packages `updates` are of.
+    /// Has the packages `updates` are of stay, and every installed package
+    /// that the `updates` or the `archived` builds need: the package manager
+    /// is not told what those need, so it cannot say so.
     fn keep_what_these_need(
         &mut self,
         graph: &Graph<'_>,
@@ -1143,9 +1122,9 @@ impl Resolution {
     }
 
     /// Whether the package manager has held more than the rules `decided`,
-    /// with archived builds to install, which fit what the rules held: one
-    /// may need what waits now, or something that waits now may need the
-    /// build it replaces.
+    /// with archived builds to install. Those fit what the rules held: one may
+    /// need what waits now, or something that waits now may need the build it
+    /// replaces.
     fn may_unfit(&self, decided: &Decisions) -> bool {
         !decided.archived.is_empty() && self.holds.len() > decided.holds.len()
     }
@@ -1212,8 +1191,8 @@ impl Resolution {
         self.drop_needless_changes();
     }
 
-    /// Takes the foreign updates that wait among the holds, and says
-    /// whether that leaves out anything added.
+    /// Holds the foreign updates that wait, and says whether that leaves out
+    /// anything added.
     fn hold_foreign(&mut self, entries: &[ForeignEntry]) -> bool {
         for entry in entries {
             if let Status::Hold { reason } = &entry.status {
@@ -1239,10 +1218,10 @@ impl Resolution {
     }
 
     /// Holds each upgrade that would remove a package only a person can
-    /// approve removing, unless `local` has their approval of all that it
-    /// removes, and says whether there was one. Asked only once the package
-    /// manager has accepted the removals, so that what is offered can be
-    /// done. When `choice` is everything, they are only noted.
+    /// approve removing, unless `local` has their approval, and says whether
+    /// there was one. Asked only once the package manager has accepted the
+    /// removals, so that what is offered can be done. When `choice` is
+    /// everything, they are only noted.
     fn hold_for_approval(&mut self, choice: &Choice, local: &Local) -> bool {
         let asking: BTreeSet<&String> = self
             .removals
@@ -1405,8 +1384,8 @@ impl Resolution {
         changed
     }
 
-    /// Applies what `remedy` finds for the upgrades behind the targets
-    /// `responsible` for a problem, and says whether anything changed.
+    /// Applies `remedy` to the upgrades behind the targets `responsible` for a
+    /// problem, and says whether anything changed.
     fn act(
         &mut self,
         responsible: &BTreeSet<String>,
@@ -1662,7 +1641,6 @@ mod tests {
     use std::path::Path;
     use std::time::SystemTime;
 
-    /// Sources with nothing to say.
     struct Silent;
 
     impl Tracker for Silent {
@@ -1788,11 +1766,9 @@ mod tests {
         }
     }
 
-    /// Refuses every attempt for an unmet dependency that a new package
-    /// would satisfy each time, as a package manager that contradicts
-    /// itself might.
+    /// Refuses every attempt for an unmet dependency.
     struct Contrary {
-        /// Whether the package offered is the same every time.
+        /// Whether the same package would satisfy it every time.
         same_offer: bool,
         attempts: usize,
     }

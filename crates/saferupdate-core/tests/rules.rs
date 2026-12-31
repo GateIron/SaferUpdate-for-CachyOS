@@ -37,11 +37,11 @@ fn held_names(plan: &Plan) -> Vec<&str> {
         .collect()
 }
 
-// --- Releases: what waits with a release that waits (update-hold-set.py).
+// --- Releases: what waits with a release that waits.
 
-/// The repository of the old hold-set tests: KDE Frameworks and apps, a
-/// browser and its libraries, gcc's and systemd's split packages, each at
-/// version 2, over an installed version 1.
+/// KDE Frameworks and apps, a browser and its libraries, and gcc's and
+/// systemd's split packages, with those named in `upgraded` offered newer
+/// than installed.
 fn desktop(upgraded: &[&str]) -> Machine {
     let packages = [
         pkg("kcoreaddons", "6.33.0-1")
@@ -116,7 +116,6 @@ fn desktop(upgraded: &[&str]) -> Machine {
     Machine::new().installed(installed).repo("extra", offered)
 }
 
-/// Every package of the desktop upgraded.
 const EVERYTHING: [&str; 14] = [
     "kcoreaddons",
     "ki18n",
@@ -257,7 +256,7 @@ fn a_library_that_waits_holds_what_depends_on_it_not_what_it_depends_on() {
     installs(&plan, "gtk3");
 }
 
-// --- Releases: how long they wait (guard_settled).
+// --- Releases: how long they wait.
 
 /// A framework, something built on it, and a browser with its library.
 fn frameworks_and_browser(kcoreaddons: Pkg) -> Machine {
@@ -605,7 +604,7 @@ fn glibc_waiting_holds_the_whole_update() {
     }
 }
 
-// --- Boot: kernels and the NVIDIA driver (guard_boot_fresh).
+// --- Boot: kernels and the NVIDIA driver.
 
 const KERNEL_REPO: &str = "cachyos-v3";
 
@@ -629,8 +628,8 @@ fn kernel(name: &str, version: &str, driver: Option<&str>) -> Vec<Pkg> {
     packages
 }
 
-/// The same packages as offered by a repository, built at `built`: sync
-/// databases carry no files.
+/// As a repository offers them, built at `built`: sync databases carry no
+/// files.
 fn offered(packages: Vec<Pkg>, built: i64) -> Vec<Pkg> {
     packages
         .into_iter()
@@ -994,7 +993,7 @@ fn a_soname_only_the_held_package_has_ties_what_depends_on_it() {
     );
 }
 
-// --- Boot: the walkback to an archived build (boot-walkback.py).
+// --- Boot: the walkback to an archived build.
 
 /// A kernel and its headers, installed at 7.3.8-1 and offered at 7.4.2-1,
 /// built yesterday.
@@ -1078,8 +1077,8 @@ fn a_build_made_again_since_does_not_install_however_long_it_was_out() {
     assert_eq!(archived_versions(&built_again(20, 3)), []);
 }
 
-/// 7.4.0-1, out 20 days, was built for the driver installed, and 7.4.0-2,
-/// out 3, for `driver`.
+/// 7.4.0-1, out 20 days, was built for the driver installed, and 7.4.0-2, out
+/// 3, for `new_driver`.
 fn module_built_again_for(new_driver: &str) -> Plan {
     let installed = "nvidia-utils=620.85.02";
     let machine = Machine::new()
@@ -1460,8 +1459,8 @@ fn a_kernel_gives_way_only_to_a_module_for_the_installed_driver_that_is_not_upgr
 }
 
 /// A kernel with an NVIDIA module waits, and so does a new driver version.
-/// The archive has the kernel's builds for the new driver and the old one,
-/// and an older build of the new driver.
+/// The archive has the kernel's builds for the installed driver, the new one
+/// and one between, and, with `driver_archived`, the one between as well.
 fn nvidia_walkback(driver_archived: bool) -> Plan {
     let machine = Machine::new()
         .installed(kernel("linux-a", "7.3.8-1", Some("620.85.02")))
@@ -1880,7 +1879,7 @@ fn a_driver_another_rule_holds_stays_and_the_kernel_fits_the_installed_one() {
     );
 }
 
-// --- NVIDIA: a series that drops the machine's card (guard_nvidia_drop).
+// --- NVIDIA: a series that drops the machine's card.
 
 /// chwd's list of the cards the 580 series is the last to support.
 const NVIDIA_580: &str = "/var/lib/chwd/ids/nvidia-580.ids";
@@ -1985,7 +1984,7 @@ fn without_chwd_s_lists_the_driver_installs_with_a_warning_for_each() {
     }
 }
 
-// --- News that asks for manual steps (guard_news).
+// --- News that asks for manual steps.
 
 const ARCH_NEWS: &str = "https://archlinux.org/feeds/news/";
 
@@ -1999,7 +1998,6 @@ fn news_item(id: &str, title: &str, published: i64) -> NewsItem {
     }
 }
 
-/// A machine with mkinitcpio installed and an editor to upgrade.
 fn with_mkinitcpio() -> Machine {
     Machine::new()
         .installed([

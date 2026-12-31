@@ -1,12 +1,11 @@
 // SPDX-FileCopyrightText: 2026 GateIron, LLC
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! A count made without the planner: the nights on which the whole update
-//! would wait if a release of any of eight packages held it, which is how
-//! the waits in the rules were first weighed. A night is blocked while a
-//! new series of one of them is under 7 days old by Arch's archive, or any
-//! build of them under a day, and the update installs on every other
-//! night. Every upload counts, testing and unstable ones included.
+//! The nights on which the whole update would wait if a release of any of
+//! eight packages held it, counted without the planner: a night is blocked
+//! while a new series of one is under 7 days old by Arch's archive, or any
+//! build of one under a day. Every upload counts, testing and unstable ones
+//! included.
 
 use crate::corpus::Corpus;
 use jiff::Timestamp;

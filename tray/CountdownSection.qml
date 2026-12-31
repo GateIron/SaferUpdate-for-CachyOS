@@ -7,7 +7,6 @@ import QtQuick.Layouts
 import org.kde.ki18n
 import org.kde.kirigami as Kirigami
 
-// The seconds before a scheduled update starts, and the way to put it off.
 ColumnLayout {
     id: section
 

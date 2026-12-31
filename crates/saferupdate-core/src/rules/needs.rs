@@ -3,8 +3,8 @@
 
 //! What has to install with each update for it to install at all, which a
 //! person who picks some of them cannot leave out: what its new build needs
-//! that no installed one does for, and what installed would no longer have
-//! what it needs once it installs.
+//! that no installed one does for, and what would lose what it needs once the
+//! update installs.
 
 use super::graph::{Build, Graph};
 use super::{Rules, foreign};
@@ -22,7 +22,6 @@ struct Installed<'g> {
     offered: Option<&'g Build>,
 }
 
-/// What answers a dependency, installed or offered.
 struct Answers<'g> {
     graph: &'g Graph<'g>,
     updates: &'g [ForeignUpdate],
@@ -152,11 +151,9 @@ pub(crate) fn needs(graph: &Graph<'_>, updates: &[ForeignUpdate]) -> Needs {
     needs
 }
 
-/// The updates each is built on, by name, but for those that wait in
-/// `waits`. To leave out one that is ready gains nothing, and nothing says
-/// that what is built on it works without it. One that waits would install
-/// before its time, so the programs downloaded are checked against the build
-/// kept instead.
+/// The updates each is built on, by name, but for those that wait in `waits`:
+/// one of those would install before its time, so the programs downloaded are
+/// checked against the build kept instead.
 pub(crate) fn built_on(
     graph: &Graph<'_>,
     updates: &[ForeignUpdate],
@@ -253,7 +250,7 @@ pub(crate) fn sets(
     sets
 }
 
-/// `start` and everything it needs, and that needs, in `needs`.
+/// `start` and everything it needs, and what that needs.
 fn reached_from<'n>(start: &'n str, needs: &'n Needs) -> BTreeSet<&'n str> {
     let mut reached = BTreeSet::from([start]);
     let mut queue = vec![start];

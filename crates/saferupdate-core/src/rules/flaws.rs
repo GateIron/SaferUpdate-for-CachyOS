@@ -16,7 +16,6 @@ use std::cmp::Ordering;
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct FlawRules {
-    /// Arch's security tracker.
     pub(crate) tracker: HttpsUrl,
     /// The ratings there of a serious flaw.
     pub(crate) severities: Vec<String>,
@@ -25,31 +24,26 @@ pub(crate) struct FlawRules {
     /// Days a flaw of the kernel's in the catalog counts, from when it was
     /// added.
     pub(crate) exploited_days: u32,
-    /// Where a flaw's record is, as `<records>/<CVE number>`.
+    /// Where a flaw's record is, once its CVE number is added.
     pub(crate) records: HttpsUrl,
-    /// How long the answers are used again without asking.
     pub(crate) fresh_minutes: FreshMinutes,
 }
 
-/// How pressing what a build fixes is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Urgency {
-    /// A serious flaw.
     Serious,
     /// A flaw under attack.
     Exploited,
 }
 
-/// The flaws known, read when a build waits for time.
+/// Read only when a build waits for time.
 pub(super) struct Fixes(KnownFlaws);
 
 impl Fixes {
-    /// No flaw.
     pub(super) fn none() -> Self {
         Self(KnownFlaws::default())
     }
 
-    /// What `source` knows. What could not be read is added to `warnings`.
     pub(super) fn read(source: &mut dyn Flaws, warnings: &mut Vec<String>) -> Self {
         let known = source.known_flaws();
         warnings.extend(known.missing.iter().map(|missing| {

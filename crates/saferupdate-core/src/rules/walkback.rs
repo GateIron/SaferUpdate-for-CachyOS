@@ -1,24 +1,24 @@
 // SPDX-FileCopyrightText: 2026 GateIron, LLC
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The walkback: the boot packages that wait take, together, the newest
-//! builds that qualify and fit. A build qualifies when it has been out long
-//! enough, with no report: the one offered, when only another package held
-//! it back, or one newer than the one installed that was kept here while it
-//! waited or is in CachyOS's archive, with every package built from the same
-//! source. The builds fit when every
-//! dependency on the machine holds once the upgrade is done, and the rules,
-//! applied again to what still waits, hold none of those that install. An
-//! NVIDIA module requires its exact driver version, so a kernel takes a
-//! build whose module fits the driver installed with it. The driver's 32-bit
-//! libraries require its exact version too and are built apart from it, so
-//! an archived driver brings their archived build with it.
+//! The walkback: the boot packages that wait take, together, the newest builds
+//! that qualify and fit. A build qualifies when it has been out long enough,
+//! with no report. It is the one offered, when only another package held it
+//! back, or one newer than the one installed that was kept here while it waited
+//! or is in CachyOS's archive, with every package built from the same source.
+//! The builds fit when every dependency on the machine holds once the upgrade
+//! is done, and the rules, applied again to what still waits, hold none of
+//! those that install.
 //!
-//! The packages named in the rules choose first, then the kernels: the
-//! driver takes its newest build that every kernel has a build to fit, and
-//! each kernel the newest build that fits that driver. The combinations are
-//! tried in that order of preference, and the first that fits is taken.
-//! Each package has a handful of choices, as only those that qualify count.
+//! An NVIDIA module requires its exact driver version, so a kernel takes a
+//! build whose module fits the driver installed with it. The driver's 32-bit
+//! libraries require its exact version too and are built apart from it, so an
+//! archived driver brings their archived build with it.
+//!
+//! The packages named in the rules choose first, then the kernels. The
+//! combinations are tried in that order of preference, the newest builds first,
+//! and the first that fits is taken. Only builds that qualify count, so there
+//! are few to try.
 
 use super::boot::BootRules;
 use super::flaws::Fixes;
@@ -34,16 +34,14 @@ use alpm::{Dep, Depend, vercmp};
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-/// A boot package that waits, first, with the packages built from the same
-/// source, and what they could install, in order of preference.
+/// A boot package that waits, first among `members`, with the packages built
+/// from the same source.
 struct Unit<'g> {
     members: Vec<&'g Node<'g>>,
-    /// The builds it could install, the newest first. A build reported is not
-    /// among them.
+    /// The newest first, without any build reported.
     candidates: Vec<Candidate>,
 }
 
-/// A build a unit could install once its wait ends.
 struct Candidate {
     choice: Choice,
     version: String,
@@ -83,17 +81,11 @@ impl Unit<'_> {
     }
 }
 
-/// What says whether a build has been out long enough, with no report.
 pub(super) struct Known<'k> {
-    /// The tracker's open issues.
     pub(super) issues: &'k [Issue],
-    /// The problems reported to Arch and to CachyOS.
     pub(super) problems: &'k OpenProblems<'k>,
-    /// The security flaws known.
     pub(super) fixes: &'k Fixes,
-    /// Since when each build offered here has been out.
     pub(super) offered: &'k FirstOffered,
-    /// The builds kept while they waited.
     pub(super) kept: &'k Kept,
     pub(super) now: i64,
     /// The archived builds that may install, by name and version, when a
@@ -112,14 +104,13 @@ struct Taken<'g> {
     fits: Vec<String>,
 }
 
-/// What a unit can install.
 #[derive(Clone, PartialEq, Eq)]
 enum Choice {
     /// The builds offered, which wait no longer.
     Offered,
-    /// Older builds, one for each member, in place of those offered.
+    /// Older builds, one for each member.
     Archived(Vec<ArchivedBuild>),
-    /// Nothing: the installed builds stay.
+    /// The installed builds stay.
     Stay,
 }
 
@@ -208,8 +199,6 @@ impl BootRules {
             .collect()
     }
 
-    /// The unit of `members`, with the builds it could install: the one
-    /// offered, and the archived ones.
     fn unit<'g>(
         &self,
         graph: &Graph<'_>,
@@ -270,10 +259,10 @@ impl BootRules {
 
     /// The older builds of packages built from the same source, newest first:
     /// newer than the first one's installed, had for every member, and not
-    /// built again since. A later build of the same version that needs
-    /// another exact version of something, as a kernel's module does of the
-    /// driver, was made to fit that, and the earlier one still counts. There
-    /// are none when a module might not load with one.
+    /// built again since. A later build of the same version that needs another
+    /// exact version of something, as a kernel's module does of the driver, was
+    /// made to fit that, and the earlier one still counts. There are none when
+    /// a module might not load with one.
     fn archived(
         &self,
         graph: &Graph<'_>,
@@ -394,9 +383,9 @@ struct ArchivedBuilds<'s> {
 }
 
 impl ArchivedBuilds<'_> {
-    /// The builds of `package` for `repository`: those kept, and those in the
-    /// archive, when it `is_archived` there, that are not. An archive that
-    /// cannot be read has none.
+    /// The builds of `package` for `repository`: those kept, and the others in
+    /// the archive, when it `is_archived` there. An archive that cannot be read
+    /// has none.
     fn of(&mut self, repository: &str, package: &str, is_archived: bool) -> Vec<ArchivedBuild> {
         let mut builds: Vec<ArchivedBuild> = self
             .kept
@@ -424,7 +413,7 @@ impl ArchivedBuilds<'_> {
         Some(needs)
     }
 
-    /// `build`, read unless it was before, or none when it cannot be.
+    /// None when it cannot be read.
     fn read(&mut self, build: &ArchivedBuild) -> Option<&Build> {
         let Self {
             kept,
@@ -454,13 +443,12 @@ impl Combination {
         self.older.iter().any(|taken| taken.build.name == name)
     }
 
-    /// Every package in it.
     fn names(&self) -> impl Iterator<Item = String> {
         let older = self.older.iter().map(|taken| taken.build.name.clone());
         older.chain(self.with.iter().cloned())
     }
 
-    /// The archived builds, by name and version.
+    /// By name and version.
     fn versions(&self) -> BTreeSet<(String, String)> {
         self.older
             .iter()
@@ -469,9 +457,8 @@ impl Combination {
     }
 }
 
-/// What every combination of choices is decided from: the packages
-/// `nominated`, what the rules `decided` from them, how `expand` adds to
-/// what waits, and the boot `rules`.
+/// What every combination of choices is decided from: the packages `nominated`,
+/// what the rules `decided` from them, and how `expand` adds to what waits.
 struct Walk<'w, E> {
     graph: &'w Graph<'w>,
     nominated: &'w BTreeMap<String, HoldReason>,
@@ -755,13 +742,11 @@ impl<'w, E: Fn(&mut BTreeMap<String, HoldReason>, &Keeps<'_>)> Walk<'w, E> {
         None
     }
 
-    /// What the rules decide when each unit takes its choice in `chosen`,
-    /// or nothing when that does not fit. A unit that takes the builds
-    /// offered waits no longer, nor does what waited only for it; the
-    /// others wait as decided, keeping any archived builds chosen in place
-    /// of the installed ones. Each archived build is listed with what its
-    /// unit needs of the packages named, so a kernel's says which driver its
-    /// module fits.
+    /// What the rules decide when each unit takes its choice in `chosen`, or
+    /// nothing when that does not fit. A unit that takes the builds offered
+    /// waits no longer, nor does what waited only for it; the others wait as
+    /// decided, keeping any archived builds chosen in place of the installed
+    /// ones.
     fn decide(
         &self,
         chosen: &[(&Unit<'w>, &Choice)],
@@ -848,8 +833,8 @@ impl<'w, E: Fn(&mut BTreeMap<String, HoldReason>, &Keeps<'_>)> Walk<'w, E> {
         })
     }
 
-    /// The archived build of each of `members`, which are built from the
-    /// same source, or nothing when one cannot be read.
+    /// The archived build of each of `members`, or nothing when one cannot be
+    /// read.
     fn take(
         &self,
         members: &[&'w Node<'w>],
@@ -878,11 +863,11 @@ impl<'w, E: Fn(&mut BTreeMap<String, HoldReason>, &Keeps<'_>)> Walk<'w, E> {
         Some(taken.collect())
     }
 
-    /// The archived builds that come with those `taken`, of packages that
-    /// require one of them at its exact version, from a source of their
-    /// own, and fit it neither as installed nor as offered. Nothing when one
-    /// is ignored or has no build that fits. A kernel's module is not among them: its
-    /// kernel chooses a build itself, by the days it has been out.
+    /// The archived builds that come with those `taken`: of packages from a
+    /// source of their own that require one of them at its exact version, and
+    /// fit it neither as installed nor as offered. Nothing when one has no
+    /// build that fits, is ignored, or is built with what starts the machine,
+    /// which chooses a build itself, by the days it has been out.
     fn followers(
         &self,
         taken: &[Taken<'w>],
@@ -911,8 +896,7 @@ impl<'w, E: Fn(&mut BTreeMap<String, HoldReason>, &Keeps<'_>)> Walk<'w, E> {
             }
             // Not asked how long they have been out, nor about reports: their
             // pin leaves no other build, and the driver they come with has
-            // qualified. Whether they fit the machine, `fits` checks with
-            // the rest.
+            // qualified.
             let follower = self
                 .rules
                 .archived(self.graph, &members, builds)
@@ -925,11 +909,11 @@ impl<'w, E: Fn(&mut BTreeMap<String, HoldReason>, &Keeps<'_>)> Walk<'w, E> {
     }
 }
 
-/// Whether an older build of `members`, built from the same source, might
-/// leave a module that does not load, with nothing to say so: Arch's modules,
-/// such as `nvidia-open`, are each built for one build of its kernel and need
-/// it at no version. So it is for a kernel with such a module installed, and
-/// for such a module.
+/// Whether an older build of `members`, built from the same source, might leave
+/// a module that does not load, with nothing to say so. Arch's modules, such as
+/// `nvidia-open`, are each built for one build of its kernel and need it at no
+/// version. So it is for a kernel with such a module installed, and for such a
+/// module.
 fn parts_a_module(graph: &Graph<'_>, members: &[&Node<'_>]) -> bool {
     let mut kernels = members
         .iter()
@@ -944,10 +928,9 @@ fn parts_a_module(graph: &Graph<'_>, members: &[&Node<'_>]) -> bool {
     })
 }
 
-/// Whether the builds in `changed` fit with everything on the machine once
-/// the upgrade is done, with `holds` waiting and the installed packages it
-/// keeps: each one's dependencies hold, and so does every other package's
-/// dependency on what they replace.
+/// Whether the builds in `changed` fit with everything on the machine once the
+/// upgrade is done, with `holds` waiting: their dependencies hold, and so does
+/// every other package's dependency on what they replace.
 fn fits(
     graph: &Graph<'_>,
     holds: &BTreeMap<String, HoldReason>,

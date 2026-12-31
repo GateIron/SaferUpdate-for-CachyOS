@@ -20,8 +20,8 @@ QString kind(const QJsonObject &reason)
     return reason.value(u"kind").toString();
 }
 
-// The day a wait ends on, and as which begins it is over, whatever the
-// hour: the service counts the same (Rules::counting_days_in).
+// The wait is over as this day begins, whatever the hour: the service counts
+// the same (Rules::counting_days_in).
 QDate endDay(const QJsonObject &reason)
 {
     return QDateTime::fromSecsSinceEpoch(reason.value(u"qualifies").toInteger()).date();
@@ -32,7 +32,7 @@ QString day(const QJsonObject &reason)
     return QLocale().toString(endDay(reason), QLocale::ShortFormat);
 }
 
-// Text from elsewhere, for a sentence shown as rich text.
+// Escaped, for a sentence shown as rich text.
 QString text(const QJsonObject &reason, QStringView field)
 {
     return reason.value(field).toString().toHtmlEscaped();
@@ -57,7 +57,6 @@ QString list(const QJsonValue &values)
     return QLocale().createSeparatedList(items);
 }
 
-// Reports in CachyOS's kernel tracker, each a link to itself.
 QString issues(const QJsonValue &numbers)
 {
     QStringList items;
@@ -68,7 +67,6 @@ QString issues(const QJsonValue &numbers)
     return QLocale().createSeparatedList(items);
 }
 
-// What a package that starts the computer is, to a person.
 QString bootPart(const QString &name)
 {
     if (name.contains(u"nvidia")) {
@@ -80,7 +78,6 @@ QString bootPart(const QString &name)
     return i18nc("@info what a package is", "The core OS.");
 }
 
-// The title of a news item or a report, a link to it.
 QString titled(const QJsonObject &item)
 {
     const QString address = item.value(u"link").toString();
@@ -100,14 +97,12 @@ QString dependentOn(const QString &packages)
     return i18nc("@info why a package waits; %1 is one package or a list", "Held as dependent on %1.", packages);
 }
 
-// Whether the wait that ends at the reason's "qualifies" is over.
 bool waited(const QJsonObject &reason)
 {
     return endDay(reason) <= QDate::currentDate();
 }
 
-// Why a package from the AUR waits until it can be trusted, or nothing when
-// that is not why it waits.
+// Empty when it waits for anything but to be trusted.
 QString untrusted(const QJsonObject &reason)
 {
     const QString kind = ::kind(reason);
@@ -147,8 +142,7 @@ QString untrusted(const QJsonObject &reason)
                                : i18nc("@info %1 is a date", "Holding update until %1 to validate it.", day(reason)));
 }
 
-// What an update would remove, and why that needs a person, or nothing
-// when that is not why it waits.
+// Empty when it waits for anything but what it would remove.
 QString removing(const QJsonObject &reason)
 {
     if (kind(reason) != u"in_the_way") {

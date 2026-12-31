@@ -22,9 +22,7 @@ const APOSTROPHES: [char; 2] = ['\u{2019}', '\u{2018}'];
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct NewsRules {
-    /// The RSS feeds read.
     pub(super) feeds: Vec<HttpsUrl>,
-    /// How many days an item counts after it is published.
     recent_days: u32,
     /// What an item's title or text says when it asks for manual steps.
     phrases: Vec<Phrase>,
@@ -59,9 +57,10 @@ impl NewsRules {
         days(self.recent_days)
     }
 
-    /// The recent items that ask for manual steps with one of `packages`
-    /// and are not in `acknowledged`, oldest first, with a warning for each
-    /// feed or page that cannot be read.
+    /// The recent items that ask for manual steps and are not in
+    /// `acknowledged`, oldest first, with a warning for each feed or page that
+    /// cannot be read. An item counts only when its title names one of
+    /// `packages`, unless its feed is read on its pages.
     pub(super) fn unread(
         &self,
         news: &mut dyn News,
@@ -107,7 +106,6 @@ impl NewsRules {
         (items, warnings)
     }
 
-    /// How a phrase is said not to be needed.
     fn negation(&self) -> Negation<'_> {
         Negation {
             words: &self.negations,
@@ -159,7 +157,6 @@ impl PageRules {
     }
 }
 
-/// How a phrase is said not to be needed.
 struct Negation<'r> {
     words: &'r [Phrase],
     undone_by: &'r [Phrase],

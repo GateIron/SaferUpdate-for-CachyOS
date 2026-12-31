@@ -6,9 +6,9 @@ SPDX-License-Identifier: GPL-3.0-or-later
 <!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
  "https://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
 <!-- One action for each method of com.gateiron.SaferUpdate1, but for Install,
-     which asks for update or install-set-aside. Root is always
-     allowed, which is how the timers run them. Whoever may start an
-     operation may cancel it without being asked again. -->
+     which asks for update or install-set-aside. Root is always allowed, which
+     is how the timers run them. Whoever may start an operation may cancel it
+     without being asked again. -->
 <policyconfig>
   <vendor>SaferUpdate for CachyOS</vendor>
   <vendor_url>https://github.com/GateIron/SaferUpdate-for-CachyOS</vendor_url>
@@ -166,9 +166,8 @@ SPDX-License-Identifier: GPL-3.0-or-later
     </defaults>
   </action>
 
-  <!-- What it installs has not waited long enough to be trusted, or removes
-       a package the computer may have a use for, so the password is asked
-       each time rather than kept from an earlier one. -->
+  <!-- What it installs is not yet trusted, or removes a package the computer
+       may have a use for: the password is asked each time. -->
   <action id="com.gateiron.saferupdate.install-set-aside">
     <description>Install updates that wait for approval</description>
     <message>Authentication is required to install updates that wait for approval.</message>

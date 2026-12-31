@@ -2,24 +2,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Building the updates from the AUR with makepkg, as a system account of
-//! their own. Packages are built by an unprivileged account so that a build
-//! never runs with superuser rights, which closes one avenue of attack.
+//! their own.
 //!
-//! A PKGBUILD is a script anyone with the AUR package can change, so what
-//! it may reach is what matters. An administrator's account would give it
-//! the person's files and, through sudo, root; the build account has
-//! neither. Under systemd its build also runs with no view of /home, its
-//! own /tmp, the system read-only but for its own directory, and no way to
-//! gain privileges. Everything it needs from the repositories installs
-//! before, with the rest of the update, so it needs no rights to install;
-//! the service installs what it built, through libalpm, once each package
-//! is checked against the plan.
+//! A PKGBUILD is a script anyone with the AUR package can change. An
+//! administrator's account would give it the person's files and, through sudo,
+//! root; the build account has neither. Under systemd its build also runs with
+//! no view of /home, its own /tmp, the system read-only but for its own
+//! directory, and no way to gain privileges.
 //!
-//! devtools' clean chroot, which paru offers with `--chroot`, would also
-//! keep the build from what else is installed, so that it cannot pick up
-//! an undeclared dependency. It costs a second system to keep up to date,
-//! and does not protect anything this does not: the package it builds
-//! installs as root either way.
+//! Everything it needs from the repositories installs before, with the rest of
+//! the update, so it needs no rights to install. The service installs what it
+//! built, through libalpm, once each package is checked against the plan.
 
 use crate::Error;
 use crate::apply::Cancel;
@@ -53,20 +46,19 @@ const SYSTEMCTL: &str = "/usr/bin/systemctl";
 /// git's empty tree, which a first build's changes are shown against.
 const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
-/// How long the servers of the builds' sources have to say how large each
-/// is, together and each.
+/// How long the servers of the builds' sources have to say how large each is:
+/// together, and each, in seconds.
 const ASKING: Duration = Duration::from_secs(20);
 const ANSWERING: &str = "10";
 
 /// The largest size of a source believed, in bytes: 1 TiB.
 const LARGEST_SOURCE: u64 = 1 << 40;
 
-/// How often a build is looked in on, for an end, a cancel or its time.
 const POLL: Duration = Duration::from_millis(200);
 
-/// What the sandbox takes from a build besides its view of the system:
-/// the system bus, other processes, the kernel's settings, namespaces,
-/// unusual system calls and every capability.
+/// What the sandbox keeps from a build: /home, devices, writing to the system,
+/// the system bus, other processes, the kernel's settings, namespaces, unusual
+/// system calls and every capability.
 const SANDBOX: &[&str] = &[
     "ProtectHome=yes",
     "PrivateTmp=yes",
@@ -86,7 +78,6 @@ const SANDBOX: &[&str] = &[
     "CapabilityBoundingSet=",
 ];
 
-/// What builds the updates from the AUR.
 #[derive(Clone, Debug)]
 pub(super) struct Builder {
     account: Account,
@@ -95,8 +86,8 @@ pub(super) struct Builder {
     root: PathBuf,
     /// Where builds are cloned from: `<git>/<base>.git`.
     git: String,
-    /// Whether builds run in a sandbox of systemd's, as they do but where
-    /// there is no systemd to ask.
+    /// Whether builds run in a sandbox of systemd's: always, but where there
+    /// is no systemd to ask.
     sandbox: bool,
     limits: BuildLimits,
     /// When the run's builds must all have ended.
@@ -118,11 +109,9 @@ struct Place {
     repo: PathBuf,
     home: PathBuf,
     out: PathBuf,
-    /// When the build must have ended.
     deadline: Instant,
 }
 
-/// What a build made.
 #[derive(Debug)]
 pub(super) enum Build {
     /// The packages planned that it made, and the commit built.
@@ -130,13 +119,10 @@ pub(super) enum Build {
         packages: Vec<PathBuf>,
         commit: String,
     },
-    /// It did not build, and waits.
     Held(HoldReason),
 }
 
 impl Builder {
-    /// The builder on this machine, building as `account` in `root`, or
-    /// what it lacks.
     pub(super) fn find(
         account: &str,
         root: PathBuf,
@@ -166,10 +152,10 @@ impl Builder {
 
     /// Fetches `update`'s build from the AUR and builds the packages
     /// `planned`, by name and version, keeping what was said in `log`. What
-    /// changed since `last` was built, or since nothing was, goes to
-    /// `changes`, read from the clone before any of the build's own code
-    /// runs. Just after the clone, `recheck` says why it must wait, if the
-    /// AUR has changed since the plan.
+    /// changed since the commit `last`, or the whole build without one, goes
+    /// to `changes`, read from the clone before any of the build's own code
+    /// runs. Just after the clone, `recheck` says why it must wait, if the AUR
+    /// has changed since the plan.
     pub(super) fn build(
         &self,
         update: &ForeignUpdate,
@@ -329,7 +315,7 @@ impl Builder {
         }
     }
 
-    /// The build account's directory, and a new one in it for `base`.
+    /// Makes the build account's directory, and in it a new one for `base`.
     fn prepare(&self, base: &str) -> io::Result<Place> {
         let builds = self.root.join("builds");
         self.owned(&self.root)?;
@@ -371,8 +357,8 @@ impl Builder {
     }
 
     /// Imports the key with fingerprint `key` into the build's own keyring,
-    /// from the keyservers as paru does. A fingerprint names one key, which
-    /// no keyserver can stand in for.
+    /// from the keyservers. A whole fingerprint names one key, which no
+    /// keyserver can stand in for.
     fn fetch_key(&self, place: &Place, key: &str, log: &File) -> io::Result<()> {
         if key.len() != 40 || !key.chars().all(|c| c.is_ascii_hexdigit()) {
             return Err(io::Error::other(format!(
@@ -389,7 +375,7 @@ impl Builder {
         .map_err(|error| io::Error::other(format!("cannot fetch the PGP key {key}: {error}")))
     }
 
-    /// What `program` with `args` prints, run in the clone.
+    /// What `program` prints, run in the clone.
     fn capture(&self, place: &Place, program: &str, args: &[&str]) -> io::Result<String> {
         let mut file = tempfile::tempfile()?;
         self.run(place, &place.repo, program, args, &file)?;
@@ -566,7 +552,6 @@ fn unfollowed(path: &Path, flags: OFlags) -> io::Result<File> {
     Ok(File::from(rustix::fs::open(path, flags, Mode::empty())?))
 }
 
-/// The account `name` in `passwd`.
 fn find_account(passwd: &str, name: &str) -> Option<Account> {
     passwd.lines().find_map(|line| {
         let fields: Vec<&str> = line.split(':').collect();

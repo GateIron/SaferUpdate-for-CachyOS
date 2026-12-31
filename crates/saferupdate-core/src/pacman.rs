@@ -25,9 +25,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::{fs, io};
 
-/// The cache servers pacman's configuration at `conf` gives, as each
-/// repository's name and server, read with pacman's own parser: the
-/// configuration reader leaves them out, so they are not used.
+/// The name and cache server of each repository that has one, from pacman's
+/// configuration at `conf`. Read with pacman's own parser, as the
+/// configuration reader leaves cache servers out.
 pub(crate) fn cache_servers(conf: &Path) -> Vec<(String, String)> {
     Command::new("/usr/bin/pacman-conf")
         .arg("--config")
@@ -39,7 +39,7 @@ pub(crate) fn cache_servers(conf: &Path) -> Vec<(String, String)> {
         .unwrap_or_default()
 }
 
-/// The cache servers in a configuration as `pacman-conf` prints it.
+/// `conf` is as `pacman-conf` prints it.
 fn cache_servers_in(conf: &str) -> Vec<(String, String)> {
     let mut section = "";
     let mut servers = Vec::new();
@@ -56,20 +56,19 @@ fn cache_servers_in(conf: &str) -> Vec<(String, String)> {
     servers
 }
 
-/// pacman's databases as pacman's configuration describes them, with the
-/// repositories, ignored packages and signature levels it sets.
+/// pacman's databases, with the repositories, ignored packages and signature
+/// levels its configuration sets.
 pub struct Pacman {
     alpm: Alpm,
-    /// What pacman's configuration ignores: `IgnorePkg` and `IgnoreGroup`.
+    /// `IgnorePkg` and `IgnoreGroup`.
     configured: Ignored,
-    /// The packages that configuration holds back, by name.
     held_by_config: BTreeSet<String>,
-    /// The installed packages that configuration says to ask before
-    /// removing, `HoldPkg`, by name.
+    /// The installed packages that `HoldPkg` names, which pacman asks before
+    /// removing.
     kept_by_config: BTreeSet<String>,
 }
 
-/// Package names and groups for libalpm to ignore, as patterns.
+/// Names and groups for libalpm to ignore, as shell patterns.
 #[derive(Clone, Default)]
 struct Ignored {
     packages: Vec<String>,
@@ -77,10 +76,7 @@ struct Ignored {
 }
 
 impl Pacman {
-    /// Opens this machine's databases, as its pacman configuration describes
-    /// them, with a private copy of the sync databases in `dir`, brought up
-    /// to date from the mirrors first. The system's own sync databases, and
-    /// its lock, are never touched.
+    /// Opens this machine's databases, as [`Self::open_fresh_copy`] does.
     ///
     /// # Errors
     ///
@@ -91,8 +87,8 @@ impl Pacman {
         Self::open_fresh_copy(&config, dir)
     }
 
-    /// Opens the databases where `config` says they are, and changes
-    /// nothing in them. Recorded databases are opened this way.
+    /// Opens the databases where `config` says they are, and changes nothing
+    /// in them.
     ///
     /// # Errors
     ///
@@ -146,8 +142,8 @@ impl Pacman {
     }
 }
 
-/// A libalpm handle on the databases in `db_path`, set up as `config` says,
-/// as pacman sets itself up.
+/// Sets libalpm up as pacman sets itself up, but on the databases in
+/// `db_path`.
 pub(crate) fn configured_alpm(config: &Config, db_path: &Path) -> Result<Alpm, Error> {
     let mut alpm = Alpm::new(config.root_dir.as_bytes(), db_path.as_os_str().as_bytes())
         .map_err(Error::Open)?;
@@ -174,11 +170,11 @@ pub(crate) fn configured_alpm(config: &Config, db_path: &Path) -> Result<Alpm, E
         alpm.set_remote_file_siglevel(SigLevel::USE_DEFAULT)
             .map_err(Error::Open)?;
     }
-    // Replacements are accepted, as `pacman -Su --noconfirm` accepts them,
-    // and so are a corrupt download deleted and a missing key imported.
-    // Every other question keeps libalpm's answer, which declines: above
-    // all, a package the plan holds back is not installed when something
-    // needs it, which pacman's --noconfirm would answer yes.
+    // Replacements are accepted, as `pacman -Su --noconfirm` accepts them, and
+    // so are deleting a corrupt download and importing a missing key. Every
+    // other question keeps libalpm's answer, which declines: above all, a
+    // package the plan holds back is not installed when something needs it,
+    // which --noconfirm would answer yes.
     alpm.set_question_cb((), |question, ()| match question.question() {
         Question::Replace(replace) => replace.set_replace(true),
         Question::Corrupted(mut corrupted) => corrupted.set_remove(true),
@@ -397,9 +393,8 @@ impl PackageManager for Pacman {
             .collect()
     }
 
-    /// Those of every package, and those in the loader's own directories,
-    /// where a library no package owns, such as one a vendor's installer
-    /// put there, still serves.
+    /// Besides those of every package, those in the loader's own directories,
+    /// where a library no package owns still serves.
     fn libraries(&self) -> BTreeSet<String> {
         let root = Path::new(OsStr::from_bytes(self.alpm.root().as_bytes()));
         let packaged = self
@@ -437,8 +432,8 @@ pub(crate) fn requires_signed_files(alpm: &Alpm) -> bool {
 }
 
 impl Pacman {
-    /// What each program and library that `package` installed needs, or why
-    /// that cannot be told.
+    /// What each program and library of `package` needs, or why that cannot be
+    /// told.
     fn elf_files<'p>(
         &self,
         package: &'p Package,
@@ -458,9 +453,9 @@ impl Pacman {
             })
     }
 
-    /// Whether a program of `package` links a library named among `names`,
-    /// as one built elsewhere may without its package saying so, or cannot
-    /// be read to tell.
+    /// Whether a program of `package` links a library named among `names`, or
+    /// cannot be read to tell. One built elsewhere may link it without its
+    /// package saying so.
     fn may_link(&self, package: &Package, names: &BTreeSet<&str>) -> bool {
         self.elf_files(package).any(|needed| {
             needed.map_or(true, |needed| {
@@ -495,8 +490,8 @@ fn held_by_config(alpm: &Alpm) -> BTreeSet<String> {
     held
 }
 
-/// Links the system's local database into `dir`, which becomes the database
-/// path of the private copy, as `checkupdates` does.
+/// Links the system's local database into `dir`, the database path of the
+/// private copy.
 pub(crate) fn link_local_db(system_db_path: &Path, dir: &Path) -> io::Result<()> {
     fs::create_dir_all(dir)?;
     let link = dir.join("local");
@@ -510,14 +505,11 @@ pub(crate) fn link_local_db(system_db_path: &Path, dir: &Path) -> io::Result<()>
     symlink(target, link)
 }
 
-/// A libalpm transaction, released however it ends. It takes no lock:
-/// planning prepares a transaction and never commits it, and the lock might
-/// be the system's.
+/// A libalpm transaction, released however it ends. It takes no lock, as
+/// planning never commits it, and the lock might be the system's.
 struct Transaction<'a>(&'a mut Alpm);
 
 impl<'a> Transaction<'a> {
-    /// Starts a transaction in which libalpm ignores `ignored` and takes
-    /// what `assumed` names as installed.
     fn begin(alpm: &'a mut Alpm, ignored: &Ignored, assumed: &[Depend]) -> Result<Self, Error> {
         ignored.apply(alpm).map_err(Error::Transaction)?;
         alpm.set_assume_installed(assumed.iter())
@@ -545,9 +537,9 @@ impl<'a> Transaction<'a> {
         Ok(())
     }
 
-    /// Removes the installed packages of these names. libalpm asks whether
-    /// to remove a package that conflicts with what installs only when it is
-    /// not among those already, so no answer to that question is ever yes.
+    /// Removes the installed packages of these names. libalpm does not ask
+    /// about a conflict with a package already being removed, so that
+    /// question, when it comes, is always declined.
     fn remove<'n>(&self, names: impl Iterator<Item = &'n String>) -> Result<(), Error> {
         let localdb = self.localdb();
         for name in names {
@@ -559,8 +551,7 @@ impl<'a> Transaction<'a> {
         Ok(())
     }
 
-    /// Prepares the transaction, and returns why libalpm refused it, if it
-    /// did.
+    /// Returns why libalpm refused the transaction, if it did.
     fn prepare(&mut self) -> Result<Option<Vec<Refusal>>, Error> {
         let Err(error) = self.trans_prepare() else {
             return Ok(None);
@@ -726,7 +717,6 @@ fn responsible(alpm: &Alpm, package: &str, targets: &BTreeSet<String>) -> BTreeS
     found
 }
 
-/// The upgrade's view of one package in a transaction.
 fn describe(
     alpm: &Alpm,
     package: &Package,
@@ -758,7 +748,6 @@ fn describe(
     })
 }
 
-/// How a package relates to others.
 fn relations(package: &Package) -> Relations {
     Relations {
         base: package.base().unwrap_or(package.name()).to_owned(),
@@ -768,7 +757,6 @@ fn relations(package: &Package) -> Relations {
     }
 }
 
-/// What the rules need to know of an installed package.
 fn installed_build(package: &Package) -> InstalledBuild {
     InstalledBuild {
         version: package.version().to_string(),
@@ -783,7 +771,6 @@ fn is_foreign(alpm: &Alpm, package: &Package) -> bool {
     syncdbs.iter().all(|db| db.pkg(package.name()).is_err())
 }
 
-/// Whether an installed package installs a kernel.
 pub(crate) fn installs_kernel(package: &Package) -> bool {
     package
         .files()
@@ -792,8 +779,7 @@ pub(crate) fn installs_kernel(package: &Package) -> bool {
         .any(|file| kernel_release(file.name()).is_some())
 }
 
-/// Whether an installed package installs modules of one of the kernels with
-/// `releases`.
+/// Whether an installed package installs modules of a kernel of `releases`.
 fn installs_modules(package: &Package, releases: &BTreeSet<Vec<u8>>) -> bool {
     let files = package.files();
     files.files().iter().any(|file| {
@@ -809,7 +795,6 @@ fn installs_modules(package: &Package, releases: &BTreeSet<Vec<u8>>) -> bool {
     })
 }
 
-/// The releases of the kernels installed.
 fn kernel_releases(localdb: &Db) -> BTreeSet<Vec<u8>> {
     let mut releases = BTreeSet::new();
     for package in localdb.pkgs() {
@@ -823,8 +808,7 @@ fn kernel_releases(localdb: &Db) -> BTreeSet<Vec<u8>> {
     releases
 }
 
-/// Whether `package` satisfies `dependency`, by its name or by what it
-/// provides.
+/// By its name or by what it provides.
 fn satisfied_by(dependency: &Dep, package: &Package) -> bool {
     alpm_utils::depends::satisfies(
         dependency,
@@ -847,9 +831,9 @@ fn kernel_release(path: &[u8]) -> Option<&[u8]> {
         .filter(|release| !release.is_empty() && !release.contains(&b'/'))
 }
 
-/// Fails unless every package the transaction removes is one that a package
-/// it installs replaces, or one an archived build installs in place of, so
-/// that the plan names everything that goes.
+/// Fails if the transaction removes a package that the plan would not name:
+/// one neither among `removed` nor replaced by what installs or by an archived
+/// build.
 fn account_for_removals(
     alpm: &Alpm,
     installs: &[PendingUpgrade],
@@ -915,8 +899,8 @@ fn needed_in_transaction(alpm: &Alpm, package: &Package) -> Option<Need> {
         })
 }
 
-/// The dependency of `dependent` that libalpm satisfies with the package
-/// named `package` among those in the transaction, if it has one.
+/// The dependency of `dependent` that libalpm satisfies with `package`, among
+/// those in the transaction.
 fn need_on<'a>(alpm: &Alpm, dependent: &'a Package, package: &str) -> Option<&'a Dep> {
     dependent.depends().iter().find(|dependency| {
         alpm.trans_add()
@@ -952,10 +936,9 @@ mod tests {
         );
     }
 
-    /// libalpm, set up from a pacman.conf using most of what it can say,
-    /// holds what pacman would give it. pacman-conf merges a repository's
-    /// signature level with the global one, as pacman does, and prints
-    /// nothing for a level left unset, which libalpm reads as the global.
+    /// pacman-conf merges a repository's signature level with the global one,
+    /// as pacman does, and prints nothing for a level left unset, which
+    /// libalpm reads as the global.
     #[test]
     fn libalpm_is_set_up_as_pacman_sets_itself_up() {
         let dir = tempfile::tempdir().unwrap();

@@ -2,27 +2,21 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The errors the service replies with: its own, and the standard ones for
-//! authorization and arguments.
-//!
-//! zbus's `DBusError` derive is not used: it puts one prefix before every
-//! name, so the standard names cannot sit beside the service's own, and it
-//! replies to any `zbus::Error` as `org.freedesktop.zbus.Error`.
+//! authorization and arguments. zbus's `DBusError` derive cannot give both: it
+//! puts one prefix before every name.
 
 use std::fmt;
 use zbus::DBusError;
 use zbus::message::{Header, Message};
 use zbus::names::ErrorName;
 
-/// Why a call failed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Error {
     /// polkit refused the caller.
     AccessDenied(String),
     /// polkit would ask for a password, and the call does not allow it.
     InteractiveAuthorizationRequired(String),
-    /// An argument is not one the method takes.
     InvalidArgs(String),
-    /// Another operation is running.
     Busy,
     /// Nothing is running that the call could stop or postpone.
     Idle,
@@ -31,13 +25,12 @@ pub enum Error {
     /// The operation was asked to stop, and stopped, or the person closed
     /// the password prompt.
     Cancelled,
-    /// The operation failed.
     Failed(String),
 }
 
 impl Error {
-    /// A failure, told to the caller, who may be anyone, as what failed,
-    /// and to the journal with why, which can name the machine's files.
+    /// A failure: what failed is told to the caller, who may be anyone, and
+    /// why, which can name the machine's files, to the journal alone.
     pub fn failed(what: &str, why: impl fmt::Display) -> Self {
         eprintln!("{what}: {why}");
         Self::Failed(what.to_owned())
@@ -97,8 +90,7 @@ impl DBusError for Error {
     }
 }
 
-/// A call the service made on the bus failed: the message keeps the
-/// error's name and description.
+/// The message keeps the error's name and description.
 impl From<zbus::Error> for Error {
     fn from(error: zbus::Error) -> Self {
         Self::Failed(error.to_string())

@@ -18,8 +18,7 @@ alpm = "5.0"
 alpm-utils = "5.0"
 anyhow = "1.0"
 # async-channel, async-io, async-lock, blocking and futures-lite are the
-# runtime zbus runs on, used directly by the service: no crate beyond what
-# zbus already builds.
+# runtime zbus runs on: no crate beyond what it already builds.
 async-channel = "2.5"
 async-io = "2.7"
 async-lock = "3.5"
@@ -27,7 +26,6 @@ blocking = "1.7"
 clap = { version = "4.6", features = ["derive"] }
 # The system's libcurl, which pacman already links; its own TLS needs no feature here.
 curl = { version = "0.4", default-features = false }
-# Already built for jsonschema in the tests.
 data-encoding = "2.11"
 # Arch's package databases are gzip.
 flate2 = "1.1"

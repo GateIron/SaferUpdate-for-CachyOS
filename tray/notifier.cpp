@@ -19,7 +19,7 @@ using namespace Qt::StringLiterals;
 
 namespace
 {
-// When the computer started, which counts the time it was suspended.
+// CLOCK_BOOTTIME counts the time the computer was suspended.
 QDateTime bootTime()
 {
     timespec sinceBoot{};

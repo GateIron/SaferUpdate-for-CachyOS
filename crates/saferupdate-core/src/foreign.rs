@@ -1,18 +1,17 @@
 // SPDX-FileCopyrightText: 2026 GateIron, LLC
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The updates to installed packages that no repository has, from the AUR:
-//! a newer version there, or a build again. A package is built again when a
-//! library that installs drops the soname it needs, when a library it links
-//! is gone already, or when it installs into a directory of a language's
-//! version that is no longer the one installed, as rebuild-detector finds
-//! them. What is gone already is found afresh at every check, so a rebuild
-//! that failed or was cancelled is tried again. What they need that no
-//! repository has comes from the AUR too, new to the machine, and in turn
-//! what that needs. One whose maintainers changed since the version
-//! installed, that no one maintains, or that is new to the machine waits
-//! the rules' days, and then installs by itself, unless a person installs
-//! it sooner.
+//! The updates from the AUR to installed packages that no repository has: a
+//! newer version there, or a build again. A package is built again when a
+//! library that installs drops the soname it needs, when a library it links is
+//! gone already, or when it installs into a directory of a language's version
+//! no longer installed. What is gone already is found afresh at every check,
+//! so a rebuild that failed or was cancelled is tried again. What they need
+//! that no repository has comes from the AUR too, and in turn what that needs.
+//!
+//! A package whose maintainers changed since the version installed, that no
+//! one maintains, or that is new to the machine waits the rules' days, unless
+//! a person installs it sooner.
 
 use crate::language::{self, LANGUAGES, Language};
 use crate::plan::{Built, ForeignChange, ForeignUpdate, HoldReason, Need, Origin, Rebuild};
@@ -34,14 +33,14 @@ struct Dropped<'o> {
     file: String,
 }
 
-/// How long what the AUR has waits after it changes hands, or as new to the
-/// machine, and how long each build of it waits after, as of a moment.
+/// How long a package from the AUR waits after it changes hands, or as new to
+/// the machine, and how long after that each new build of it waits too.
 struct Trust {
-    /// The moment, in seconds since the Unix epoch.
+    /// The moment waits are counted to, in seconds since the Unix epoch.
     now: i64,
-    /// The wait, in seconds.
+    /// In seconds.
     wait: i64,
-    /// The probation, in seconds.
+    /// In seconds.
     probation: i64,
 }
 
@@ -55,13 +54,12 @@ impl Trust {
     }
 
     /// When the AUR's `answer`, waiting `since`, may install: once it has
-    /// waited, and its build has too. A build pushed partway through the
-    /// wait would otherwise install with the wait that came before it.
+    /// waited, and its build has too, or one pushed partway through the wait
+    /// would install with the wait that came before it.
     fn qualifies(&self, since: i64, answer: &AurPackage) -> i64 {
         since.max(answer.last_modified).saturating_add(self.wait)
     }
 
-    /// Whether probation that began `since` lasts still.
     fn on_probation(&self, since: i64) -> bool {
         self.now < since.saturating_add(self.probation)
     }
@@ -78,7 +76,6 @@ impl Trust {
     }
 }
 
-/// The foreign updates, and what could not be checked.
 #[derive(Default)]
 pub(crate) struct Found {
     pub updates: Vec<ForeignUpdate>,
@@ -94,12 +91,10 @@ pub(crate) struct Found {
     pub delisted: BTreeSet<String>,
 }
 
-/// The updates to the foreign packages `pending` keeps, by what the AUR
-/// has of them `now` and what installing would leave them without, with
-/// the packages new to the machine they need from it. The maintainers
-/// `local` records are brought up to date with what the AUR says of each:
-/// a package not seen before, or since installed in another version, is
-/// seen afresh.
+/// The updates to the foreign packages `pending` keeps, with the packages new
+/// to the machine they need from the AUR. Brings the maintainers `local`
+/// records up to date with what the AUR says of each: a package not seen
+/// before, or since installed in another version, is seen afresh.
 pub(crate) fn updates(
     pending: &Pending,
     manager: &impl PackageManager,
@@ -200,8 +195,8 @@ pub(crate) fn updates(
 }
 
 /// The foreign packages `pending` keeps that update from the AUR: all but
-/// GateIron's own, which update from their releases alone, so that a
-/// package given one of their names in the AUR cannot take them over.
+/// GateIron's own, so that a package given one of their names in the AUR
+/// cannot take them over.
 fn from_the_aur<'p>(pending: &'p Pending, rules: &Rules) -> Vec<&'p Kept> {
     pending
         .kept
@@ -264,7 +259,6 @@ fn builds_safely(answer: &AurPackage, warnings: &mut Vec<String>) -> bool {
     safe
 }
 
-/// The update the AUR's `answer` gives, making `change`.
 fn update(
     rules: &Rules,
     answer: &AurPackage,
@@ -302,21 +296,17 @@ fn update(
     }
 }
 
-/// The most packages new to the machine one plan takes from the AUR, and
-/// the longest chain of them. Far more than real packages need: a chain
-/// that reaches either is more likely a loop in the AUR, or a package
-/// someone got wrong, than what an update wants.
+/// The most packages new to the machine one plan takes from the AUR, and the
+/// longest chain of them. Real packages need far fewer: more is likely a loop
+/// in the AUR, or a package someone got wrong.
 const MOST_NEW: usize = 50;
 const DEEPEST: usize = 10;
 
-/// Adds to `found` what its updates need that nothing installed or
-/// installing provides, no repository has and the AUR does, new to the
-/// machine, and in turn what those need. Each waits until it can be
-/// trusted, unless `local` has a person's approval of it. A name no AUR
-/// package has is looked for among what AUR packages provide. What the
-/// AUR does not answer is left to the repositories, and waits as missing
-/// there; should the AUR not answer at all, what needed it waits for the
-/// next check.
+/// Adds to `found` the packages new to the machine that its updates need from
+/// the AUR, and in turn what those need. Each waits until it can be trusted,
+/// unless `local` has a person's approval of it. What the AUR does not have is
+/// left to the repositories, and waits as missing there; should the AUR not
+/// answer at all, what needed it waits for the next check.
 fn add_new_dependencies(
     found: &mut Found,
     pending: &Pending,
@@ -430,11 +420,8 @@ fn candidates(
 
 /// The package among `candidates` that meets every one of `needs`, and the
 /// others that would too. Of several, the one most voted for is taken, then
-/// the most popular, then the first by name. By name alone, as paru and
-/// pamac take the first they list when no one answers, a name registered
-/// to sort first would be chosen, and install by itself once it has waited.
-/// The others are named in why it waits, and installing one of them in its
-/// place settles it.
+/// the most popular: by name alone, one registered to sort first would be
+/// chosen, and install by itself once it has waited.
 fn choose<'c>(
     candidates: &'c [AurPackage],
     needs: &[Need],
@@ -536,12 +523,9 @@ fn unmet(
     unmet
 }
 
-/// Why a build of `kept` from the AUR waits, if it does: no one maintains
-/// it, or someone maintains it who did not with the version installed, or
-/// the record of who did was lost, and it has not waited long enough since
-/// that was first seen, or its build since it was pushed; or those who
-/// maintain it now are on probation, and its build has not waited long
-/// enough since it was pushed; or, once waited, it is flagged.
+/// Why a build of `kept` from the AUR waits, if it does: no one maintains it,
+/// who does has changed or the record of who did was lost, those who maintain
+/// it are on probation, or, once it has waited, it is flagged.
 fn vetting(
     kept: &Kept,
     answer: &AurPackage,
@@ -587,11 +571,10 @@ fn vetting(
     )
 }
 
-/// The record of a package the AUR's `answer` describes, with `version`
-/// installed, not recorded before: on probation from `now`, and, when the
-/// record was `lost`, waiting from now too. Nothing tells a package first
-/// seen from one whose record was deleted, so each new build of it waits
-/// from when it was pushed; one already out that long installs.
+/// The record of a package not recorded before: on probation from `now`, and,
+/// when the record was `lost`, waiting from now too. Nothing tells a package
+/// first seen from one whose record was deleted, so each new build of it waits
+/// from when it was pushed.
 fn first_seen(answer: &AurPackage, version: &str, lost: bool, now: i64) -> Seen {
     Seen {
         probation: Some(now),
@@ -669,9 +652,6 @@ impl<'p, M: PackageManager> Checks<'p, M> {
         }
     }
 
-    /// Why `kept` needs building again, if it does: a library installing
-    /// drops what it needs, it links one nothing installed provides, or its
-    /// files are for another version of a language.
     fn rebuild(&self, kept: &Kept) -> Option<Rebuild> {
         broken(kept, &self.dropped, self.manager)
             .or_else(|| self.unresolved(kept))
@@ -710,7 +690,6 @@ impl<'p, M: PackageManager> Checks<'p, M> {
     }
 }
 
-/// The sonames the libraries offered drop.
 fn dropped(offers: &[Offer]) -> Vec<Dropped<'_>> {
     offers
         .iter()

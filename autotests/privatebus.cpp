@@ -9,8 +9,8 @@ using namespace Qt::StringLiterals;
 
 namespace
 {
-// A session bus's policy with no service folders: anyone may own any name
-// and call anything, and nothing is started on demand.
+// A session bus's policy, with no service folders, so that nothing is started
+// on demand.
 constexpr auto config = R"(<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
  "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
 <busconfig>

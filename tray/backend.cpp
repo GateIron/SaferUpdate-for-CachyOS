@@ -48,9 +48,9 @@ Backend::Backend(const QDBusConnection &system, const QDBusConnection &session, 
     connect(&m_soon, &QTimer::timeout, this, &Backend::checkIfNeeded);
 }
 
-// Checks when there is no plan to show. What runs may leave one, or go on
-// with another step, as the scheduled update does once it has updated
-// SaferUpdate: only once it has been over for a while is there none to come.
+// What runs may leave a plan, or go on with another step, as the scheduled
+// update does once it has updated SaferUpdate: only once it has been over for
+// a while is there none to come.
 void Backend::checkIfNeeded()
 {
     if (m_plan->complete() || !m_client->settingsProblem().isEmpty()) {

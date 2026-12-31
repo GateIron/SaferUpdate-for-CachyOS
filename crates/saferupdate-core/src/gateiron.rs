@@ -2,14 +2,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Temporary: GateIron's own packages, updated from their newest release on
-//! GitHub until they are on the AUR, when this module goes, with the rules'
+//! GitHub until they are on the AUR. This module goes then, with the rules'
 //! `[gateiron]` and what reads them.
 //!
-//! A release newer than the package installed is downloaded, and counts
-//! only when it is signed by one of the keys the rules give, as gpgv finds
-//! against those keys alone. Its package is then an update built
-//! elsewhere: it waits with what it is built on, and installs with the rest
-//! of the update, in the same transaction, checked against the plan.
+//! A release counts only when it is signed by one of the keys the rules give.
+//! It then installs with the rest of the update, in the same transaction,
+//! checked against the plan.
 
 use crate::plan::{Built, ForeignChange, ForeignUpdate, HoldReason, Origin, Unsigned};
 use crate::planner::{Kept, PackageManager, Pending};
@@ -29,7 +27,6 @@ const GPGV: &str = "/usr/bin/gpgv";
 /// SaferUpdate's own package.
 pub(crate) const OWN: &str = "saferupdate";
 
-/// The updates from GateIron's releases, and what could not be checked.
 #[derive(Default)]
 pub(crate) struct Found {
     pub updates: Vec<ForeignUpdate>,
@@ -39,8 +36,6 @@ pub(crate) struct Found {
     pub warnings: Vec<String>,
 }
 
-/// The updates to GateIron's packages that `pending` keeps, from their
-/// newest releases.
 pub(crate) fn updates(
     pending: &Pending,
     manager: &impl PackageManager,
@@ -71,14 +66,10 @@ pub(crate) fn updates(
     found
 }
 
-/// The update to `kept` from its newest release, whose file is at the
-/// address `latest` redirects to, when that is newer; with what keeps the
-/// release from counting as signed, if anything. Nothing is downloaded
-/// that could not count.
-///
-/// # Errors
-///
-/// What could not be checked, as a warning.
+/// The update to `kept` from its newest release, whose file is at the address
+/// `latest` redirects to, when that is newer; with what keeps the release from
+/// counting as signed, if anything. The error is a warning for a person to
+/// read.
 fn update(
     kept: &Kept,
     latest: &str,
@@ -95,11 +86,8 @@ fn update(
 }
 
 /// The newest release of the package `name`, when it is newer than the
-/// `installed` version and the rules list the package.
-///
-/// # Errors
-///
-/// What could not be checked, for a person to read.
+/// `installed` version and the rules list the package. The error is for a
+/// person to read.
 pub(crate) fn newer(
     name: &str,
     installed: &str,
@@ -134,14 +122,11 @@ fn unreadable(name: &str, unavailable: &Unavailable) -> String {
     )
 }
 
-/// The update from the `installed` version of the package `name` to
-/// `release`, downloaded, with what keeps the release from counting as
-/// signed, if anything: `signed_files` when pacman refuses a file its own
-/// keyring does not vouch for. Nothing is downloaded that could not count.
-///
-/// # Errors
-///
-/// What could not be checked, for a person to read.
+/// The update from the `installed` version of the package `name` to `release`,
+/// downloaded, with what keeps the release from counting as signed, if
+/// anything: `signed_files` when pacman refuses a file its own keyring does
+/// not vouch for. Nothing is downloaded that could not count. The error is for
+/// a person to read.
 pub(crate) fn released(
     name: &str,
     installed: &str,
@@ -217,9 +202,8 @@ pub(crate) fn released(
     Ok((update, None))
 }
 
-/// Whether `signature` is a good signature of `file` by one of `keys`, as
-/// gpgv, which trusts every key in the keyring it is given and no other,
-/// finds it.
+/// Whether `signature` is a good signature of `file` by one of `keys`: gpgv
+/// trusts every key in the keyring it is given, and no other.
 fn gpgv(keys: &[u8], signature: &Path, file: &Path) -> io::Result<bool> {
     let home = tempfile::tempdir()?;
     let keyring = home.path().join("keyring.gpg");

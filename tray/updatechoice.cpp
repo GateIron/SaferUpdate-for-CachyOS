@@ -69,16 +69,15 @@ QString shown(const QList<UpdateChoice::Update> &packages)
     return all.join(u'\n');
 }
 
-// What updates download, in bytes.
+// In bytes.
 struct Download {
-    // What is not downloaded yet.
     qint64 left = 0;
-    // All of it, downloaded or not.
+    // Downloaded or not.
     qint64 size = 0;
     // Whether every update says how much it is.
     bool known = true;
 
-    // What a person sees of it, or 0 when it is not known.
+    // 0 when it is not known.
     qint64 shown() const
     {
         return left > 0 ? left : known ? size : 0;
@@ -142,7 +141,6 @@ QList<int> inOrder(const QList<Item> &items, bool bySize, bool reversed, const s
     return order;
 }
 
-// A list that stays a line or two long, however many there are.
 QString shortList(QStringList names)
 {
     constexpr int most = 4;
@@ -675,7 +673,7 @@ QSet<QString> UpdateChoice::differing(const QList<Choice> &choices, int update)
     return names;
 }
 
-// The builds of an update in a category, by when their waits end.
+// In the order their waits end.
 QList<int> UpdateChoice::buildsIn(Category category, int choice) const
 {
     const int update = m_choices.at(choice).update;
@@ -917,7 +915,6 @@ QList<UpdateChoice::Row> UpdateChoice::allRows() const
     return rows;
 }
 
-// The rows under row as they are while it is open.
 QList<UpdateChoice::Row> UpdateChoice::rowsUnder(const Row &row) const
 {
     QList<Row> under;

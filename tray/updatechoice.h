@@ -12,12 +12,11 @@
 #include <array>
 #include <functional>
 
-// The plan's updates as a person chooses among them: what SaferUpdate
-// recommends, until they change it. The rows are the categories with
-// anything in them, and under each that is open its choices: an update, or a
-// set of them that install together, and under a set that is open its
-// packages. What a choice needs is chosen with it, and what needs it is
-// cleared with it.
+// The plan's updates as a person chooses among them. The rows are the
+// categories with anything in them, and under each that is open its choices:
+// an update, or a set of them that install together, and under a set that is
+// open its packages. What a choice needs is chosen with it, and what needs it
+// is cleared with it.
 class UpdateChoice : public QAbstractListModel
 {
     Q_OBJECT
@@ -25,12 +24,11 @@ class UpdateChoice : public QAbstractListModel
     QML_UNCREATABLE("Read from the plan")
 
     Q_PROPERTY(int count READ rowCount NOTIFY rowsChanged)
-    // In each category the largest download first, not by name, and either
-    // of them the other way around.
+    // In each category, the largest download first rather than by name.
     Q_PROPERTY(bool bySize READ bySize WRITE setBySize NOTIFY orderChanged)
     Q_PROPERTY(bool reversed READ reversed WRITE setReversed NOTIFY orderChanged)
     Q_PROPERTY(Qt::CheckState checkState READ checkState NOTIFY selectionChanged)
-    // In packages, what is chosen and what could be.
+    // Counted in packages.
     Q_PROPERTY(int selectedCount READ selectedCount NOTIFY selectionChanged)
     Q_PROPERTY(int selectableCount READ selectableCount NOTIFY selectionChanged)
     // Exactly what SaferUpdate would install by itself is chosen.
@@ -66,10 +64,9 @@ public:
         // Under the title, as rich text: how much of a category is chosen,
         // or a line for each reason a choice waits.
         DetailRole,
-        // How much it downloads, or empty when that is not known.
+        // Empty when it is not known.
         SizeRole,
         CheckStateRole,
-        // Whether it can be chosen.
         SelectableRole,
         // How many packages are in it, when it opens to list them, or 0.
         MembersRole,
@@ -133,14 +130,11 @@ public:
     // none to what is recommended.
     Q_INVOKABLE void toggle(int row);
     Q_INVOKABLE void toggleAll();
-    // Opens or closes a row that lists what is in it.
     Q_INVOKABLE void toggleOpen(int row);
 
-    // What is chosen, as the service's Install takes it.
+    // As the service's Install takes it.
     Q_INVOKABLE QString picked() const;
-    // The same, of only the validated.
     Q_INVOKABLE QString pickedValidated() const;
-    // Every category and what is in it, as plain text.
     Q_INVOKABLE QString text() const;
 
 Q_SIGNALS:
@@ -171,7 +165,6 @@ private:
         QList<QSet<int>> needs;
         bool installs = false;
         bool selectable = false;
-        // Has a build older than the one offered.
         bool older = false;
         // The builds of the same update have the same number, and an update
         // of one build none.
@@ -215,7 +208,7 @@ private:
     // Whether what installs by itself comes first, then the build offered,
     // then the soonest.
     bool better(int one, int other) const;
-    // How many packages choices have, each counted once.
+    // Counts each package once.
     int packagesIn(const Selection &choices) const;
     int total(const Selection &choices, const std::function<int(const Choice &)> &count) const;
 

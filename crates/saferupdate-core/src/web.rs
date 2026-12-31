@@ -1,14 +1,8 @@
 // SPDX-FileCopyrightText: 2026 GateIron, LLC
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The sources, read live over HTTPS: CachyOS's kernel tracker through
-//! GitHub's REST API, CachyOS's archive through its directory listings, the
-//! AUR through its RPC interface, the news through its RSS feeds, and
-//! GateIron's releases through GitHub's redirects; and the machine's
-//! hardware. Each answer is read once a run. The tracker's pages
-//! can be kept between runs, and are then used again while they are as
-//! fresh as the rules ask, and after that asked for again only if they
-//! changed.
+//! The sources, read live over HTTPS, and the machine's hardware.
+//! [`Web::keeping_in`] says what is kept between runs.
 
 mod flaws;
 mod reports;
@@ -44,23 +38,20 @@ const USER_AGENT: &str = concat!("saferupdate/", env!("CARGO_PKG_VERSION"));
 /// so a tracker with more counts as unreadable.
 const MAX_ISSUE_PAGES: usize = 10;
 
-/// The most read of any other answer; the largest, a page of 100 issues,
-/// is well under 1 MiB. The answers are read as root.
+/// The most bytes read of any other answer; the largest, a page of 100 issues,
+/// is well under 1 MiB.
 const MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
 
 const MAX_REDIRECTS: usize = 5;
 
-/// The most read of a package from a release, far more than GateIron's
-/// need.
+/// The most bytes read of a package from a release.
 const MAX_PACKAGE_BYTES: usize = 256 * 1024 * 1024;
 
-/// The longest a request may take.
 const TIMEOUT: Duration = Duration::from_secs(60);
 
-/// The longest a package from a release may take to download.
 const PACKAGE_TIMEOUT: Duration = Duration::from_secs(600);
 
-/// The most read of a news item's page; CachyOS's run to 50 KiB.
+/// The most bytes read of a news item's page; CachyOS's run to 50 KiB.
 const MAX_PAGE_BYTES: usize = 1024 * 1024;
 
 /// The longest a news item's page may take, which a plan waits for.
@@ -73,7 +64,6 @@ const SRCINFO_TIMEOUT: Duration = Duration::from_secs(10);
 /// asking, in seconds: a post edited in its window is seen the next day.
 const PAGE_FRESH_FOR: i64 = 24 * 3600;
 
-/// GitHub's REST API, where the tracker is read and its pages lead.
 const GITHUB_API: &str = "https://api.github.com/";
 
 /// What GitHub's REST API asks to be sent.
@@ -82,13 +72,13 @@ const GITHUB_HEADERS: [&str; 2] = [
     "X-GitHub-Api-Version: 2022-11-28",
 ];
 
-/// The longest GitHub is not asked when it stops answering: its limits
-/// reset within the hour, and a longer wait, kept between runs, could keep
-/// a report unread for days.
+/// The longest GitHub is left unasked when it stops answering, in seconds: its
+/// limits reset within the hour, and a longer wait, kept between runs, could
+/// keep a report unread for days.
 const LONGEST_LIMIT: i64 = 3_600;
 
-/// How long GitHub is not asked after it refuses without saying how long:
-/// at least a minute, as it documents.
+/// How long GitHub is left unasked after it refuses without saying how long,
+/// in seconds: at least a minute, as it documents.
 const UNNAMED_LIMIT: i64 = 60;
 
 /// The sources the rules read, live.
@@ -101,7 +91,7 @@ pub struct Web {
     news: Feeds,
     hardware: Sysfs,
     releases: GitHubReleases,
-    /// The releases read instead of those, if any.
+    /// The releases read in place of those, if any.
     given: Option<GivenReleases>,
 }
 
@@ -166,7 +156,7 @@ impl Web {
     }
 
     /// Reads GateIron's releases from `dir`, when one is given, in place of
-    /// GitHub: each file as `DIR/TAG/FILE`, with its signature beside it as
+    /// GitHub: each file as `DIR/TAG/FILE`, its signature beside it as
     /// `FILE.signature`.
     #[must_use]
     pub fn with_releases_in(mut self, dir: Option<&Path>) -> Self {
@@ -174,11 +164,8 @@ impl Web {
         self
     }
 
-    /// Keeps the tracker's pages, the reports' and the flaws known in `dir` between runs, so that they are
-    /// used again while fresh, and a page is sent again only when it has
-    /// changed; keeps there the news items' pages, which are sent again only
-    /// when they have changed; and keeps there what GateIron's releases
-    /// download, so that each downloads once.
+    /// Keeps in `dir`, between runs, the tracker's pages, the reports, the
+    /// flaws, the news items' pages and the releases downloaded.
     #[must_use]
     pub fn keeping_in(mut self, dir: &Path) -> Self {
         self.tracker.kept = Some(dir.join("tracker.json"));
@@ -206,7 +193,8 @@ impl Web {
         }
     }
 
-    /// What could not be read.
+    /// What could not be read, but for the reports and the flaws, whose
+    /// answers say what they miss.
     #[must_use]
     pub fn unavailable(&self) -> Vec<&Unavailable> {
         let tracker = self.tracker.read.iter();
@@ -272,7 +260,6 @@ impl Tracker for GitHubTracker {
 /// A list's pages as last sent, kept between runs.
 #[derive(Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct Pages<T> {
-    /// Each page by its address.
     by_address: BTreeMap<String, Page<T>>,
     /// When they were last read whole, in seconds since the Unix epoch.
     read_at: Option<i64>,
@@ -281,10 +268,8 @@ struct Pages<T> {
     limited_until: Option<i64>,
 }
 
-/// A page of a list of open issues.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct Page<T> {
-    /// The version GitHub gave it, to ask whether it has changed.
     etag: Option<String>,
     issues: Vec<T>,
     /// The next page's address.
@@ -308,11 +293,11 @@ impl<T: Clone + Default + Serialize + DeserializeOwned> Pages<T> {
         crate::atomic::write(path, &json, 0o644)
     }
 
-    /// Every open issue, from `first` and the pages after it, as of `now`:
-    /// the pages kept when they were read whole less than `fresh_for` ago,
-    /// otherwise each as `ask` gives it. `ask` asks for a page, giving the
-    /// version kept of it, if any, and returns none when it has not changed
-    /// since. Until GitHub answers again after it stops, it is not asked.
+    /// Every open issue, from `first` and the pages after it: as kept, when
+    /// they were read whole less than `fresh_for` before `now`, or else as
+    /// `ask` gives them. `ask` is given a page's address and the version kept
+    /// of it, if any, and returns none when it has not changed since. Once
+    /// GitHub stops answering, it is not asked until it said it would again.
     fn open_issues(
         &mut self,
         first: &str,
@@ -384,9 +369,8 @@ impl<T: Clone + Default + Serialize + DeserializeOwned> Pages<T> {
         next.is_none().then_some(issues)
     }
 
-    /// Every open issue from `first`, asked for through `http` with
-    /// `headers` as [`Self::open_issues`] says, each page read by `parse`.
-    /// The pages after the first are on the same `api`.
+    /// Every open issue from `first`, as [`Self::open_issues`] says. The pages
+    /// after the first must be on the same `api`.
     fn read(
         &mut self,
         first: &str,
@@ -479,14 +463,13 @@ impl Archive for CachyArchive {
     }
 }
 
-/// The AUR's RPC interface, asked for every package at once: the AUR
-/// allows a few thousand requests a day from one address. Each question is
-/// asked afresh, since one asked again is asked to see what changed.
+/// The AUR's RPC interface, asked for every package at once: the AUR allows a
+/// few thousand requests a day from one address. Each question is asked
+/// afresh, since one asked again is asked to see what changed.
 struct AurRpc {
     url: String,
     /// The AUR's web address.
     web: String,
-    /// What reads from it.
     pages: Http,
     http: Http,
     /// Why it could not be read, the last time it could not.
@@ -522,8 +505,8 @@ impl Aur for AurRpc {
         self.noting(answer)
     }
 
-    /// Asks the AUR's search by what packages provide, whose answer names
-    /// them without what they depend on, then asks for those.
+    /// The search's answer leaves out what the packages it finds depend on, so
+    /// they are asked for again by name.
     fn providers(&mut self, name: &str) -> Result<Vec<AurPackage>, Unavailable> {
         let url = format!("{}/search/{}?by=provides", self.url, percent_encode(name));
         let found = self
@@ -568,9 +551,9 @@ impl Aur for AurRpc {
     }
 }
 
-/// The packages in an answer of the AUR's RPC interface of type `kind`,
-/// which gives their number too: a package missing from it is taken as gone
-/// from the AUR, so one that came in part is an error.
+/// The packages in an answer of type `kind` from the AUR's RPC interface. One
+/// that came in part is an error: a package missing from it is taken as gone
+/// from the AUR.
 fn parse_aur_answer(body: &[u8], kind: &str) -> Result<Vec<AurPackage>, String> {
     #[derive(Deserialize)]
     struct Answer {
@@ -598,7 +581,6 @@ fn parse_aur_answer(body: &[u8], kind: &str) -> Result<Vec<AurPackage>, String> 
     }
 }
 
-/// A form value with everything but unreserved characters escaped.
 pub(crate) fn percent_encode(text: &str) -> String {
     text.bytes()
         .map(|byte| match byte {
@@ -610,7 +592,7 @@ pub(crate) fn percent_encode(text: &str) -> String {
         .collect()
 }
 
-/// GateIron's releases on GitHub, read through the redirect GitHub answers
+/// GateIron's releases, read through the redirect GitHub answers
 /// `releases/latest/download/` with. Temporary, with [`Releases`].
 struct GitHubReleases {
     /// For where `releases/latest` leads.
@@ -661,8 +643,8 @@ impl Releases for GitHubReleases {
 
 impl GitHubReleases {
     /// Downloads `release`'s file, unless it is kept already, and its
-    /// signature afresh, as `DIR/TAG/FILE` and `FILE.signature` beside it,
-    /// and forgets the other releases of the file.
+    /// signature afresh, as `DIR/TAG/FILE` and `FILE.signature`, and forgets
+    /// the other releases of the file.
     fn fetch(&mut self, release: &Release) -> Result<Downloaded, Unavailable> {
         let failed = |error: io::Error| Unavailable::new(&release.url, error);
         let (_, name) = release
@@ -738,8 +720,7 @@ impl Releases for GivenReleases {
     }
 }
 
-/// Removes what is kept in `dir` of releases of the file `name` other than
-/// `tag`.
+/// Removes every release of the file `name` kept in `dir` but `tag`.
 fn forget_other_releases(dir: &Path, tag: &str, name: &str) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
@@ -752,17 +733,13 @@ fn forget_other_releases(dir: &Path, tag: &str, name: &str) {
         for file in [name.to_owned(), format!("{name}.signature")] {
             let _ = fs::remove_file(release.join(file));
         }
-        // Left while it keeps another package's release.
+        // Fails while it keeps another package's release.
         let _ = fs::remove_dir(&release);
     }
 }
 
-/// News feeds, in RSS, and their items' pages.
-///
-/// A page is used as kept while it is fresh, or while the server says it
-/// has not changed since; one kept with no version is fresh for
-/// [`PAGE_FRESH_FOR`]. The pages asked for in a run are kept for the next,
-/// and no others.
+/// News feeds, in RSS, and their items' pages. The pages asked for in a run
+/// are kept for the next, and no others.
 struct Feeds {
     http: Http,
     read: HashMap<String, Result<Vec<NewsItem>, Unavailable>>,
@@ -775,10 +752,8 @@ struct Feeds {
     texts: BTreeMap<String, Result<KeptPage, Unavailable>>,
 }
 
-/// A news item's page as last sent.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct KeptPage {
-    /// The version the server gave it, to ask whether it has changed.
     etag: Option<String>,
     /// When it was sent, in seconds since the Unix epoch.
     sent: i64,
@@ -821,9 +796,10 @@ impl News for Feeds {
 }
 
 impl KeptPage {
-    /// The page at `url` at `now`: `kept` while it is fresh, or when `ask`,
-    /// given the headers that ask whether it has changed, says it has not;
-    /// otherwise as `ask` gives it, its tags left out.
+    /// The page at `url`, its tags left out: `kept` while it is fresh, or when
+    /// `ask`, given the headers that ask whether it has changed, returns none;
+    /// otherwise as `ask` gives it. One kept with its version is always asked
+    /// about.
     fn read(
         url: &str,
         kept: Option<Self>,
@@ -867,7 +843,6 @@ impl Drop for Feeds {
 }
 
 impl Feeds {
-    /// Writes the pages read in this run to `path`.
     fn keep(&self, path: &Path) -> io::Result<()> {
         let pages: BTreeMap<&String, &KeptPage> = self
             .texts
@@ -882,8 +857,8 @@ impl Feeds {
     }
 }
 
-/// The items of an RSS feed. An item with no date is left out, since it
-/// cannot be told recent.
+/// The items of an RSS feed. One with no date is left out, since it cannot be
+/// told recent.
 fn parse_rss(xml: &str) -> Result<Vec<NewsItem>, roxmltree::Error> {
     let document = roxmltree::Document::parse(xml)?;
     let parser = jiff::fmt::rfc2822::DateTimeParser::new();
@@ -913,7 +888,7 @@ fn parse_rss(xml: &str) -> Result<Vec<NewsItem>, roxmltree::Error> {
         .collect())
 }
 
-/// HTML as text, its tags left out.
+/// HTML as text, a space in place of each tag.
 fn without_tags(html: &str) -> String {
     let mut text = String::with_capacity(html.len());
     let mut in_tag = false;
@@ -934,19 +909,17 @@ fn without_tags(html: &str) -> String {
 /// A package file in a directory listing.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Listed {
-    /// The link to it, as the listing gives it.
+    /// As the listing gives it, `%XX` escapes and all.
     href: String,
-    /// Its name.
     file: String,
     /// When it was put there, in seconds since the Unix epoch.
     date: i64,
-    /// Bytes it has, as closely as the listing says.
+    /// In bytes, as closely as the listing says.
     size: Option<u64>,
 }
 
 impl Listed {
-    /// A package file listed with a link and a date in UTC, as
-    /// `2026-Dec-16 14:18`, and a size, as `151.4 MiB`.
+    /// `date` is in UTC, as `2026-Dec-16 14:18`, and `size` as `151.4 MiB`.
     fn new(href: &str, size: &str, date: &str) -> Option<Self> {
         let file = percent_decode(href)?;
         uncompressed(&file)?;
@@ -981,8 +954,7 @@ fn listed_size(size: &str) -> Option<u64> {
 }
 
 /// The package files in a listing by nginx's fancyindex module, which
-/// CachyOS's archive uses: a table row for each, its date in a cell of its
-/// own.
+/// CachyOS's archive uses.
 fn fancy_listing(html: &str) -> Vec<Listed> {
     html.split("<td colspan=\"2\" class=\"link\"><a href=\"")
         .skip(1)
@@ -999,8 +971,8 @@ fn fancy_listing(html: &str) -> Vec<Listed> {
         .collect()
 }
 
-/// A package file's name without `.pkg.tar.zst`, or none for any other file,
-/// a signature included.
+/// A package file's name without `.pkg.tar.*`, or none for any other file, a
+/// signature included.
 fn uncompressed(file: &str) -> Option<&str> {
     let (name, compression) = file.split_once(".pkg.tar.")?;
     (compression != "sig" && !compression.contains('.')).then_some(name)
@@ -1018,7 +990,6 @@ fn version_of(file: &str, package: &str) -> Option<String> {
     (!pkgver.is_empty() && !pkgver.contains('-')).then(|| format!("{pkgver}-{pkgrel}"))
 }
 
-/// A link with its `%XX` escapes decoded.
 fn percent_decode(text: &str) -> Option<String> {
     let mut bytes = Vec::with_capacity(text.len());
     let mut rest = text.as_bytes();
@@ -1111,10 +1082,10 @@ impl PkgInfo {
     }
 }
 
-/// Reads a package file's `.PKGINFO` from its bytes as they arrive, so that
-/// no more of the file is fetched than comes before it. makepkg puts it
-/// after `.BUILDINFO` and `.MTREE`, and a kernel's `.MTREE`, gzipped
-/// already, is over 350 KiB that zstd cannot make smaller.
+/// Reads a package file's `.PKGINFO` from its bytes as they arrive, so that no
+/// more of the file is fetched than comes before it. makepkg puts it after
+/// `.BUILDINFO` and `.MTREE`, and a kernel's `.MTREE` is over 350 KiB
+/// compressed.
 pub struct PkgInfoReader {
     decoder: zstd::stream::raw::Decoder<'static>,
     read: usize,
@@ -1227,14 +1198,11 @@ fn next_link(header: &str) -> Option<String> {
     })
 }
 
-/// An HTTP client for plain requests, through libcurl.
 struct Http {
     easy: Easy,
     /// A form to send with the next requests, which are then posts.
     form: Option<String>,
-    /// The longest a request may take.
     timeout: Duration,
-    /// The most of an answer read.
     max_body: usize,
 }
 
@@ -1249,31 +1217,24 @@ impl Default for Http {
     }
 }
 
-/// What a request returned.
 struct Response {
     body: Vec<u8>,
     /// The next page, when the server paginates.
     next: Option<String>,
-    /// The version of the answer, to ask later whether it has changed.
     etag: Option<String>,
 }
 
-/// What one request returned.
 enum Fetched {
     /// The answer, given to the sink.
     Response {
         next: Option<String>,
         etag: Option<String>,
     },
-    /// Nothing has changed since the version named.
     NotModified,
-    /// Another address to ask.
     Redirect(String),
 }
 
-/// Why a request returned nothing.
 enum Failure {
-    /// The server has nothing at that address.
     NotFound,
     /// The server answers no more until this moment, in seconds since the
     /// Unix epoch.
@@ -1301,7 +1262,6 @@ impl Failure {
     }
 }
 
-/// The headers of a response that are read.
 #[derive(Default)]
 struct Headers {
     status: u32,
@@ -1317,7 +1277,7 @@ struct Headers {
 }
 
 impl Headers {
-    /// Takes in one header line.
+    /// Takes in one header line; a status line starts a new response.
     fn read(&mut self, line: &str) {
         if let Some(code) = line.strip_prefix("HTTP/") {
             *self = Self {
@@ -1342,9 +1302,9 @@ impl Headers {
         }
     }
 
-    /// When the server answers again, if it answers no more for now: as
-    /// GitHub documents, after a 403 or 429, when it says, or else in a
-    /// minute; never more than an hour on.
+    /// When the server answers again, if it refuses for now with a 403 or 429:
+    /// when it says, or else in a minute, as GitHub documents, and never more
+    /// than an hour on.
     fn limited_until(&self, now: i64) -> Option<i64> {
         if !matches!(self.status, 403 | 429) {
             return None;
@@ -1364,7 +1324,6 @@ impl Http {
             .ok_or_else(|| Failure::unavailable(url, "unchanged, though not asked whether it was"))
     }
 
-    /// What `url` answers to `form`, sent as a form.
     fn post(&mut self, url: &str, form: &str) -> Result<Response, Failure> {
         self.form = Some(form.to_owned());
         let response = self.get(url, &[]);
@@ -1461,9 +1420,9 @@ impl Http {
     }
 
     /// Hands what is at `url` to `sink` as it arrives, until `sink` answers
-    /// false. With `range`, only that many bytes from the start are asked
-    /// for. Redirects are followed to HTTPS addresses only: libcurl's own
-    /// following would allow any protocol it was built with.
+    /// false. With `range`, only that many bytes from the start are asked for.
+    /// Redirects are followed here, to HTTPS addresses only: libcurl would
+    /// follow them to any protocol it was built with.
     fn request(
         &mut self,
         url: &str,
@@ -1512,14 +1471,14 @@ impl Http {
             easy.range(&format!("0-{}", range - 1))
                 .map_err(unavailable)?;
         }
-        // The headers of the response being read: a redirect's body is not
-        // the answer, so it does not reach the sink.
         let read = RefCell::new(Headers::default());
         let mut stopped = false;
         let performed = {
             let mut transfer = easy.transfer();
             transfer
                 .write_function(|data| {
+                    // A redirect's body is not the answer, so it does not
+                    // reach the sink.
                     if !(200..300).contains(&read.borrow().status) {
                         return Ok(data.len());
                     }
@@ -1645,7 +1604,6 @@ mod tests {
         assert_eq!(packages[0].maintainer, None);
     }
 
-    /// A package missing from an answer cut down would pass for one gone.
     #[test]
     fn an_answer_with_fewer_packages_than_it_says_is_an_error() {
         let short = br#"{"resultcount":2,"results":[],"type":"multiinfo","version":5}"#;
@@ -1715,7 +1673,6 @@ mod tests {
         );
     }
 
-    /// A tag parts words, as a browser shows it.
     #[test]
     fn a_news_page_is_asked_for_again_with_its_version_or_once_stale() {
         let sent = |etag: Option<&str>, html: &str| {
@@ -1811,7 +1768,6 @@ mod tests {
         assert_eq!(builds[0].size, Some(158_439_833));
     }
 
-    /// What SaferUpdate falls back on does not hang on how large it is.
     #[test]
     fn a_listing_without_sizes_gives_the_same_builds() {
         let without = fancy_listing(&FANCY.replace("class=\"size\"", "class=\"bytes\""));
@@ -1872,9 +1828,8 @@ mod tests {
         assert_eq!(percent_decode("bad%3"), None);
     }
 
-    /// Only titles are read: a body that names the build and says it does
-    /// not boot is dropped with the rest of the issue, and pull requests are
-    /// not issues.
+    /// Bodies are not read: one here names the build and says it does not
+    /// boot.
     #[test]
     fn issues_are_read_by_number_and_title_without_pull_requests() {
         assert_eq!(
@@ -2096,8 +2051,8 @@ mod tests {
             .collect()
     }
 
-    /// A package file as makepkg writes it: `.BUILDINFO`, then `.MTREE`, as
-    /// large as a kernel's, then `.PKGINFO`.
+    /// A package file as makepkg writes it, its `.MTREE` as large as a
+    /// kernel's.
     fn package(pkginfo: &str) -> Vec<u8> {
         let (mtree, modules) = (noise(400 * 1024), noise(1024 * 1024));
         let entries: [(&str, &[u8]); 4] = [
@@ -2199,7 +2154,6 @@ mod tests {
         assert!(taken <= PkgInfoReader::CAP + 16 * 1024);
     }
 
-    /// A few KiB of zstd can decompress to gigabytes.
     #[test]
     fn decompression_stops_at_the_cap() {
         let mut archive = tar::Builder::new(Vec::new());
@@ -2220,7 +2174,6 @@ mod tests {
         assert!(reader.archive.len() <= PkgInfoReader::CAP + 1);
     }
 
-    /// An entry's size is whatever the file says.
     #[test]
     fn an_entry_too_big_to_skip_is_an_error() {
         let mut header = tar::Header::new_gnu();

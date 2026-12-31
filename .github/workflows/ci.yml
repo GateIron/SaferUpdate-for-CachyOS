@@ -12,10 +12,10 @@ on:
 permissions:
   contents: read
 
-# On a pull request, a newer push cancels the run before it. On main, every
-# commit's run finishes, because a release has to be a commit with CI green.
-# So each run on main gets a group of its own: within a group, a waiting run
-# is cancelled by the next one queued, whatever cancel-in-progress says.
+# On a pull request, a newer push cancels the run before it. On main every
+# commit's run finishes, because a release has to be a commit with CI green:
+# each gets a group of its own, since the next run queued in a group cancels
+# the one waiting, whatever cancel-in-progress says.
 concurrency:
   group: ${{ github.workflow }}-${{ github.head_ref || github.run_id }}
   cancel-in-progress: true
@@ -25,8 +25,8 @@ jobs:
     runs-on: ubuntu-latest
     container: archlinux:latest
     timeout-minutes: 30
-    # The runner's disk has little room beside the container: these leave out
-    # what only a later build, or a debugger, would read.
+    # The runner's disk has little room beside the container: leave out what
+    # only a later build or a debugger would read.
     env:
       CARGO_INCREMENTAL: 0
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
@@ -74,8 +74,8 @@ jobs:
       - name: cargo deny
         run: cargo deny --locked check
 
-      # A deprecation stays a warning: on Arch's next Qt or KDE release it
-      # would otherwise turn main red one morning with nothing changed here.
+      # A deprecation stays a warning, or Arch's next Qt or KDE release would
+      # turn main red with nothing changed here.
       - name: Configure
         run: >-
           cmake -B build -G Ninja -DCMAKE_COMPILE_WARNING_AS_ERROR=ON
@@ -88,7 +88,6 @@ jobs:
       - name: clang-format
         run: cmake --build build --target clang-format && git diff --exit-code
 
-      # The window against a mock service, and its renders, offscreen.
       - name: ctest
         run: ctest --test-dir build --output-on-failure
 

@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 GateIron, LLC
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Which files of a package do nothing unless something uses it that says
-//! so: with nothing else in it, a package no other needs is not missed.
+//! Which files of a package matter only to packages that depend on it: one
+//! with no other files, and that no package needs, is not missed.
 
 /// Where such files are, with everything below.
 const DIRECTORIES: [&str; 13] = [
@@ -21,11 +21,10 @@ const DIRECTORIES: [&str; 13] = [
     "usr/share/pkgconfig/",
 ];
 
-/// Whether the file at `path`, relative to the root, is of a kind nothing
-/// uses but a package that depends on it: a shared library, or what it is
-/// built against, documentation, a licence or a translation. A directory
-/// counts as one. Avoid listing what must not be missed instead: a kind of
-/// file no one thought of would then go unasked.
+/// Whether the file at `path`, relative to the root, is of a kind nothing uses
+/// but a package that depends on it. A directory counts as one. Avoid listing
+/// what must not be missed instead: a kind of file no one thought of would
+/// then go unasked.
 pub(crate) fn is_passive(path: &str) -> bool {
     path.ends_with('/')
         || DIRECTORIES

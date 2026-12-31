@@ -32,7 +32,6 @@ use zbus::message::Header;
 use zbus::object_server::SignalEmitter;
 use zbus::{Connection, interface};
 
-/// Where the service finds the system and keeps its own state.
 pub struct Settings {
     pub target: Target,
     /// The administrator's changes to the rules, read at every call.
@@ -43,12 +42,10 @@ pub struct Settings {
 }
 
 impl Settings {
-    /// The rules as the files give them now.
     fn rules(&self) -> Result<Rules, saferupdate_core::Error> {
         Rules::with_overrides(&self.config).map(|rules| rules.counting_days_in(TimeZone::system()))
     }
 
-    /// What `rules` read from the web.
     fn web(&self, rules: &Rules) -> Web {
         Web::new(rules)
             .keeping_in(&self.target.cache_dir)
@@ -56,7 +53,6 @@ impl Settings {
     }
 }
 
-/// com.gateiron.SaferUpdate1.
 pub struct Service {
     settings: Arc<Settings>,
     lifetime: Lifetime,
@@ -385,8 +381,7 @@ impl Service {
         Ok(discarded?)
     }
 
-    /// Sets the administrator's settings aside, so that the shipped ones
-    /// apply: kept beside, not deleted, since someone wrote them.
+    /// Kept beside, not deleted, since someone wrote them.
     async fn revert_settings(
         &self,
         #[zbus(header)] header: Header<'_>,
@@ -521,11 +516,10 @@ impl Service {
         }
     }
 
-    /// The rules as the files give them now, read at each call so that a
-    /// file put right counts at once, and refused while they are not
-    /// valid. The shipped rules never stand in: a setting written to make
-    /// updates stricter would go unheeded. A change in why updates are
-    /// paused is told through `SettingsProblem`.
+    /// The rules, read at each call so that a file put right counts at once,
+    /// and refused while they are not valid. The shipped rules never stand in:
+    /// a setting written to make updates stricter would go unheeded. A change
+    /// in why updates are paused is told through `SettingsProblem`.
     async fn rules(&self, emitter: &SignalEmitter<'_>) -> Result<Rules, Error> {
         let settings = Arc::clone(&self.settings);
         let loaded = blocking::unblock(move || settings.rules()).await;
@@ -542,9 +536,8 @@ impl Service {
         loaded.map_err(|_| Error::Refused(problem))
     }
 
-    /// Keeps the record of a scheduled run refused for `why` before it
-    /// planned anything, so that the last run tells why nothing installed,
-    /// and gives the refusal.
+    /// Keeps the record of a scheduled run refused for `why` before it planned
+    /// anything, and gives the refusal.
     async fn refused_run(&self, why: String, emitter: &SignalEmitter<'_>) -> Error {
         let record = LastRun::refused(now(), why.clone());
         let path = self.settings.target.last_run();
@@ -604,9 +597,9 @@ impl Service {
     }
 
     /// Plans afresh once an update has ended, however it ended, so that what
-    /// is shown as left is never older than the update itself. An operation
-    /// of its own: the update's may have been cancelled. Should it fail, or
-    /// another operation have begun, the update ended all the same.
+    /// is shown as left is never older than the update. It is an operation of
+    /// its own, since the update's may have been cancelled. Its own failure is
+    /// only logged.
     async fn check_again(&self, emitter: &SignalEmitter<'_>) {
         let checked = async {
             let rules = self.rules(emitter).await?;
@@ -620,7 +613,6 @@ impl Service {
         }
     }
 
-    /// Plans, and keeps the plan for the `Plan` property.
     async fn make_plan(
         &self,
         operation: &Operation,
@@ -660,9 +652,9 @@ impl Service {
         Ok(plan)
     }
 
-    /// Installs SaferUpdate's newest release when there is one to install
-    /// by itself, and returns whether it did. What goes wrong keeps nothing
-    /// else from being done, so it is only told.
+    /// Installs SaferUpdate's newest release when there is one to install by
+    /// itself, and returns whether it did. What goes wrong is only told, so
+    /// that the rest is still done.
     ///
     /// # Errors
     ///
@@ -752,8 +744,7 @@ impl Service {
     }
 
     /// Plans and installs by `rules`, with what a person chose as `choosing`
-    /// tells the update, and keeps the record for the `LastRun` property.
-    /// The plan kept before no longer holds once anything installed.
+    /// tells the update, and keeps the record.
     async fn run<C>(
         &self,
         operation: &Operation,
@@ -772,8 +763,8 @@ impl Service {
         self.recorded(record, emitter).await
     }
 
-    /// Tells what the run whose `record` was kept changed, and how it
-    /// ended.
+    /// Tells what the run whose `record` was kept changed, and how it ended.
+    /// The plan kept before no longer holds once anything installed.
     async fn recorded(
         &self,
         record: LastRun,
@@ -810,8 +801,8 @@ impl Service {
         }
     }
 
-    /// The scheduled update: plans, counts down while anyone signed in may
-    /// postpone it, and installs.
+    /// Plans, counts down while anyone signed in may postpone it, and
+    /// installs.
     async fn scheduled(
         &self,
         operation: &Operation,
@@ -1005,7 +996,6 @@ async fn read_kept(path: PathBuf) -> String {
     blocking::unblock(move || fs::read_to_string(path).unwrap_or_default()).await
 }
 
-/// Sends `progress` out as the signal for it.
 async fn emit(emitter: &SignalEmitter<'_>, progress: Progress) -> zbus::Result<()> {
     match progress {
         Progress::Step(step) => match step_name(step) {
@@ -1040,7 +1030,6 @@ async fn emit(emitter: &SignalEmitter<'_>, progress: Progress) -> zbus::Result<(
     }
 }
 
-/// A step as the interface names it, if it names it.
 fn step_name(step: Step) -> Option<&'static str> {
     Some(match step {
         Step::Planning => "planning",

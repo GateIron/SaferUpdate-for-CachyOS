@@ -8,9 +8,9 @@
 #include <QDBusMessage>
 #include <QObject>
 
-// SaferUpdate's service as the tests want it, behind an adaptor generated
-// from the service's interface, so it offers exactly what the real one does.
-// The tests set what it holds and says, and read the calls it was sent.
+// SaferUpdate's service, behind an adaptor generated from its interface, so it
+// offers exactly what the real one does. The tests set what it holds and says,
+// and read the calls it was sent.
 class MockService : public QObject, protected QDBusContext
 {
     Q_OBJECT
@@ -77,7 +77,6 @@ public:
     Q_INVOKABLE void refuseNext(const QString &errorName);
 
 public Q_SLOTS:
-    // The interface's methods, which the adaptor calls.
     void Check();
     void Update(bool skip_wait);
     void Cancel();
@@ -98,7 +97,6 @@ public Q_SLOTS:
 Q_SIGNALS:
     void callsChanged();
 
-    // The interface's signals, which the adaptor relays.
     void StepStarted(const QString &step);
     void DownloadProgress(qulonglong bytes, qulonglong total_bytes, uint files, uint total_files, qulonglong bytes_per_second);
     void PackageProgress(const QString &name, uint done, uint total);

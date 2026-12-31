@@ -24,8 +24,8 @@ include(ECMFindQmlModule)
 include(ECMQmlModule)
 include(ECMSetupVersion)
 
-# One version for the whole project: the Cargo workspace's. Not in
-# project(VERSION), which takes only numbers and so no pre-release (0.2.0-rc.1).
+# The Cargo workspace's version. project(VERSION) takes only numbers, and so no
+# pre-release (0.2.0-rc.1).
 file(STRINGS Cargo.toml version_line REGEX "^version = \"[^\"]+\"$" LIMIT_COUNT 1)
 string(REGEX REPLACE "^version = \"([^\"]+)\"$" "\\1" version "${version_line}")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS Cargo.toml)

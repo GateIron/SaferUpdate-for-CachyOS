@@ -1,9 +1,7 @@
 // SPDX-FileCopyrightText: 2026 GateIron, LLC
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! What is checked before anything is downloaded or changed: that the
-//! system is not a snapshot started from the boot menu, that the battery
-//! will last, and that there is room for the update.
+//! What is checked before anything is downloaded or changed.
 
 use super::Refusal;
 use rustix::fs::{StatVfsMountFlags, statfs, statvfs};
@@ -13,8 +11,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// The snapshot this system was started from, if it was started from one,
-/// from the subvolume mounted as `/` in `mountinfo`: limine-snapper-sync
+/// The snapshot mounted as `/` in `mountinfo`, if one is: limine-snapper-sync
 /// boots a snapshot from `…/.snapshots/<number>/snapshot`. The kernel's
 /// command line says only what was asked for, not what was mounted.
 pub(super) fn booted_snapshot(mountinfo: &str) -> Option<u64> {
@@ -56,7 +53,6 @@ pub(super) fn low_battery(power_supplies: &Path, minimum: u8) -> Option<u8> {
         .filter(|&charge| charge < minimum)
 }
 
-/// The room an update needs, by where it needs it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Room {
     needs: Vec<(PathBuf, u64)>,
@@ -65,8 +61,6 @@ pub(super) struct Room {
 }
 
 impl Room {
-    /// Room where a btrfs filesystem keeps `unallocated` bytes left to
-    /// allocate.
     pub(super) fn new(unallocated: u64) -> Self {
         Self {
             needs: Vec::new(),
@@ -74,14 +68,13 @@ impl Room {
         }
     }
 
-    /// `bytes` more are needed where `path` is.
     pub(super) fn need(&mut self, path: &Path, bytes: u64) {
         self.needs.push((path.to_owned(), bytes));
     }
 
-    /// Refuses when a filesystem has less room than everything needed on
-    /// it, or one that needs any is read-only, or is btrfs with too little
-    /// left to allocate. Needs on the same filesystem add up.
+    /// Refuses when a filesystem has too little room, is read-only and needs
+    /// any, or is btrfs with too little left to allocate. Needs on the same
+    /// filesystem add up.
     pub(super) fn check(&self) -> Result<(), Refusal> {
         let mut by_device: BTreeMap<u64, (PathBuf, u64)> = BTreeMap::new();
         for (path, bytes) in &self.needs {
@@ -180,7 +173,6 @@ pub(super) fn boot_images(boot: &Path, kernels: &[String]) -> u64 {
     bytes
 }
 
-/// The kernel a boot image is for, by its name.
 fn image_kernel(file: &str) -> Option<&str> {
     let kernel = file.strip_prefix("vmlinuz-").or_else(|| {
         let image = file.strip_prefix("initramfs-")?;

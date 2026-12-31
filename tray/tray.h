@@ -9,8 +9,6 @@ class Backend;
 class KStatusNotifierItem;
 class QAction;
 
-// The icon in the system tray: where updating stands, and a menu to open
-// the window, check and update.
 class Tray : public QObject
 {
     Q_OBJECT

@@ -5,17 +5,16 @@
 //! `data/rules.toml`, and the administrator's changes to them in
 //! `/etc/saferupdate.conf`.
 //!
-//! The rules decide in steps. The boot rule, then the release rule, name
-//! the packages that wait on their own account, the first reason given for
-//! a package standing. If one of them holds everything, everything waits
-//! and the rules are done. Otherwise what waits with them is added until
-//! nothing more does, and the boot packages that wait take together the
-//! newest builds that qualify and fit: the ones offered, when only another
-//! package held them back, or older ones from CachyOS's archive. Foreign
-//! packages are judged last, on what waits once the package manager has
-//! settled the upgrade. A news item that asks for manual steps, until it is
-//! acknowledged, holds everything, foreign packages too. The rules decide
-//! only from what they are given, with the clock passed in.
+//! An unread news item that asks for manual steps holds everything. Otherwise
+//! the NVIDIA, boot, release and report rules name, in that order, the packages
+//! that wait on their own account. The first reason given for a package stands,
+//! but a security fix can end or shorten a wait for time, and a report counts
+//! over one. If one of those packages holds everything, the rules are done. If
+//! not, what waits with them is added until nothing more does, and the boot
+//! packages that wait take together the newest builds that qualify and fit, as
+//! `walkback` says. Foreign packages are judged last, on what waits once the
+//! package manager has settled the upgrade. The rules decide only from what
+//! they are given, with the clock passed in.
 
 mod boot;
 mod flaws;
@@ -57,9 +56,9 @@ use std::time::Duration;
 use std::{fs, io};
 use walkback::Known;
 
-/// The rules as shipped. The package installs a copy to read, which nothing
-/// here loads: the service is still running when it replaces its own package,
-/// and plans again at once, by rules that must be the ones it was built with.
+/// The rules as shipped. The copy the package installs is only to read: the
+/// service still runs when it replaces its own package, and plans again at
+/// once, by rules that must be the ones it was built with.
 const BUILT_IN: &str = include_str!("../../../../data/rules.toml");
 
 /// The rules that hold an update back.
@@ -77,8 +76,8 @@ pub struct Rules {
     checks: Checks,
     install: Install,
     schedule: Schedule,
-    /// The settings in the overrides that the rules do not know, as a
-    /// person finds each in the file.
+    /// The settings in the overrides that the rules do not know, each by its
+    /// place in the file.
     #[serde(skip)]
     unrecognized: Vec<String>,
     /// Where the days begin that waits end with, or none to count to the
@@ -87,57 +86,50 @@ pub struct Rules {
     zone: Option<TimeZone>,
 }
 
-/// How packages from the AUR update.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Aur {
-    /// The AUR's RPC interface, version 5, asked for package information
-    /// at `<rpc>/info` and for providers at `<rpc>/search/<name>`.
+    /// The AUR's RPC interface, version 5, asked for package information at
+    /// `<rpc>/info` and for providers at `<rpc>/search/<name>`.
     rpc: values::HttpsUrl,
-    /// Where each package's build is cloned from, as `<git>/<base>.git`.
+    /// Each package's build is cloned from `<git>/<base>.git`.
     git: values::HttpsUrl,
-    /// The longest a package's build may take, in minutes.
+    /// For one package's build.
     build_timeout_minutes: u64,
-    /// The longest all of a run's builds may take together, in minutes.
+    /// For all of a run's builds together.
     builds_timeout_minutes: u64,
-    /// The most memory a build may use, in MiB.
     build_memory_mib: u64,
-    /// The most processes and threads a build may run at once.
+    /// Processes and threads together.
     build_tasks: u32,
     /// The endings of names of packages built elsewhere.
     prebuilt_suffixes: Vec<String>,
-    /// Days a package waits after its maintainers change, or as one new to
-    /// the machine, before it installs by itself.
+    /// Days a package waits after its maintainers change, or as one new to the
+    /// machine.
     wait_days: u32,
-    /// Days after that change, or after it was first needed, during which
-    /// each new build waits `wait_days` from when it was pushed.
+    /// Days after that change, or after it was first needed, during which each
+    /// new build waits `wait_days` from when it was pushed.
     probation_days: u32,
 }
 
-/// GateIron's own packages, which update from their newest release on
-/// GitHub until they are on the AUR. Temporary: this goes with
-/// [`crate::gateiron`].
+/// GateIron's own packages, which update from their newest release on GitHub
+/// until they are on the AUR. Temporary: this goes with [`crate::gateiron`].
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct GateIron {
-    /// The keys their releases must be signed with.
     keys: values::PublicKeys,
     packages: Vec<Listed>,
 }
 
-/// One of GateIron's packages.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Listed {
     name: values::PackageName,
-    /// Where its newest release serves its package.
     url: values::LatestDownload,
 }
 
-/// What the builds from the AUR may take.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct BuildLimits {
-    /// Each package's build, all its steps together.
+    /// One package's, all its steps together.
     pub build: std::time::Duration,
     /// All of a run's builds together.
     pub run: std::time::Duration,
@@ -145,11 +137,10 @@ pub(crate) struct BuildLimits {
     pub tasks: u32,
 }
 
-/// What is checked before an update installs.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Checks {
-    /// On batteries, the least charge an update starts with, in percent.
+    /// The least charge an update starts with on batteries, in percent.
     min_battery: u8,
     /// Room the root keeps beyond what an update adds, in MiB.
     spare_root_mib: u64,
@@ -160,7 +151,6 @@ struct Checks {
     btrfs_unallocated_mib: u64,
 }
 
-/// How an update installs.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Install {
@@ -168,7 +158,6 @@ struct Install {
     keyrings: Vec<values::PackageName>,
 }
 
-/// How the scheduled update and the mirror ranking behave.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Schedule {
@@ -186,14 +175,11 @@ fn early_fix(name: &str, version: &str, flaw: &str) -> String {
     )
 }
 
-/// Who says what installs.
 #[derive(Clone, Copy)]
 pub(crate) enum Deciding<'p> {
-    /// The rules.
     Rules,
-    /// A person, who picked it, these archived builds, by name and version,
-    /// included. What holds everything back holds only itself then, and
-    /// what needs it.
+    /// A person, who picked it, and these archived builds, by name and version.
+    /// What holds everything back holds only itself then, and what needs it.
     Person(&'p BTreeSet<(String, String)>),
 }
 
@@ -206,15 +192,12 @@ impl Deciding<'_> {
     }
 }
 
-/// What the rules decide for an upgrade.
 pub(crate) struct Decisions {
-    /// The packages that wait, and why.
     pub holds: BTreeMap<String, HoldReason>,
     /// The archived builds that install in place of boot packages that wait.
     pub archived: Vec<Replacement>,
     /// The archived builds that would install as more waits end.
     pub upcoming: Vec<Upcoming>,
-    /// What could not be checked.
     pub warnings: Vec<String>,
 }
 
@@ -234,15 +217,13 @@ impl Rules {
     /// Where the administrator changes the shipped rules.
     pub const OVERRIDES: &str = "/etc/saferupdate.conf";
 
-    /// The shipped rules, with `overrides` over them when it exists. A key in
-    /// `overrides` replaces the same key in the shipped rules, a list
-    /// replacing the whole list, as a drop-in does.
+    /// The shipped rules, with `overrides` over them when it exists. A key
+    /// there replaces the shipped one, and a list the whole list.
     ///
     /// # Errors
     ///
-    /// When the file cannot be read, or does not describe the rules: for
-    /// one, a value of the wrong kind. A key the rules do not have is left
-    /// out, as pacman and systemd leave one out, and each plan warns of it.
+    /// When the file cannot be read, or holds a value the rules refuse. A key
+    /// they do not have is left out, and each plan warns of it.
     pub fn with_overrides(overrides: &Path) -> Result<Self, Error> {
         Self::layered(BUILT_IN, overrides)
     }
@@ -318,13 +299,11 @@ impl Rules {
             .map_or(now, |end| end.timestamp().as_second())
     }
 
-    /// These rules with every wait for time lifted, as a person may choose:
-    /// new boot builds, new series and new builds install at once. A build
-    /// reported not to boot still waits, and so does one the tracker could
-    /// not be read to check. So does a package from the AUR waiting after
-    /// its maintainers changed, or as new to the machine: that wait guards
-    /// against what a build may do, not against what an update may break,
-    /// and is lifted only package by package, with an administrator's
+    /// These rules with every wait for time lifted. A build reported not to
+    /// boot still waits, and so does one the tracker could not be read to
+    /// check. So does a package from the AUR waiting after its maintainers
+    /// changed, or as new to the machine: that wait guards against what a build
+    /// may do, and is lifted only package by package, with an administrator's
     /// password.
     #[must_use]
     pub fn without_time_waits(&self) -> Self {
@@ -353,8 +332,8 @@ impl Rules {
         self.boot.wait_days
     }
 
-    /// Days a package from the AUR waits after its maintainers change, or
-    /// as one new to the machine, before it installs by itself.
+    /// Days a package from the AUR waits after its maintainers change, or as
+    /// one new to the machine.
     #[must_use]
     pub fn aur_wait_days(&self) -> u32 {
         self.aur.wait_days
@@ -373,7 +352,6 @@ impl Rules {
         &self.boot.packages
     }
 
-    /// On batteries, the least charge an update starts with, in percent.
     pub(crate) fn min_battery(&self) -> u8 {
         self.checks.min_battery
     }
@@ -383,21 +361,17 @@ impl Rules {
         self.checks.spare_root_mib.saturating_mul(1024 * 1024)
     }
 
-    /// Room `/boot` needs when kernels install, as a share of their boot
-    /// images there now, in percent.
     pub(crate) fn boot_room_percent(&self) -> u16 {
         self.checks.boot_room_percent
     }
 
-    /// On btrfs, the least space a filesystem keeps left to allocate, in
-    /// bytes.
+    /// In bytes.
     pub(crate) fn btrfs_unallocated(&self) -> u64 {
         self.checks
             .btrfs_unallocated_mib
             .saturating_mul(1024 * 1024)
     }
 
-    /// Whether a package holds pacman's signing keys, and so installs first.
     pub(crate) fn is_keyring(&self, name: &str) -> bool {
         self.install
             .keyrings
@@ -417,54 +391,46 @@ impl Rules {
         Duration::from_secs(u64::from(self.schedule.catch_up_days) * 86_400)
     }
 
-    /// Where CachyOS's kernel tracker is on GitHub, as `owner/name`.
+    /// On GitHub, as `owner/name`.
     pub(crate) fn tracker_repository(&self) -> &str {
         &self.boot.tracker.repository
     }
 
-    /// How long the tracker's answer is used again without asking it.
     pub(crate) fn tracker_fresh_for(&self) -> Duration {
         Duration::from_secs(u64::from(self.boot.tracker.fresh_minutes.get()) * 60)
     }
 
-    /// Arch's reports.
     pub(crate) fn arch_reports(&self) -> &ArchReports {
         &self.reports.arch
     }
 
-    /// Where the security flaws are listed.
     pub(crate) fn flaw_lists(&self) -> &FlawRules {
         &self.flaws
     }
 
-    /// Where CachyOS's reports are on GitHub, as `owner/name`, and the label
-    /// of a problem among them, unless no title makes one serious.
+    /// CachyOS's reports on GitHub, as `owner/name`, and the label of a problem
+    /// among them; none when no title makes one serious.
     pub(crate) fn cachyos_reports(&self) -> Option<(&str, &str)> {
         let reports = &self.reports.cachyos;
         (!reports.phrases.is_empty()).then_some((&reports.repository, &reports.label))
     }
 
-    /// How long the reports are used again without asking.
     pub(crate) fn reports_fresh_for(&self) -> Duration {
         Duration::from_secs(u64::from(self.reports.fresh_minutes.get()) * 60)
     }
 
-    /// The address of CachyOS's archive.
     pub(crate) fn archive_url(&self) -> &str {
         &self.boot.archive.url
     }
 
-    /// The address of the AUR's RPC interface.
     pub(crate) fn aur_rpc_url(&self) -> &str {
         self.aur.rpc.trim_end_matches('/')
     }
 
-    /// Where each package's build is cloned from.
     pub(crate) fn aur_git(&self) -> &str {
         &self.aur.git
     }
 
-    /// What each build from the AUR may take.
     pub(crate) fn build_limits(&self) -> BuildLimits {
         let minutes = |count: u64| std::time::Duration::from_secs(count.saturating_mul(60));
         BuildLimits {
@@ -475,7 +441,7 @@ impl Rules {
         }
     }
 
-    /// How long a news item is read for, in seconds.
+    /// How long a news item counts after it is published, in seconds.
     #[must_use]
     pub fn news_window(&self) -> i64 {
         self.news.window()
@@ -490,8 +456,7 @@ impl Rules {
             .any(|suffix| name.ends_with(suffix.as_str()))
     }
 
-    /// GateIron's own packages, each by name with the address its newest
-    /// release serves it at. Temporary.
+    /// Each by name, with the address its newest release serves it at.
     pub(crate) fn gateiron_packages(&self) -> impl Iterator<Item = (&str, &str)> {
         self.gateiron
             .packages
@@ -499,21 +464,21 @@ impl Rules {
             .map(|listed| (&*listed.name, &*listed.url))
     }
 
-    /// Whether a package is one of GateIron's own, which update only from
-    /// their releases. Temporary.
+    /// Whether a package is one of GateIron's own, which update only from their
+    /// releases.
     pub(crate) fn is_gateiron(&self, name: &str) -> bool {
         self.gateiron_packages().any(|(listed, _)| listed == name)
     }
 
-    /// The keys GateIron's releases must be signed with, as gpgv reads a
-    /// keyring.
+    /// As gpgv reads a keyring.
     pub(crate) fn gateiron_keys(&self) -> &[u8] {
         self.gateiron.keys.packets()
     }
 
-    /// The recent news items that ask for manual steps with one of
-    /// `packages` and are not in `acknowledged`, with a warning for each
-    /// feed that cannot be read.
+    /// The recent news items that ask for manual steps and are not in
+    /// `acknowledged`, with a warning for each feed or page that cannot be
+    /// read. An item counts only when its title names one of `packages`, unless
+    /// its feed is read on its pages.
     pub(crate) fn unread_news(
         &self,
         news: &mut dyn News,
@@ -532,8 +497,8 @@ impl Rules {
     }
 
     /// Decides which of the packages in `graph` wait as of `now`, in seconds
-    /// since the Unix epoch, besides those `held` already, with each release
-    /// out since when `offered` says, and `kept` the builds that waited.
+    /// since the Unix epoch, besides those `held` already. `offered` says since
+    /// when each release has been out, and `kept` has the builds that waited.
     /// While an item of `news` is unread, everything waits.
     #[expect(clippy::too_many_arguments, reason = "each is read from elsewhere")]
     pub(crate) fn decide(
@@ -640,8 +605,8 @@ impl Rules {
     /// Ends in `holds` the waits for time of what fixes a flaw under attack,
     /// and shortens those of what starts the machine and fixes a serious one.
     /// What starts the machine and fixes one under attack waits on: the
-    /// walkback finds the build that fixes it and fits. Nor does it install
-    /// while the tracker is `unread`.
+    /// walkback finds the build that fixes it and fits. Nothing that starts the
+    /// machine installs while the tracker is `unread`.
     #[expect(clippy::too_many_arguments, reason = "each is read from elsewhere")]
     fn hurry(
         &self,
@@ -688,7 +653,6 @@ impl Rules {
         }
     }
 
-    /// Adds to `holds` what waits with each package in it, as `ties` says.
     fn expand(
         &self,
         graph: &Graph<'_>,
@@ -699,14 +663,13 @@ impl Rules {
         graph.expand(holds, keeps, ties, |group| self.is_release_group(group));
     }
 
-    /// Whether the packages of `group` are released together.
     pub(crate) fn is_release_group(&self, group: &str) -> bool {
         self.releases.is_release_group(group)
     }
 
-    /// The builds `graph` offers that are worth keeping while they wait, as
-    /// `holds` says: of what starts the machine, and of what installs only
-    /// with one of its builds.
+    /// The builds `graph` offers that are worth keeping while they wait: of
+    /// what starts the machine, and of what installs only with one of its
+    /// builds.
     pub(crate) fn worth_keeping(
         &self,
         graph: &Graph<'_>,
@@ -730,7 +693,7 @@ impl Rules {
     }
 
     /// Every reason each package in `graph` waits on its own account as of
-    /// `now`, whatever waits besides.
+    /// `now`, a map for each rule.
     pub(crate) fn reasons(
         &self,
         graph: &Graph<'_>,
@@ -767,13 +730,12 @@ impl Rules {
 }
 
 impl Default for Rules {
-    /// The rules as shipped.
     fn default() -> Self {
         toml::from_str(BUILT_IN).expect("the built-in rules are valid")
     }
 }
 
-/// A file's text, or none when it does not exist.
+/// None when it does not exist.
 fn read(path: &Path) -> Result<Option<String>, Error> {
     match fs::read_to_string(path) {
         Ok(text) => Ok(Some(text)),
@@ -801,7 +763,6 @@ fn parse(path: &Path, text: &str) -> Result<toml::Table, Error> {
     })
 }
 
-/// A key of the overrides that the rules refuse.
 struct WrongKey {
     path: Vec<String>,
     /// Where a person finds it in the file: `[boot] wait_days`, or the
@@ -841,7 +802,6 @@ fn wrong_key(defaults: &toml::Table, overrides: &toml::Table) -> Option<WrongKey
     })
 }
 
-/// Takes the key at `path` out of `table`.
 fn remove(table: &mut toml::Table, path: &[String]) {
     match path {
         [] => {}
@@ -912,7 +872,7 @@ fn merge(table: &mut toml::Table, overrides: toml::Table) {
     }
 }
 
-/// A number of days, in seconds.
+/// In seconds.
 fn days(count: u32) -> i64 {
     i64::from(count) * 86_400
 }
@@ -937,8 +897,6 @@ mod tests {
     use std::io::Write as _;
     use std::process::{Command, Stdio};
 
-    /// The shipped rules with `overrides` over them, as a file, or with no
-    /// file.
     fn rules_from(overrides: Option<&str>) -> Result<Rules, Error> {
         layered(BUILT_IN, overrides)
     }
@@ -952,7 +910,6 @@ mod tests {
         Rules::layered(defaults, &path)
     }
 
-    /// Why loading was refused, as a person reads it.
     fn rejected_why(result: Result<Rules, Error>) -> String {
         match result {
             Err(Error::RulesInvalid { why, .. }) => why,
@@ -997,8 +954,6 @@ mod tests {
         assert!(!rules.releases.is_release_group("kf6"));
     }
 
-    /// As pacman and systemd do: a setting from another version, or a typo,
-    /// must not stop updates, but is told.
     #[test]
     fn a_setting_the_rules_do_not_know_is_ignored_and_named() {
         let rules = rules_from(Some(
@@ -1144,7 +1099,6 @@ mod tests {
 
         let listed: Vec<&str> = rules.gateiron_packages().map(|(name, _)| name).collect();
         assert_eq!(listed, ["saferupdate", "logout-screen-plus"]);
-        // GateIron Releases, as gpg shows it.
         assert_eq!(
             fingerprint(rules.gateiron_keys()),
             "a4af4b183171151dcacecd64abad5de9e09e9d42"

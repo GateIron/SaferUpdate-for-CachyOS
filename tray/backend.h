@@ -16,8 +16,7 @@ class ServiceClient;
 class Session;
 class Status;
 
-// Everything the window and the tray show, from one connection to the
-// service, kept up to date.
+// Everything the window and the tray show, over one connection to the service.
 class Backend : public QObject
 {
     Q_OBJECT

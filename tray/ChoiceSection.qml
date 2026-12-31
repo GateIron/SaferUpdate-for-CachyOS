@@ -10,8 +10,7 @@ import QtQuick.Layouts
 import org.kde.ki18n
 import org.kde.kirigami as Kirigami
 
-// The updates by category, as a table, each with a box to choose it: all of
-// them, a category, or one with what it needs.
+// The updates by category, as a table, each with a box to choose it.
 ColumnLayout {
     id: section
 
@@ -38,7 +37,6 @@ ColumnLayout {
         nextCheckState: () => checkState
     }
 
-    // A column's title, which sorts by the column.
     component Heading: QQC2.AbstractButton {
         id: title
 

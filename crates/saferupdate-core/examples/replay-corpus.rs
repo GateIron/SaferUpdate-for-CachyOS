@@ -2,25 +2,20 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Writes the corpus that `tests/replay` replays, about a year of releases
-//! for one desktop, or a corpus of the same desktop over other years, for
-//! `examples/replay-years.rs`. Each fact is read from where it is kept.
+//! for one desktop, or one of the same desktop over other years, for
+//! `examples/replay-years.rs`.
 //!
-//! - Arch's packages: each version and when it was uploaded, from Arch's
-//!   archive (`/packages/`). Each build's date and relations, from its
-//!   `.PKGINFO`, read as the walkback reads an archived build's. When each build reached the stable
-//!   repositories, from the archive's daily snapshots (`/repos/`): the
-//!   first day it was no longer in a testing, staging or unstable
-//!   repository. From May 2023 to May 2024 the snapshots lack the testing and
-//!   staging repositories, and a build that passed through them then counts
-//!   from its upload.
-//! - CachyOS's kernels and NVIDIA driver: CachyOS keeps no history of its
-//!   repositories, and its archive keeps only the last three builds
-//!   replaced. So each version is dated by the commit that set it in its
-//!   PKGBUILD, which is up to three days before the build was published.
-//!   A version committed but never published is in the corpus all the
-//!   same (linux-cachyos 7.3.10-1 and linux-cachyos-lts 6.18.69-1 were
-//!   never in cachyos-v3); nothing tells the two apart after the fact.
-//! - CachyOS's kernel tracker: GitHub's REST API, titles and dates only.
+//! - Arch's packages come from its archive: `/packages/` dates each upload,
+//!   each `.PKGINFO` gives the build's date and relations, and the daily
+//!   snapshots in `/repos/` show the first day a build was no longer in a
+//!   testing, staging or unstable repository. The snapshots from May 2023 to
+//!   May 2024 lack those repositories, so a build then counts from its
+//!   upload.
+//! - CachyOS keeps no history of its repositories, so each version of its
+//!   kernels and NVIDIA driver is dated by the commit that set it in its
+//!   PKGBUILD, up to three days before the build was published. A version
+//!   committed but never published is in the corpus all the same.
+//! - The kernel tracker's issues come from GitHub's REST API.
 //!
 //! Run it from the workspace with a directory to keep what it reads, so that
 //! a second run reads nothing again:
@@ -35,8 +30,7 @@
 //!
 //! Empty the directory to read the tracker afresh.
 
-// The corpus's types are the replay's, so that what is written is what it
-// reads; an example cannot import from a test target.
+// The replay's own types: an example cannot import from a test target.
 #[path = "../tests/replay/corpus.rs"]
 mod corpus;
 mod fetcher;
@@ -57,7 +51,6 @@ use std::{env, fs};
 
 type Result<T, E = Box<dyn Error>> = std::result::Result<T, E>;
 
-/// The days whose state a corpus records.
 #[derive(Clone, Copy)]
 struct Days {
     first: Date,
@@ -65,20 +58,19 @@ struct Days {
 }
 
 impl Days {
-    /// The days of the replay in `tests/replay`, from two months before its
-    /// first night, so that every package's build then is known, to the day
-    /// after its last.
+    /// From two months before the first night of `tests/replay`, so that
+    /// every package's build then is known, to the day after its last.
     const TESTED: Self = Self {
         first: date(2025, 10, 1),
         last: date(2026, 12, 10),
     };
 
-    /// When they begin, in seconds since the Unix epoch.
+    /// In seconds since the Unix epoch.
     fn start(self) -> i64 {
         start_of(self.first)
     }
 
-    /// When they are over, in seconds since the Unix epoch.
+    /// The end of the last day, in seconds since the Unix epoch.
     fn end(self) -> Result<i64> {
         Ok(start_of(self.last.tomorrow()?))
     }
@@ -160,10 +152,9 @@ const CACHYOS_REPOSITORY: &str = "cachyos-v3";
 
 const TRACKER: &str = "CachyOS/linux-cachyos";
 
-/// The repositories a build passes through before Arch's stable ones on
-/// `day`, of those the archive has. Arch renamed them in May 2023, as it
-/// merged `community` into `extra`, and the archive did not keep them again
-/// until a year later.
+/// Of the repositories before Arch's stable ones, those the archive has for
+/// `day`. Arch renamed them in May 2023, and the archive did not keep them
+/// again until a year later.
 fn unstable_repositories(day: Date) -> impl Iterator<Item = &'static str> {
     const RENAMED: Date = date(2023, 5, 20);
     const KEPT_AGAIN: Date = date(2024, 5, 5);
@@ -249,8 +240,8 @@ fn main() -> Result<()> {
     Ok(())
 }
 
-/// One of Arch's packages: every version uploaded, and each build that
-/// reached the stable repositories by the last day.
+/// Every version uploaded, and each build that reached the stable
+/// repositories by the last day.
 fn arch_package(
     fetcher: &mut Fetcher,
     unstable: &Unstable,
@@ -443,8 +434,6 @@ fn stable(
     packages_in(&[(repository, Some(database))])
 }
 
-/// The versions of each package in these repository databases, as libalpm
-/// reads them.
 fn packages_in(databases: &[(&str, Option<Vec<u8>>)]) -> Result<HashMap<String, Vec<String>>> {
     let dir = tempfile::tempdir()?;
     fs::create_dir(dir.path().join("sync"))?;
@@ -472,7 +461,6 @@ fn packages_in(databases: &[(&str, Option<Vec<u8>>)]) -> Result<HashMap<String, 
     Ok(packages)
 }
 
-/// CachyOS's kernels with their NVIDIA modules, and its NVIDIA driver.
 fn cachyos_packages(fetcher: &mut Fetcher, days: Days) -> Result<Vec<Package>> {
     let mut packages = Vec::new();
     for &kernel in KERNELS {
@@ -510,8 +498,8 @@ fn cachyos_packages(fetcher: &mut Fetcher, days: Days) -> Result<Vec<Package>> {
     Ok(packages)
 }
 
-/// One of the packages CachyOS builds of NVIDIA's driver, each from a
-/// PKGBUILD of its own, with those it requires at the driver's version.
+/// Each has a PKGBUILD of its own, and needs those in `requires` at the
+/// driver's version.
 fn driver_package(
     fetcher: &mut Fetcher,
     days: Days,
@@ -685,13 +673,11 @@ fn keep_relations_within(packages: &mut [Package]) {
     }
 }
 
-/// The name in a dependency or provision, without its version.
 fn name_of(relation: &str) -> &str {
     relation.split(['<', '>', '=']).next().unwrap_or(relation)
 }
 
-/// Every issue in the tracker open at some time from the first day to the
-/// last, without its author, body or anything else.
+/// Every issue open at some time from the first day to the last.
 fn issues(fetcher: &mut Fetcher, days: Days) -> Result<Vec<Issue>> {
     #[derive(Deserialize)]
     struct Item {
@@ -725,7 +711,7 @@ fn issues(fetcher: &mut Fetcher, days: Days) -> Result<Vec<Issue>> {
     Ok(issues)
 }
 
-/// Midnight UTC at the start of `day`, in seconds since the Unix epoch.
+/// Midnight UTC, in seconds since the Unix epoch.
 fn start_of(day: Date) -> i64 {
     TimeZone::UTC
         .to_timestamp(day.to_datetime(Time::midnight()))

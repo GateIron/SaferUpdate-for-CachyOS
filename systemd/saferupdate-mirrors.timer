@@ -3,10 +3,8 @@
 
 # Once a month, by day, when the mirrors carry their real load, so that one
 # slow but steady cannot set what counts as slow too low ever to test them.
-# Shipped on, through a link in /usr/lib/systemd/system/timers.target.wants
-# that the package owns, as archlinux-keyring and shadow ship theirs. It has
-# no [Install]: disable cannot remove that link, and pacman would put it
-# back. Turn it off with  systemctl mask  instead.
+#
+# Shipped on, and turned off, as saferupdate-check.timer is.
 [Unit]
 Description=Test the mirrors every month
 

@@ -1,12 +1,9 @@
 // SPDX-FileCopyrightText: 2026 GateIron, LLC
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! What the rules learn beyond the package databases: CachyOS's kernel
-//! tracker, the problems reported to Arch and to CachyOS, the security flaws
-//! known and those under attack, CachyOS's archive of older builds, the AUR, the news, the machine's hardware, and GateIron's
-//! releases on GitHub. Each is a trait, so that planning runs the same on
-//! recorded answers as on live ones, which [`crate::web`] and
-//! [`crate::hardware`] read.
+//! What the rules learn beyond the package databases. Each source is a trait,
+//! so that planning runs the same on recorded answers as on live ones, which
+//! [`crate::web`] and [`crate::hardware`] read.
 
 use crate::plan::ArchivedBuild;
 use crate::planner::Relations;
@@ -253,8 +250,8 @@ pub struct Acknowledged {
 }
 
 impl Acknowledged {
-    /// What is kept at `path`; nothing when it cannot be read, so that
-    /// items count again rather than an update going ahead unread.
+    /// What is kept at `path`; nothing when it cannot be read, so that items
+    /// count again.
     #[must_use]
     pub fn load(path: &Path) -> Self {
         std::fs::read(path)
@@ -296,9 +293,9 @@ impl Acknowledged {
 }
 
 /// Who maintained each package from the AUR, as last seen with the version
-/// then installed, kept between runs, and since when each change and each
-/// package new to the machine has waited. The AUR keeps no history of its
-/// maintainers, so a change is told from this record alone.
+/// then installed, and since when each change and each package new to the
+/// machine has waited. Kept between runs: the AUR keeps no history of its
+/// maintainers.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Maintainers {
     /// Each package installed, by name.
@@ -400,9 +397,8 @@ impl Waiting {
 
 impl Maintainers {
     /// What is kept at `path`: nothing when there is no file, as before the
-    /// first plan, and a record marked lost when it cannot be read or is
-    /// not a record, cut short included, with why on standard error. Lost,
-    /// every package waits afresh, rather than nothing waiting.
+    /// first plan, and a record marked lost, with why on standard error, when
+    /// it cannot be read or is cut short. Lost, every package waits afresh.
     #[must_use]
     pub fn load(path: &Path) -> Self {
         let read = match std::fs::read(path) {
@@ -419,10 +415,9 @@ impl Maintainers {
         })
     }
 
-    /// Keeps them at `path`, in place of what was there, unless what was
-    /// there is still lost: one written over it would hold only what was
-    /// seen since, and each package it misses would install unwaited, as
-    /// one seen for the first time.
+    /// Keeps them at `path`, unless the record there is still lost: one
+    /// written over it would hold only what was seen since, and each package
+    /// it misses would pass for one seen for the first time, which waits less.
     ///
     /// # Errors
     ///
@@ -529,8 +524,8 @@ pub struct Downloaded {
 }
 
 /// GitHub's releases of GateIron's own packages, read through the
-/// `releases/latest` redirect rather than GitHub's API, which limits how
-/// often it is asked: temporary, until those packages are on the AUR.
+/// `releases/latest` redirect, since GitHub's API limits how often it is
+/// asked. Temporary, until those packages are on the AUR.
 pub trait Releases {
     /// The newest release of the file at `latest`, an address under
     /// `releases/latest/download/`.

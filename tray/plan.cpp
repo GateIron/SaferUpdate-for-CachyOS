@@ -20,7 +20,6 @@ namespace
 {
 constexpr int formatVersion = 1;
 
-// The version an update shows, with what it changes from.
 QString versions(const QJsonObject &package)
 {
     const QString version = package.value(u"version").toString();
@@ -59,8 +58,8 @@ QString detail(const QJsonObject &package)
     return {};
 }
 
-// The older builds that install, those that install only together as one:
-// each names all the others.
+// The older builds that install. Those that install only together are one
+// combination: each names all the others.
 QList<UpdateChoice::Combination> installing(const QJsonArray &archived)
 {
     QList<UpdateChoice::Combination> combinations;

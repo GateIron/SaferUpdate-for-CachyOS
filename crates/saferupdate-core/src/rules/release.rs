@@ -1,11 +1,10 @@
 // SPDX-FileCopyrightText: 2026 GateIron, LLC
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The release rule: a new series of a watched package waits until it has
-//! been out a while, and so does any new build of one, a little less. Both
-//! count from when it reached the repository it comes from: the wait is for
-//! what others run into, and few run a testing repository, where a series
-//! may have spent its first weeks.
+//! The release rule: a new series of a watched package waits, and so does any
+//! new build of one, a little less. Both count from when it reached the
+//! repository it comes from: few run a testing repository, where a series may
+//! have spent its first weeks.
 
 use super::graph::{Graph, Node};
 use super::values::GroupPattern;
@@ -19,16 +18,13 @@ use std::num::NonZeroUsize;
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct ReleaseRules {
-    /// Days a series is out before it may install.
     pub(super) series_wait_days: u32,
-    /// Days a build is out before it may install.
     pub(super) build_wait_days: u32,
     /// Groups whose members are released together.
     pub(super) groups: Vec<GroupPattern>,
     pub(super) packages: BTreeMap<String, Watched>,
 }
 
-/// A package whose releases are watched.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Watched {
@@ -45,19 +41,16 @@ pub(super) enum Scope {
     /// Its release and what is built on it.
     #[default]
     Release,
-    /// The whole update.
     Everything,
 }
 
 impl ReleaseRules {
-    /// Whether the whole update waits while `package` does.
     pub(super) fn holds_everything(&self, package: &str) -> bool {
         self.packages
             .get(package)
             .is_some_and(|watched| watched.holds == Scope::Everything)
     }
 
-    /// Whether the members of `group` are released together.
     pub(super) fn is_release_group(&self, group: &str) -> bool {
         self.groups.iter().any(|pattern| pattern.matches(group))
     }
@@ -140,7 +133,6 @@ fn series(version: &str, parts: usize) -> String {
     parts.join(".")
 }
 
-/// Whether a version is an alpha, beta or release candidate.
 pub(super) fn is_prerelease(version: &str) -> bool {
     let (pkgver, _) = pkgver(version);
     let tag = pkgver.trim_end_matches(|c: char| c.is_ascii_digit());

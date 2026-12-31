@@ -1,32 +1,34 @@
 # SPDX-FileCopyrightText: 2026 GateIron, LLC
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# The rules SaferUpdate holds updates back by. This file is replaced on every
-# upgrade of the package: change a rule in /etc/saferupdate.conf instead,
-# which needs only the keys it changes, under the same headings. A key set
-# there replaces the one here, and a list replaces the whole list.
+# The rules SaferUpdate holds updates back by. This copy is only to read, and
+# is replaced on every upgrade of the package: change a rule in
+# /etc/saferupdate.conf instead, which needs only the keys it changes, under
+# the same headings. A key set there replaces the one here, and a list replaces
+# the whole list. Every address must be HTTPS. Each fresh_minutes is how long
+# an answer is used again without asking, at most a day.
 #
-# A package that waits holds back with it the rest of its release (the
-# packages built from the same source, and the members of a release group
-# below), every package being upgraded whose new build is built on it, and
-# every upgrade that the build it keeps would no longer fit. Something that
-# depends on it only through a package that is not being upgraded goes ahead.
+# A package that waits holds back with it the rest of its release (the packages
+# built from the same source, and the members of a release group below), every
+# package being upgraded whose new build is built on it, and every upgrade that
+# the build it keeps would no longer fit. Something that depends on it only
+# through a package that is not being upgraded goes ahead.
 #
-# A package is built on another that it depends on by name, or through a
-# soname or anything else provided at a version. A virtual package, provided
-# with no version (opengl-driver, which every graphics driver provides), ties
-# nothing, and nor does a dependency that what stays on the machine satisfies
-# anyway. A pin to an exact version by name that the build it keeps also
-# satisfies, installed or archived, ties nothing either: it names no release,
-# so the dependent fits both builds, as every NVIDIA module requires its
-# driver's version.
+# A package is built on another that it depends on by name, or through a soname
+# or anything else provided at a version. A virtual package, provided with no
+# version (opengl-driver, which every graphics driver provides), ties nothing,
+# and nor does a dependency that what stays on the machine satisfies anyway.
+# Nor does a pin by name to an exact version that the build it keeps, installed
+# or archived, also satisfies, as every NVIDIA module requires its driver's
+# version.
 
-# Kernels and the packages named here are what start the machine, and one
-# update can replace all of them. Each kernel installed is found from its
-# files; each waits on its own, with its headers and modules.
+# Kernels and the packages named here, which start the machine. Each kernel
+# installed is found from its files, and waits on its own, with its headers and
+# modules.
 [boot]
-# Days a build is out before it may install. Of the reports that a
-# build did not boot from Dec 2025 to Dec 2026, about 80% came within 14 days.
+# Days a build is out, from when it reached its repository, before it may
+# install. About 80% of the reports that a build did not boot came within 14
+# days.
 wait_days = 14
 # A build of a version already out takes over the wait of the build before it,
 # and is itself out this many days at least. The build before it no longer
@@ -35,27 +37,23 @@ replacement_wait_days = 7
 # A build that fixes a serious security flaw, as [flaws] says, is out this many
 # days. One that fixes a flaw under attack does not wait.
 urgent_wait_days = 7
-# Besides the kernels. Every NVIDIA module requires its exact driver version,
-# so a new driver version waits with the kernels, and they with it; a
-# rebuild of the same version does not.
+# What starts the machine besides the kernels. Every NVIDIA module requires its
+# exact driver version, so a new driver version waits with the kernels, and
+# they with it; a rebuild of the same version does not.
 packages = ["nvidia-utils"]
 
-# A build waits while an open issue here says it does not boot: its title
-# names the build and one of the phrases. Titles only, since every build is
-# named in many bodies. A title names a build by its version (7.3.7,
-# 7.3.7-2, or 7.3.7-2/-3 for -2 and -3), or by its series (7.3.x, 7.3.* or
-# 7.3 alone). A series names only the builds of it out when the issue was
-# opened, since its reporter could not have seen a later one: a later build
-# waits its days, and is held only if a title names it.
+# A build waits while an open issue in this GitHub repository says it does not
+# boot: its title names the build and has one of the phrases, as words of their
+# own, outside every one of excluded_phrases. Only titles are read. One that
+# names a build reports it whatever else it says, "works" or "OK" beside the
+# build included.
 #
-# A title that names a build reports it whatever else it says, "works" or
-# "OK" beside the build included: no rule reads every title right, and a
-# build cleared wrongly can stop a machine starting, where one held wrongly
-# only waits until the report closes or a newer build qualifies.
+# A title names a build by its version (7.3.7, 7.3.7-2, or 7.3.7-2/-3 for -2
+# and -3), or by its series (7.3.x, 7.3.* or 7.3 alone). A series names only
+# the builds of it made by the time the issue was opened: a later build waits
+# its days, and is held only if a title names its version.
 #
-# GitHub answers 60 requests an hour without signing in, and reports come
-# over days, so an answer younger than fresh_minutes is used again without
-# asking. At most a day.
+# GitHub answers 60 requests an hour without signing in.
 [boot.tracker]
 repository = "CachyOS/linux-cachyos"
 fresh_minutes = 60
@@ -72,35 +70,40 @@ phrases = [
 ]
 excluded_phrases = ["secure boot", "boot-time"]
 
-# The boot packages that wait take, together, the newest builds that have
-# been out wait_days with no report and fit what installs with them: the
-# build offered, when only another package held it back (a driver the
-# installed module needs the old version of), or one kept here, newer than
-# the one installed. The packages named above choose first, then each kernel
-# takes the newest build that fits the driver. What needs one of them at its
-# exact version and is built apart from it, as the driver's 32-bit libraries
-# are, takes its own archived build with it. The archive keeps the last
-# three builds of each package, so often none qualifies, and the installed
-# one stays. Every address the rules give must be HTTPS.
+# The boot packages that wait take, together, the newest builds whose waits are
+# over, that have no report and that fit what installs with them: the build
+# offered, when only another package held it back (a driver the installed
+# module needs the old version of), or one newer than the one installed, kept
+# on this machine while it waited or in this archive, which has the last three
+# builds of each package. When none qualifies, the installed one stays.
+#
+# The packages named above choose first, then each kernel takes the newest
+# build that fits the driver. What needs one of them at its exact version and
+# is built apart from it, as the driver's 32-bit libraries are, takes its own
+# archived build with it. The archive is asked only for packages from these
+# repositories.
 [boot.archive]
 url = "https://archive.cachyos.org/archive/"
 repositories = ["cachyos", "cachyos-v3", "cachyos-v4"]
 
 # A build waits while a serious problem with it is reported to Arch or to
-# CachyOS. A report that names an earlier build of the same version counts
-# until a change made to the package since says it fixes that. One that names an
+# CachyOS. A report counts for `days` days from when it was opened: about 90%
+# of Arch's serious ones are closed by then. When a list cannot be read, what
+# it last said counts.
+#
+# A report that names an earlier build of the same version counts until a
+# change made to the package since says it fixes that. One that names an
 # earlier version, newer than the one installed, holds a later version until
 # that has been out later_version_days. One that names no version is about the
-# build that was out when it was opened. A report counts for `days` days: 90% of
-# Arch's serious ones from Oct 2025 to Dec 2026 were closed by then.
-#
-# When a list cannot be read, what it last said counts.
+# build that was out when it was opened, and about that build made again, as
+# CachyOS makes Arch's again, within later_version_days after.
 [reports]
 days = 60
 later_version_days = 7
 fresh_minutes = 60
 
-# A report is serious by the label Arch gives it.
+# Arch has a project for each source package, in this group of its GitLab. A
+# report is serious when it has one of the labels.
 [reports.arch]
 api = "https://gitlab.archlinux.org/api/v4/"
 group = "archlinux/packaging/packages"
@@ -118,6 +121,8 @@ repositories = [
     "cachyos-extra-v4",
     "cachyos-extra-znver4",
 ]
+# A change fixes what was reported when its title gives the report's number, or
+# has one of these words and shares another word with the report.
 fix_words = [
     "fix",
     "fixes",
@@ -133,8 +138,9 @@ fix_words = [
     "downgrade",
 ]
 
-# CachyOS gives no label for how serious a report is, so its title says: it
-# names the package, the version, and one of the phrases.
+# CachyOS gives no label for how serious a report is, so its title says: an
+# issue with this label counts when its title names the package, the version,
+# and one of the phrases.
 [reports.cachyos]
 repository = "CachyOS/CachyOS-PKGBUILDS"
 label = "bug"
@@ -166,17 +172,17 @@ phrases = [
 ]
 
 # A build that fixes a security flaw under attack installs without waiting for
-# time, the one longest out that fixes it, and one that fixes a serious flaw
-# waits urgent_wait_days if it starts the machine. A build with a report against
-# it, or that does not fit the rest, waits all the same.
+# time: of several that still wait, the one longest out. One that fixes a
+# serious flaw waits urgent_wait_days, in [boot], if it starts the machine. A
+# build with a report against it, or that does not fit the rest, waits all the
+# same. When a list cannot be read, what it last said counts.
 #
-# A flaw is under attack when it is in CISA's catalog of known exploited
-# vulnerabilities, and serious when Arch's security tracker, which says what
-# version of a package fixes it, gives it one of the severities. A flaw's own
-# record says which kernels fix it. The catalog also takes in old flaws, so one
-# of the kernel's counts for exploited_days from when it was added.
-#
-# When a list cannot be read, what it last said counts.
+# A flaw is under attack when it is in `exploited`, CISA's catalog of known
+# exploited vulnerabilities, and serious when `tracker`, Arch's security
+# tracker, which says what version of a package fixes it, gives it one of the
+# severities. A flaw's own record, at `records` with its CVE number added, says
+# which kernels fix it. The catalog also takes in old flaws, so one of the
+# kernel's counts for exploited_days from when it was added.
 [flaws]
 tracker = "https://security.archlinux.org/issues/all.json"
 severities = ["High", "Critical"]
@@ -185,11 +191,10 @@ exploited_days = 365
 records = "https://cveawg.mitre.org/api/cve/"
 fresh_minutes = 360
 
-# Releases that are tested only as a whole, the bootloaders, and the
-# foundation of the system. A new series of one of these packages
-# waits series_wait_days, and any new build build_wait_days, from when it
-# reached the repository it comes from, as that repository's database dates
-# it: days in a testing repository, which few run, do not count.
+# A new series of one of the packages below waits series_wait_days, and any new
+# build of one build_wait_days, from when it reached the repository it comes
+# from, as that repository's database dates it. Days in a testing repository do
+# not count.
 [releases]
 series_wait_days = 7
 build_wait_days = 1
@@ -197,10 +202,11 @@ build_wait_days = 1
 # any ending of the name before it.
 groups = ["qt6", "kf6", "plasma", "kde-*"]
 
-# The packages watched, each with how many leading parts of its version make
-# a series (6.33 of 6.33.0). One whose holds is "everything" holds back the
-# whole update: a build made against a newer glibc can need symbols the old
-# one lacks, and no package says so.
+# The packages watched, each with how many leading parts of its version make a
+# series (6.33 of 6.33.0). One whose holds is "everything" holds back the whole
+# update; without it, or as "release", one holds back its release and what is
+# built on it. A build made against a newer glibc can need symbols the old one
+# lacks, and no package says so.
 [releases.packages]
 qt6-base = { series = 2 }
 qt6-declarative = { series = 2 }
@@ -219,11 +225,12 @@ glibc = { series = 2, holds = "everything" }
 systemd = { series = 1 }
 mkinitcpio = { series = 1 }
 
-# NVIDIA drops older cards from new driver series, and chwd lists the cards
-# each older series was the last to support. A new series of a driver
-# below that is past the last one for an NVIDIA card in the machine waits,
-# and names chwd's profile for the driver to install in its place. A list
-# that cannot be read (chwd not installed) is a warning, not a hold.
+# NVIDIA drops older cards from new driver series, and chwd lists in `ids` the
+# cards each older series was the last to support. A new series of one of the
+# drivers waits when it is past the last one for an NVIDIA card in the machine,
+# and names `instead`, chwd's profile for the driver to install in its place.
+# The older series are listed newest first. A list that cannot be read (chwd
+# not installed) is a warning, not a hold.
 [nvidia]
 drivers = ["nvidia-utils"]
 
@@ -242,36 +249,22 @@ series = 390
 ids = "/var/lib/chwd/ids/nvidia-390.ids"
 instead = "nouveau"
 
-# Arch's news and CachyOS's blog announce updates that need a person's
-# hands. An item counts for recent_days after it is published when its
-# title or text has one of the phrases, as words of their own, in any case,
-# not said in the same clause to be unneeded, and its title names a package
-# installed or offered: by name, by name and version ("openssh-9.8p1"), or
-# by one of the families, which names each package whose name starts with
-# what it is mapped to and a hyphen ("NVIDIA" for nvidia-utils, ".NET" for
-# dotnet-runtime). A phrase is unneeded when one of the negations is among
-# the four words before it, with none of negations_undone_by after the
-# negation: "no need for manual intervention" asks nothing, "no upgrade
-# works without manual intervention" does. A feed in pages gives a post's
-# subtitle alone, so its items are read on their pages, if they are on the
-# feed's own site: one counts when the text from section to section_end
-# has one of that feed's phrases. Until an item is acknowledged in the
-# window, everything waits, packages from the AUR too. A feed or page that
-# cannot be read is a warning, not a hold.
+# Arch's news and CachyOS's blog announce updates that need a person's hands.
+# Until such an item is acknowledged, in the window or with `saferupdate
+# acknowledge`, everything waits, packages from the AUR too. An item counts for
+# recent_days after it is published. A feed or page that cannot be read is a
+# warning, not a hold.
 #
-# Measured against every item in both since 2018 (tests/replay/news.rs).
-# What the rules miss names no phrase, as "TeX Live package
-# reorganization": a phrase that caught it would hold items that ask
-# nothing. A negation is a way of saying a step is not needed, not any
-# "not": "do not forget that manual intervention is required" asks. A
-# family is a word Arch's titles use for many packages; taking every word
-# as one held a title saying "nss" on a machine with nss-mdns. CachyOS's
-# posts say since mid-2024, in the section, whether steps are needed,
-# usually that none are. Its phrases are the verbs of the steps asked for:
-# "deprecated" announced without asking, and "need to" held nothing those
-# do not. The section's packages are not read, since it names pacman in
-# every post, so a post asking for steps holds every machine, which was 4
-# of 34 posts.
+# An item counts when its title or text has one of the phrases, as words of
+# their own, in any case, and its title names a package installed or offered:
+# by name, by name and version ("openssh-9.8p1"), or by one of the families,
+# which names each package whose name starts with what it is mapped to and a
+# hyphen ("NVIDIA" for nvidia-utils, ".NET" for dotnet-runtime).
+#
+# A phrase does not count when one of the negations is among the four words
+# before it in the same clause, with none of negations_undone_by after the
+# negation: "no need for manual intervention" asks nothing, "no upgrade works
+# without manual intervention" does.
 [news]
 feeds = ["https://archlinux.org/feeds/news/", "https://cachyos.org/rss.xml"]
 recent_days = 30
@@ -289,41 +282,43 @@ negations = ["no", "no need", "not need", "not require", "doesn't require", "don
 negations_undone_by = ["without", "unless"]
 families = { ".net" = "dotnet", jdk = "jdk", jre = "jre", nvidia = "nvidia", plasma = "plasma", wxwidgets = "wxwidgets", xorg = "xorg", zabbix = "zabbix" }
 
+# One of the feeds above that gives only a post's subtitle, so its items are
+# read on their pages, if they are on the feed's own site. One counts when the
+# text from section to section_end has one of these phrases, negations as
+# above. It need not name a package, so it holds every machine.
 [[news.pages]]
 feed = "https://cachyos.org/rss.xml"
 section = "manual changes for existing users"
 section_end = "download:"
 phrases = ["reinstall", "remove"]
 
-# Packages no repository has, installed from the AUR, update once the rest
-# of the update has installed, and never after it fails. Each is cloned from
-# git, which must be https, and built by makepkg as the system account
+# Packages no repository has, installed from the AUR, update once the rest of
+# the update has installed, and never after it fails. Each is looked up at
+# `rpc`, cloned from `git` and built by makepkg as the system account
 # saferupdate-build, which has no rights, in a sandbox: each package for
-# build_timeout_minutes at most, all of them for builds_timeout_minutes,
-# with build_memory_mib of memory and build_tasks processes and threads.
-# systemd has no limit on the disk a build writes; it shares /var. One whose
-# name ends in one of prebuilt_suffixes, or that needs nothing to build, is
-# built elsewhere, and waits when it is built on a package that waits; one
-# built here waits only when building it needs the new build of one. What
-# they need from the repositories installs with the rest of the update, and
-# what only building needed is removed after.
+# build_timeout_minutes at most, all of them for builds_timeout_minutes, with
+# build_memory_mib of memory and build_tasks processes and threads. Nothing
+# limits the disk space a build takes in /var. What they need from the
+# repositories installs with the rest of the update, and what only building
+# needed is removed after.
 #
-# The AUR's malware has come as an orphaned package adopted by a new account,
-# or a new package that looks ordinary, and has usually been found and
-# removed within days. So a package whose maintainer or co-maintainers changed
-# since the version installed, or that no one maintains, or that is new to
-# the machine, waits wait_days from when that was first seen, and then
-# installs by itself if the AUR still has it, it is not flagged there, and
-# it has not changed hands again, which starts its wait afresh. One the AUR
-# deleted meanwhile never installs. Its build waits as long from when it was
-# pushed, so that one pushed partway through waits too. For probation_days
-# from the change, or from when it was first needed, each new build waits
-# as long from when it was pushed: an account that took a package over
-# could otherwise wait out the first wait and push its payload after. A
-# package first seen is on probation, as one may be first seen just after
-# it changed hands; should the record be lost, each waits afresh. A
-# person may install one sooner, with an administrator's password; Skip
-# Wait does not.
+# One whose name ends in one of prebuilt_suffixes, or that needs nothing to
+# build, is built elsewhere, and waits when it is built on a package that
+# waits. One built here waits only when building it needs the new build of one.
+#
+# A package with a new maintainer or co-maintainer since the version installed,
+# or that no one maintains, or that is new to the machine, waits wait_days from
+# when that was first seen, and its build as long from when it was pushed: the
+# AUR's malware has usually been found and removed within days. It then
+# installs by itself if the AUR still has it and it is not flagged there.
+# Changing hands again starts its wait afresh.
+#
+# For probation_days from the change, or from when the package was first seen,
+# each new build waits wait_days from when it was pushed: an account that took
+# a package over could otherwise wait out the first wait and push its payload
+# after. Should the record of maintainers be lost, each package waits afresh. A
+# person may install one sooner, with an administrator's password; Skip Wait
+# does not.
 [aur]
 rpc = "https://aur.archlinux.org/rpc/v5"
 git = "https://aur.archlinux.org"
@@ -335,23 +330,20 @@ prebuilt_suffixes = ["-bin"]
 wait_days = 14
 probation_days = 90
 
-# Temporary, until SaferUpdate and Logout Screen Plus are on the AUR, when
-# this table and what reads it go. GateIron's own packages update from
-# their newest release on GitHub, as packages built elsewhere: each waits
-# when it is built on a package that waits. A release installs only signed
-# by one of these keys (armored, as gpg --armor --export writes them),
-# which vouch for these packages and nothing else, where a key added to
-# pacman's keyring would vouch for any; with none, the packages wait. A
-# key stops counting when it expires, or once its revocation certificate
-# is added here: nothing else tells gpgv it was revoked. When pacman's
-# LocalFileSigLevel accepts only packages signed by a key in its own
-# keyring, the packages wait too. One listed here never updates from the
-# AUR, whatever has its name there.
+# Temporary, until SaferUpdate and Logout Screen Plus are on the AUR.
+# GateIron's own packages update from their newest release on GitHub, never
+# from the AUR, and each waits when it is built on a package that waits. A
+# release installs only signed by one of these keys (armored, as gpg --armor
+# --export writes them), which vouch for these packages and nothing else; with
+# none, the packages wait. They wait too when pacman's LocalFileSigLevel
+# accepts only packages signed by a key in its own keyring. A key stops
+# counting when it expires, or once the copy here is one exported after it was
+# revoked.
 #
-# GateIron Releases, A4AF 4B18 3171 151D CACE CD64 ABAD 5DE9 E09E 9D42,
-# expires on 2029-12-25; from then, releases it signed wait as unsigned. To
-# rotate it, add the new key beside this one and sign with the new; this one
-# goes once no release it signed is current.
+# GateIron Releases, A4AF 4B18 3171 151D CACE CD64 ABAD 5DE9 E09E 9D42, expires
+# on 2029-12-25; from then, releases it signed wait as unsigned. To rotate it,
+# add the new key beside this one and sign with the new; this one goes once no
+# release it signed is current.
 [gateiron]
 keys = """
 -----BEGIN PGP PUBLIC KEY BLOCK-----
@@ -382,8 +374,8 @@ spare_root_mib = 2048
 boot_room_percent = 150
 btrfs_unallocated_mib = 1024
 
-# The packages of pacman's signing keys. They install first, on their own,
-# so that packages signed with a key they bring check.
+# The packages of pacman's signing keys. They install first, on their own, so
+# that packages signed with a key they bring can be checked.
 [install]
 keyrings = ["archlinux-keyring", "cachyos-keyring"]
 

@@ -21,7 +21,6 @@ class Status : public QObject
 
     Q_PROPERTY(Kind kind READ kind NOTIFY changed)
     Q_PROPERTY(QString summary READ summary NOTIFY changed)
-    // The computer runs older builds than are installed until it restarts.
     Q_PROPERTY(bool restartNeeded READ restartNeeded NOTIFY changed)
 
 public:

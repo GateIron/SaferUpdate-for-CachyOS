@@ -5,19 +5,17 @@
 //! databases, or nothing.
 //!
 //! A run checks first that it can go ahead, then plans. It downloads what
-//! installs with libalpm on the private copy, into pacman's cache, testing
-//! the mirrors when the download is slow, and checks what it downloaded.
-//! GateIron's releases, downloaded and their signatures checked while
-//! planning, install with the repositories' packages. Only then does it
-//! take pacman's lock, make the private copy's databases the system's, and
-//! install, through libalpm as pacman does: its lock, hooks, scriptlets,
+//! installs into pacman's cache, with libalpm on the private copy, and checks
+//! it. Only then does it take pacman's lock, make the private copy's databases
+//! the system's, and install through libalpm, whose lock, hooks, scriptlets,
 //! signature checks and log stay in charge. Each transaction is checked
-//! against the plan before it commits. Until a package installs, a refusal,
-//! a failure or a request to stop leaves the system as it was. Once the
-//! repositories' packages have installed, the updates from the AUR build,
-//! each as an account with no rights, and install through libalpm once
-//! checked against the plan. The run ends with its record. SaferUpdate's
-//! own newest release can install first, alone.
+//! against the plan before it commits. Until a package installs, a refusal, a
+//! failure or a request to stop leaves the system as it was.
+//!
+//! Once the repositories' packages have installed, the updates from the AUR
+//! build, each as an account with no rights, and install once checked against
+//! the plan. The run ends with its record. SaferUpdate's own newest release
+//! can install first, alone.
 
 mod aur;
 mod cancel;
@@ -104,8 +102,8 @@ pub struct Target {
     pub power_supplies: PathBuf,
     /// The system account the updates from the AUR build as.
     pub build_account: String,
-    /// Whether those builds run in a sandbox of systemd's. Only where there
-    /// is no systemd to ask, as in a container, do they not.
+    /// Whether those builds run in a sandbox of systemd's: always, but where
+    /// there is no systemd to ask, as in a container.
     pub sandbox: bool,
     /// Where those builds are cloned from in place of the rules' `[aur]
     /// git`, which must be on the web: for tests, which clone from files.
@@ -113,7 +111,6 @@ pub struct Target {
 }
 
 impl Default for Target {
-    /// This machine.
     fn default() -> Self {
         Self {
             pacman_conf: PathBuf::from("/etc/pacman.conf"),
@@ -184,7 +181,6 @@ impl Target {
         self.state_dir.join("aur.log")
     }
 
-    /// The build account's directory.
     fn build_root(&self) -> PathBuf {
         self.state_dir.join("build")
     }
@@ -347,13 +343,12 @@ impl fmt::Display for Refusal {
     }
 }
 
-/// A moment, in seconds since the Unix epoch, as a person reads it.
+/// `seconds` since the Unix epoch, as a person reads it.
 fn moment(seconds: u64) -> String {
     snapshots::moment(i64::try_from(seconds).unwrap_or(i64::MAX))
 }
 
-/// What to start the machine from when what a run cut short left is in
-/// doubt: `snapshot`, from before it began to install, if there is one.
+/// `snapshot` is one from before the run cut short began to install.
 fn start_from(f: &mut fmt::Formatter<'_>, snapshot: Option<&Snapshot>) -> fmt::Result {
     match snapshot {
         Some(snapshot) => write!(
@@ -369,8 +364,8 @@ fn start_from(f: &mut fmt::Formatter<'_>, snapshot: Option<&Snapshot>) -> fmt::R
     }
 }
 
-/// Bytes needed, in MiB rounded up, and bytes there are, rounded down, so
-/// that what is needed never reads as what there is.
+/// Rounded up, and [`mib_down`] down, so that what is needed never reads as
+/// what there is.
 fn mib_up(bytes: u64) -> String {
     format!("{} MiB", bytes.div_ceil(1024 * 1024))
 }
@@ -521,16 +516,16 @@ impl<'a> Update<'a> {
     }
 
     /// Plans with `sources`, then tests the mirrors with packages the plan
-    /// installs, downloading them into pacman's cache, keeps the best speed
+    /// installs, downloading them into pacman's cache. Keeps the best speed
     /// reached as one of this connection's, and prefers a clearly faster
-    /// mirror from then on. This is the test a timer runs now and then
-    /// whatever the speed, so that one slow but steady mirror cannot set
-    /// good enough too low ever to start a test.
+    /// mirror from then on. A timer runs this now and then whatever the speed,
+    /// so that one slow but steady mirror cannot set good enough too low ever
+    /// to start a test.
     ///
     /// # Errors
     ///
-    /// [`Error::Refused`] when a run is going, any error planning meets,
-    /// and when the plan does not prepare or the test is stopped.
+    /// [`Error::Refused`] when a run is going, any error planning meets, and
+    /// when the plan does not prepare or the test is stopped.
     pub fn test_mirrors(&self, sources: Sources<'_>) -> Result<MirrorReport, Error> {
         let mut run = Run::new(self);
         let config = self.target.config()?;
@@ -545,9 +540,8 @@ impl<'a> Update<'a> {
     }
 
     /// Ranks the mirrors for the runs to come with CachyOS's ranking, which
-    /// rewrites the mirror lists. Without it, the lists stay as they are,
-    /// with a warning: testing them in its place would download real
-    /// packages every night, and the monthly test covers them.
+    /// rewrites the mirror lists. Where that is not installed, the lists stay
+    /// as they are, with a warning.
     ///
     /// # Errors
     ///
@@ -643,13 +637,13 @@ impl<'a> Update<'a> {
 /// learned of a package it would have installed or left.
 const MAX_PLANS: usize = 30;
 
-/// CachyOS's ranking of the mirror lists.
 const RANKER: &str = "/usr/bin/cachyos-rate-mirrors";
 
 /// How long the ranking may run: it fetches from every mirror.
 const RANKING_LIMIT: Duration = Duration::from_secs(600);
 
-/// The last line that is not blank of what `stream` says, kept to the end.
+/// The last line of `stream` that is not blank. Reads to the end, so that a
+/// full pipe never blocks what writes it.
 fn last_line(stream: impl Read) -> String {
     io::BufReader::new(stream)
         .lines()
@@ -660,7 +654,6 @@ fn last_line(stream: impl Read) -> String {
         .unwrap_or_default()
 }
 
-/// One run's working state.
 struct Run<'u> {
     target: &'u Target,
     rules: &'u Rules,
@@ -669,7 +662,6 @@ struct Run<'u> {
     approved: &'u [Held],
     picks: Option<&'u [Pick]>,
     shared: Arc<Mutex<Shared>>,
-    /// The plan, once made.
     plan: Option<Plan>,
     /// Where pacman's log was when the run started, and the log.
     log: Option<(PathBuf, u64)>,
@@ -680,7 +672,6 @@ struct Run<'u> {
     /// The updates from the AUR that waited once the run found them changed
     /// there, or one they need not built.
     late_holds: Vec<Held>,
-    /// What changed in each build from the AUR.
     reviews: Vec<Review>,
     /// What a run cut short, finished by this one, removed: before it was
     /// cut, or since.
@@ -741,7 +732,6 @@ impl<'u> Run<'u> {
         }
     }
 
-    /// Checks what can be checked before planning.
     fn preflight(&self, config: &Config) -> Result<(), Refusal> {
         self.not_a_snapshot()?;
         if !config.xfer_command.is_empty() {
@@ -890,8 +880,7 @@ impl<'u> Run<'u> {
         );
     }
 
-    /// Takes the run's lock and starts following pacman's log, and returns
-    /// the lock and pacman's configuration.
+    /// Takes the run's lock and starts following pacman's log.
     fn begin(&mut self) -> Result<(RunLock, Config), Error> {
         let target = self.target;
         fs::create_dir_all(&target.state_dir).map_err(|source| Error::State {
@@ -907,7 +896,6 @@ impl<'u> Run<'u> {
         Ok((lock, config))
     }
 
-    /// Finishes a run cut short, and nothing else.
     fn finish_alone(&mut self) -> Result<Option<Outcome>, Error> {
         let (_lock, config) = self.begin()?;
         self.finish_interrupted(&config)
@@ -936,10 +924,8 @@ impl<'u> Run<'u> {
                 self.report(Progress::Warning(chain(&error)));
             }
         }
-        // Once packages have installed, the builds start whatever was asked
-        // before: a library installed without the rebuilds it needs leaves
-        // them broken. A cancel stops a build, and a rebuild left undone is
-        // found again at the next check.
+        // A cancel is not checked for here: `build_all` heeds it before each
+        // build. A rebuild left undone is found again at the next check.
         if !builds.is_empty() {
             self.build_all(&config, &plan, sources.aur)?;
         }
@@ -1101,8 +1087,6 @@ impl<'u> Run<'u> {
         }
     }
 
-    /// Builds the updates from the source package `base` names, installs
-    /// them, and keeps what changed in their build.
     fn build_base(
         &mut self,
         config: &Config,
@@ -1184,10 +1168,9 @@ impl<'u> Run<'u> {
         Ok(())
     }
 
-    /// Installs the packages built for `base` that the plan updates, each
-    /// checked to be the name and version planned. Those new to the machine
-    /// install as dependencies, as pacman's --asdeps would, so that they go
-    /// with what needs them.
+    /// Installs the packages built for `base` that the plan updates, once
+    /// checked to be the names and versions planned. Those new to the machine
+    /// are marked as dependencies, so that they go with what needs them.
     fn install_built(
         &self,
         config: &Config,
@@ -1220,10 +1203,9 @@ impl<'u> Run<'u> {
         transaction.mark_dependencies(&new).map_err(Error::Install)
     }
 
-    /// Removes what the plan added only for building the updates from the
-    /// AUR, from the repositories or built from the AUR itself, and what it
-    /// added for those in turn, as makepkg's --rmdeps and pamac would,
-    /// unless an update left `undone` still needs it. What anything
+    /// Removes what the plan added only for building the updates from the AUR,
+    /// from the repositories or the AUR itself, and what it added for those in
+    /// turn, unless an update left `undone` still needs it. What anything
     /// installed has come to need stays.
     fn remove_build_only(&self, config: &Config, plan: &Plan, undone: &[&ForeignUpdate]) {
         let runtime: Vec<&String> = plan.builds().flat_map(|update| &update.depends).collect();
@@ -1634,11 +1616,10 @@ impl<'u> Run<'u> {
         self.commit(transaction, dependencies, None)
     }
 
-    /// Commits `transaction`, prepared, keeping what it is to do until
-    /// libalpm returns and what it wrote is on disk, for the next start to
-    /// find should it be cut short. `dependencies` names what it adds that
-    /// is marked as a dependency once it has. A replay of `original` keeps
-    /// where that began.
+    /// Commits `transaction`, prepared, keeping what it is to do until libalpm
+    /// returns and what it wrote is on disk, for the next start to find should
+    /// it be cut short. `dependencies` names what it adds that is marked as a
+    /// dependency after. A replay of `original` keeps where that began.
     fn commit(
         &self,
         transaction: &mut Transaction<'_>,
@@ -1692,8 +1673,7 @@ impl<'u> Run<'u> {
         committed
     }
 
-    /// Keeps the machine from shutting down or sleeping on its own while
-    /// packages install, if logind lets it.
+    /// None, with a warning, when logind refuses.
     fn inhibit(&self) -> Option<Inhibitor> {
         Inhibitor::take("Installing updates")
             .map_err(|error| {
@@ -1812,7 +1792,7 @@ impl<'u> Run<'u> {
         }
     }
 
-    /// Discards what a run cut short left. The run's lock must be held.
+    /// The run's lock must be held.
     fn discard(&self, config: &Config) -> Result<bool, Error> {
         let path = Installing::path(&self.target.state_dir);
         if fs::symlink_metadata(&path).is_err() {
@@ -1836,7 +1816,6 @@ impl<'u> Run<'u> {
         Ok(true)
     }
 
-    /// Does again what `installing` was doing when it was cut short.
     fn again(&self, config: &Config, installing: &Installing) -> Result<(), Error> {
         let mut handle = Handle::open(config, Path::new(&config.db_path), &self.shared)?;
         let local = handle.alpm().localdb();
@@ -1868,7 +1847,7 @@ impl<'u> Run<'u> {
         Ok(())
     }
 
-    /// Tells the person reading the record `what`.
+    /// Goes in the record as an error, for a person to read.
     fn tell(&self, what: String) {
         lock(&self.shared).errors.push(what);
     }
@@ -1888,9 +1867,9 @@ impl<'u> Run<'u> {
         Replaced::replace(&from, &to, &repos).map_err(|source| Error::State { path: to, source })
     }
 
-    /// The room the prepared transaction needs: its download in the cache,
-    /// its growth on the root and room to spare, and when kernels install,
-    /// room in `/boot` for new boot images beside the old.
+    /// The room the prepared transaction needs: its download in the cache, its
+    /// growth on the root and room to spare, and when it rebuilds boot images,
+    /// room in `/boot` for new ones beside the old.
     fn room(&self, config: &Config, transaction: &Transaction<'_>) -> Room {
         let rules = self.rules;
         let sizes = transaction.sizes(rules.boot_packages());
@@ -1921,7 +1900,6 @@ impl<'u> Run<'u> {
         }
     }
 
-    /// The record of the run that ended with `result`.
     fn record(&self, started: u64, result: &Result<Outcome, Error>) -> LastRun {
         let Changes {
             installed,
@@ -1992,9 +1970,7 @@ impl<'u> Run<'u> {
     }
 }
 
-/// Why a build did not install.
 enum BuildError {
-    /// It waits.
     Held(HoldReason),
     Failed(Error),
 }
@@ -2095,8 +2071,7 @@ impl RunLock {
     }
 }
 
-/// The refusal for a run cut short on `started`, if that can be told,
-/// that cannot be finished for the reason `why`.
+/// `started` is none when that cannot be told.
 fn unfinished(config: &Config, started: Option<u64>, why: String) -> Error {
     let snapshot = started.and_then(|started| {
         snapshots::before(
@@ -2111,7 +2086,6 @@ fn unfinished(config: &Config, started: Option<u64>, why: String) -> Error {
     })
 }
 
-/// Removes the file at `path`, left by a run cut short.
 fn remove(path: &Path) -> Result<(), Error> {
     fs::remove_file(path).map_err(|source| Error::State {
         path: path.to_owned(),
@@ -2119,7 +2093,6 @@ fn remove(path: &Path) -> Result<(), Error> {
     })
 }
 
-/// Takes away what a run cut short kept at `path`.
 fn forget(path: &Path) -> Result<(), Error> {
     Installing::forget(path).map_err(|source| Error::State {
         path: path.to_owned(),

@@ -1,26 +1,17 @@
 // SPDX-FileCopyrightText: 2026 GateIron, LLC
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! One machine updated every night from the corpus: the planner and the
-//! rules decide, through the same traits as on a real machine, and the
-//! machine installs what the plan says.
+//! One machine updated every night from the corpus: each night the package
+//! manager offers the newest build of each package that had reached the
+//! repositories by then, and the tracker and CachyOS's archive answer as they
+//! would have that night.
 //!
-//! Each night the package manager offers the newest build of each package
-//! that had reached the repositories by then, and the tracker, CachyOS's
-//! archive and Arch's history answer as they would have that night.
+//! The package manager accepts whatever the rules let through: libalpm cannot
+//! resolve a corpus that leaves out the rest of the distribution.
 //!
-//! What this does not cover: the package manager accepts whatever the
-//! rules let through, because libalpm's resolution cannot run on a corpus
-//! that leaves out the rest of the distribution, so the planner's loop of
-//! attempts and missing dependencies is not exercised here; and the live
-//! readers in `saferupdate_core::web` are replaced by the corpus.
-//! `tests/planning.rs` and the tests in `web.rs` cover those.
-//!
-//! Everything else the machine has is one package, [`EVERYTHING_ELSE`],
-//! with a new build every day. Arch's daily snapshots
-//! (`archive.archlinux.org/repos/YYYY/MM/DD/`) bear that out: on every one
-//! of the 419 days from 2025-10-01 to 2026-12-10 that has a snapshot, its
-//! core.db or extra.db differs in size from the snapshot before it.
+//! [`EVERYTHING_ELSE`], one package with a new build every day, stands in for
+//! the packages the corpus leaves out, as Arch's repositories change every
+//! day.
 
 use crate::corpus::{Build, Corpus, Package};
 use crate::recorded::{Nothing, Recorded, newest, relations};
@@ -42,10 +33,8 @@ use saferupdate_core::sources::{Archive, Issue, News, Sources, Tracker, Unavaila
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, SystemTime};
 
-/// The stand-in for every package the corpus leaves out.
 pub const EVERYTHING_ELSE: &str = "everything-else";
 
-/// The plan made on one night, and what the machine had once it was done.
 pub struct Night {
     pub at: Timestamp,
     pub plan: Plan,
@@ -56,12 +45,10 @@ pub struct Night {
 }
 
 impl Night {
-    /// The day the night falls on.
     pub fn date(&self) -> Date {
         TimeZone::UTC.to_datetime(self.at).date()
     }
 
-    /// The name and version of each build that installed.
     pub fn installs(&self) -> impl Iterator<Item = (&str, &str)> {
         installs(&self.plan)
     }
@@ -81,8 +68,8 @@ pub fn nights(first: Date, last: Date) -> Vec<Timestamp> {
     nights
 }
 
-/// The plans of a machine that updates on each of `nights` by `rules`, up to
-/// date on the first.
+/// A machine up to date on the first night, updated by `rules` on each of
+/// `nights`.
 pub fn replay(corpus: &Corpus, rules: &Rules, nights: &[Timestamp]) -> Vec<Night> {
     let everything_else = everything_else(nights);
     let packages: Vec<&Package> = corpus
@@ -150,8 +137,7 @@ pub fn replay(corpus: &Corpus, rules: &Rules, nights: &[Timestamp]) -> Vec<Night
         .collect()
 }
 
-/// The plan on `night`, one of `year` under `rules`, when a person picks
-/// `picks`.
+/// The plan on night `at` of `year` when a person picks `picks`.
 pub fn picked(corpus: &Corpus, rules: &Rules, year: &[Night], at: usize, picks: Vec<Pick>) -> Plan {
     let everything_else = everything_else(&year.iter().map(|night| night.at).collect::<Vec<_>>());
     let packages: Vec<&Package> = corpus
@@ -190,8 +176,7 @@ pub fn picked(corpus: &Corpus, rules: &Rules, year: &[Night], at: usize, picks: 
     )
 }
 
-/// The name and version of each build `plan` installs, from the
-/// repositories or the archive.
+/// From the repositories or the archive, by name and version.
 fn installs(plan: &Plan) -> impl Iterator<Item = (&str, &str)> {
     plan.packages()
         .iter()
@@ -204,8 +189,8 @@ fn installs(plan: &Plan) -> impl Iterator<Item = (&str, &str)> {
         )
 }
 
-/// The plan at `at` for a machine with each of `packages` offered a new
-/// build, with `news` the only source that knows anything.
+/// The plan at `at` with a new build offered of each of `packages`, where
+/// only `news` knows anything.
 pub fn plan_with_news(
     rules: &Rules,
     packages: &BTreeSet<String>,
@@ -248,9 +233,6 @@ pub fn plan_with_news(
     plan(rules, pending, Nothing, news, &mut Local::default(), at)
 }
 
-/// The plan for `pending` at `at`, with `sources` answering for the
-/// tracker and the archive, and `news` for the news, on a
-/// machine that has kept `local`.
 fn plan<S>(
     rules: &Rules,
     pending: Pending,
@@ -281,10 +263,8 @@ where
         .expect("every night plans")
 }
 
-/// The numbers of the tracker's issues that the rules read as reports that
-/// `build` of `package` does not boot, whenever they were open: what the
-/// plan says when the build is offered long after its wait, in place of the
-/// one before it, with every issue open.
+/// The tracker's issues that the rules read as reports that `build` does not
+/// boot, whenever they were open.
 pub fn reports(rules: &Rules, corpus: &Corpus, package: &Package, build: &Build) -> Vec<u64> {
     let position = package
         .builds
@@ -321,8 +301,7 @@ pub fn reports(rules: &Rules, corpus: &Corpus, package: &Package, build: &Build)
     }
 }
 
-/// [`EVERYTHING_ELSE`]: a build at the start of every day, from the day
-/// before the first night.
+/// A build at the start of every day, from the day before the first night.
 fn everything_else(nights: &[Timestamp]) -> Package {
     let first = TimeZone::UTC
         .to_datetime(nights[0])
@@ -356,8 +335,6 @@ fn everything_else(nights: &[Timestamp]) -> Package {
     }
 }
 
-/// What the package manager offers on a night: the newest build of each
-/// package installed.
 fn pending(packages: &[&Package], installed: &BTreeMap<&str, &Build>, at: Timestamp) -> Pending {
     let mut pending = Pending::default();
     for package in packages {
@@ -379,7 +356,6 @@ fn pending(packages: &[&Package], installed: &BTreeMap<&str, &Build>, at: Timest
     pending
 }
 
-/// `offered` as an upgrade from `current`.
 fn offer(package: &Package, offered: &Build, current: &Build) -> Offer {
     Offer {
         package: PendingUpgrade {
@@ -402,7 +378,6 @@ fn offer(package: &Package, offered: &Build, current: &Build) -> Offer {
     }
 }
 
-/// A package manager that accepts any upgrade of what it offers.
 struct Offered {
     pending: Pending,
 }
@@ -467,8 +442,7 @@ fn installed_build(build: &Build) -> InstalledBuild {
     }
 }
 
-/// A tracker with every issue open, and an archive and a history that know
-/// of nothing.
+/// A tracker with every issue open, and an archive that knows of nothing.
 #[derive(Clone, Copy)]
 struct EveryIssue<'c>(&'c Corpus);
 

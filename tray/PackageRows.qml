@@ -8,8 +8,6 @@ import QtQuick.Controls as QQC2
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
 
-// A list of packages under a line that says what they are, each with what
-// it changes or why it waits.
 ColumnLayout {
     id: rows
 
@@ -46,7 +44,6 @@ ColumnLayout {
                 textFormat: Text.PlainText
                 wrapMode: Text.Wrap
             }
-            // Further in than the name, so that it reads as the package's.
             QQC2.Label {
                 Layout.fillWidth: true
                 Layout.leftMargin: Kirigami.Units.gridUnit

@@ -1,10 +1,10 @@
 // SPDX-FileCopyrightText: 2026 GateIron, LLC
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! What each update from the AUR downloads to build, for a person to see
-//! before it does. A package's `.SRCINFO` in the AUR names its sources, and
-//! the server of each says how large it is. The answers are kept, so each
-//! build is asked about once.
+//! How much each update from the AUR downloads to build, for a person to see
+//! first. A package's `.SRCINFO` in the AUR names its sources, and the server
+//! of each says how large it is. The answers are kept, so each build is asked
+//! about once.
 
 use super::aur::Srcinfo;
 use crate::atomic;
@@ -15,9 +15,8 @@ use std::collections::BTreeMap;
 use std::io;
 use std::path::Path;
 
-/// The most sources one build is asked about, and how many asked at once
-/// leave the other builds to the next time: hundreds would keep a check
-/// waiting.
+/// The most sources one build is asked about. Once this many are to be asked
+/// about at once, the other builds are left to the next time.
 const MOST_SOURCES: usize = 50;
 
 /// The longest address asked, in bytes. A build with a longer one would fail
@@ -33,7 +32,6 @@ const UNKNOWN_FOR: u64 = 24 * 3600;
 #[serde(transparent)]
 pub(super) struct Sizes(BTreeMap<String, Asked>);
 
-/// What was found of one build.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct Asked {
     /// When the build last changed in the AUR, in seconds since the Unix
@@ -46,8 +44,7 @@ struct Asked {
 }
 
 impl Sizes {
-    /// What is kept at `path`, or nothing when it cannot be read: each build
-    /// is asked about again.
+    /// Empty when it cannot be read: each build is asked about again.
     pub(super) fn load(path: &Path) -> Self {
         std::fs::read(path)
             .ok()
@@ -71,12 +68,14 @@ impl Sizes {
             .filter(|asked| asked.last_modified == update.last_modified)
     }
 
-    /// Finds what each of `updates` downloads, unless it is known, and
-    /// forgets every other build. `srcinfo` gives a source package's
-    /// `.SRCINFO`, and is asked for no more once it cannot, as each would
-    /// keep a check waiting. `ask` gives how large the file at each address is, where its
-    /// server says, or none when they could not be asked: those builds are
-    /// asked about again the next time.
+    /// Finds what each of `updates` downloads, unless it is known, and forgets
+    /// every other build.
+    ///
+    /// `srcinfo` gives a source package's `.SRCINFO`. Once it fails it is
+    /// asked for no more, as each failure would keep a check waiting. `ask`
+    /// gives how large the file at each address is, where its server says, or
+    /// none when they could not be asked: those builds are asked about again
+    /// the next time.
     pub(super) fn learn(
         &mut self,
         updates: &[&ForeignUpdate],
@@ -155,9 +154,9 @@ impl Sizes {
     }
 }
 
-/// The addresses among a build's `sources`, or none when their sizes cannot
-/// all be asked for: a repository's is known only by cloning it. A source
-/// with no address comes with the build.
+/// The addresses among a build's `sources`: none when there are none, or when
+/// their sizes cannot all be asked for, as a git repository's is known only by
+/// cloning it. A source with no address comes with the build.
 fn addresses(sources: &[String]) -> Option<Vec<String>> {
     let mut urls = Vec::new();
     for source in sources {

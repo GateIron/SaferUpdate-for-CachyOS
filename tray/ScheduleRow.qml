@@ -7,8 +7,8 @@ import QtQuick.Layouts
 import org.kde.ki18n
 import org.kde.kirigami as Kirigami
 
-// The scheduled update: on or off, and its time. Each change asks for an
-// administrator's password, so a time is sent once the arrows stop.
+// Each change asks for an administrator's password, so a time is sent once the
+// arrows stop.
 RowLayout {
     id: row
 

@@ -127,9 +127,9 @@ ServiceClient::ServiceClient(const QDBusConnection &bus, QObject *parent)
     m_bus.connect(serviceName, objectPath, propertiesInterface, u"PropertiesChanged"_s, this, SLOT(onPropertiesChanged(QString, QVariantMap, QStringList)));
 
     // The service starts when called and stops once idle: it is read again
-    // whenever it starts, and is idle while it is not running. Reading it
-    // here starts it at every login, for as long as the read takes: the
-    // tray's icon has to say from the start whether updates or a restart wait.
+    // whenever it starts. Reading it here starts it at every login, because
+    // the tray's icon has to say from the start whether updates or a restart
+    // wait.
     auto *watcher = new QDBusServiceWatcher(serviceName, m_bus, QDBusServiceWatcher::WatchForOwnerChange, this);
     connect(watcher, &QDBusServiceWatcher::serviceOwnerChanged, this, [this](const QString &, const QString &, const QString &owner) {
         if (owner.isEmpty()) {
@@ -266,8 +266,8 @@ void ServiceClient::onPropertiesChanged(const QString &interface, const QVariant
     }
 }
 
-// Every property at once, with no generated getter: each of those blocks
-// until the service answers, which it may first have to start for.
+// Not with the generated getters: each blocks until the service answers, which
+// it may first have to start for.
 void ServiceClient::refresh()
 {
     if (m_refreshing) {

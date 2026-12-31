@@ -29,7 +29,7 @@ impl fmt::Display for Snapshot {
     }
 }
 
-/// A moment, in seconds since the Unix epoch, as a person reads it.
+/// `seconds` since the Unix epoch, as a person reads it.
 pub(super) fn moment(seconds: i64) -> String {
     Timestamp::from_second(seconds).map_or_else(
         |_| format!("{seconds} seconds since the Unix epoch"),
@@ -37,7 +37,7 @@ pub(super) fn moment(seconds: i64) -> String {
     )
 }
 
-/// What snapper records of one snapshot, in its info.xml.
+/// From a snapshot's info.xml.
 struct Info {
     number: u64,
     kind: String,
@@ -70,7 +70,7 @@ pub(super) fn before(root: &Path, started: i64) -> Option<Snapshot> {
     })
 }
 
-/// snapper's record of a snapshot, if it reads as one: its date is in UTC.
+/// snapper writes the date in UTC.
 fn read(path: &Path) -> Option<Info> {
     let text = fs::read_to_string(path).ok()?;
     let document = roxmltree::Document::parse(&text).ok()?;

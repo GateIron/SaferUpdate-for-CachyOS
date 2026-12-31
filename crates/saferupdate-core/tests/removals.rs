@@ -56,8 +56,8 @@ fn conflict(name: &str, version: &str, with: &str) -> Removal {
     }
 }
 
-/// Asserts that the player waits for a person to approve removing the
-/// codec, which stays, being of use for `kept_for`.
+/// The player waits for a person to approve removing the codec, which is of
+/// use for `kept_for`.
 fn asks_first(plan: &Plan, kept_for: KeptFor) {
     assert_eq!(
         holds(plan, "player"),
@@ -68,7 +68,7 @@ fn asks_first(plan: &Plan, kept_for: KeptFor) {
     assert_eq!(offered, ["player"]);
 }
 
-/// Asserts that the player waits and no one is asked: the codec is needed.
+/// No one is asked: the codec is needed.
 fn stays(plan: &Plan) {
     assert!(
         matches!(holds(plan, "player"), HoldReason::Conflict { with, .. } if with == "codec"),

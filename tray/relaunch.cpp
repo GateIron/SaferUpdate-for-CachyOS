@@ -28,8 +28,8 @@ namespace
 // Long enough for the record of the update to be read and told of.
 constexpr auto quietFor = 2s;
 
-// Where the build that took this one's place is, or empty when none did:
-// the kernel marks the file a program started from once it is replaced.
+// Where the new build is, or empty: the kernel marks the file a program
+// started from once it is replaced.
 std::string newBuild()
 {
     constexpr std::string_view replaced = " (deleted)";

@@ -3,12 +3,10 @@
 
 //! How fast downloads run here, and the test of the mirrors.
 //!
-//! pacman moves to the next mirror only when a transfer stalls, never when
-//! it is merely slow, and a mirror ranked first can crawl for months. So a
-//! download slower than good enough for this connection stops, the mirrors
-//! are tested, and a clearly faster one is moved first for the rest of it
-//! and for the runs after. Good enough is learned from the best speeds of
-//! past downloads.
+//! pacman moves to the next mirror only when a transfer stalls, never when it
+//! is merely slow. So a download slower than good enough for this connection
+//! stops, the mirrors are tested, and a clearly faster one is moved first for
+//! the rest of it and for the runs after.
 
 use crate::atomic;
 use serde::{Deserialize, Serialize};
@@ -24,17 +22,15 @@ pub struct SpeedHistory {
 }
 
 impl SpeedHistory {
-    /// How many speeds are kept.
     const KEPT: usize = 10;
     /// Until this many are known, good enough is [`Self::FLOOR`].
     const KNOWN_FROM: usize = 3;
-    /// Good enough while too few speeds are known: 500 KiB/s.
+    /// In bytes a second.
     const FLOOR: u64 = 500 * 1024;
-    /// Good enough is this share of the median, in percent.
+    /// In percent of the median.
     const SHARE: u64 = 80;
 
-    /// The history kept in `path`, or none when there is none yet or it
-    /// cannot be read: it is relearned.
+    /// The history kept in `path`, or an empty one when it cannot be read.
     #[must_use]
     pub fn load(path: &Path) -> Self {
         fs::read(path)
@@ -63,8 +59,8 @@ impl SpeedHistory {
         self.best.drain(..excess);
     }
 
-    /// The slowest speed that is good enough for this connection, in bytes
-    /// a second: 80% of the median of the best speeds kept.
+    /// The slowest speed that is good enough for this connection, in bytes a
+    /// second: a share of the median of the speeds kept.
     #[must_use]
     pub fn good_enough(&self) -> u64 {
         if self.best.len() < Self::KNOWN_FROM {
@@ -82,20 +78,18 @@ impl SpeedHistory {
     }
 }
 
-/// Where the history is kept in SaferUpdate's state directory.
 pub(super) fn history_path(state_dir: &Path) -> PathBuf {
     state_dir.join("download-speeds.json")
 }
 
-/// The mirrors a test found clearly faster, by host, kept between runs so
-/// that the next starts on them: at most one from each mirror list.
+/// The mirrors a test found clearly faster, by host: at most one from each
+/// mirror list.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Preferred {
     hosts: Vec<String>,
 }
 
 impl Preferred {
-    /// The mirrors kept in `state_dir`, or none.
     pub(super) fn load(state_dir: &Path) -> Self {
         fs::read(Self::path(state_dir))
             .ok()
@@ -108,7 +102,7 @@ impl Preferred {
         atomic::write(&Self::path(state_dir), &json, 0o644)
     }
 
-    /// Forgets them, as a new ranking of the mirror lists supersedes them.
+    /// For when a new ranking of the mirror lists supersedes them.
     pub(super) fn forget(state_dir: &Path) -> io::Result<()> {
         match fs::remove_file(Self::path(state_dir)) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
@@ -150,15 +144,15 @@ pub(super) struct Pace {
 }
 
 impl Pace {
-    /// How often the download is sampled.
     pub(super) const SAMPLE: Duration = Duration::from_secs(30);
-    /// Slow this long in a row, it is slow.
+    /// Slow this long in a row, a download is too slow.
     const SLOW_RUNNING: Duration = Duration::from_secs(120);
-    /// Slow this long in all, it is slow.
+    /// Slow this long in all, a download is too slow.
     const SLOW_IN_ALL: Duration = Duration::from_secs(270);
-    /// Unless what is left would take less than this at its speed.
+    /// Never too slow when what is left would take less than this at its
+    /// speed.
     const NEARLY_DONE: Duration = Duration::from_secs(60);
-    /// Only a download this big says how fast the connection is: 20 MB.
+    /// Only a download this big, in bytes, says how fast the connection is.
     pub(super) const TELLING: u64 = 20_000_000;
 
     pub(super) fn new(good_enough: u64) -> Self {
@@ -194,13 +188,11 @@ impl Pace {
             && (self.slow_running >= Self::SLOW_RUNNING || self.slow_in_all >= Self::SLOW_IN_ALL)
     }
 
-    /// The best speed sampled.
     pub(super) fn best(&self) -> u64 {
         self.best
     }
 }
 
-/// Bytes a second, for `bytes` in `time`.
 pub(super) fn per_second(bytes: u64, time: Duration) -> u64 {
     let millis = time.as_millis().max(1);
     u64::try_from(u128::from(bytes) * 1000 / millis).unwrap_or(u64::MAX)
@@ -217,13 +209,12 @@ pub(super) struct Candidate {
 /// again, so that a burst of someone else's traffic counts against it once.
 pub(super) const ORDER: [usize; 4] = [0, 1, 2, 0];
 
-/// The longest one test runs.
 pub(super) const TEST_LIMIT: Duration = Duration::from_secs(30);
 
-/// The packages to test with, one a test: those big enough to measure, 2 MB
-/// or more, nearest to taking 5 seconds at good enough, so that nothing
-/// fetched is thrown away and no test runs long. None unless there is one
-/// for every test: fewer could not test the first mirror twice.
+/// The packages to test with, one a test: those of 2 MB or more nearest to
+/// taking 5 seconds at good enough. They are among those to install, so
+/// nothing fetched is thrown away. Empty when there are too few for every
+/// test.
 pub(super) fn test_packages(mut candidates: Vec<Candidate>, good_enough: u64) -> Vec<Candidate> {
     const SMALLEST: u64 = 2_000_000;
     let aim = good_enough.saturating_mul(5);
@@ -252,8 +243,8 @@ pub(super) fn faster(tests: &[(usize, u64)]) -> Option<usize> {
         .map(|&(mirror, _)| mirror)
 }
 
-/// A server's scheme and host, which the repositories one mirror list
-/// serves share.
+/// A server's scheme and host, which are the same for every repository one
+/// mirror list serves.
 pub(super) fn host(server: &str) -> &str {
     let after_scheme = server.find("://").map_or(0, |at| at + 3);
     server[after_scheme..]

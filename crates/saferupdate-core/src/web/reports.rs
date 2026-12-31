@@ -17,7 +17,6 @@ use std::time::Duration;
 /// wrong, and logs follow.
 const MAX_TEXT: usize = 4_000;
 
-/// The most lines of a report's field for the versions that are read.
 const MAX_VERSION_LINES: usize = 6;
 
 pub(super) struct ProblemReports {
@@ -33,7 +32,6 @@ pub(super) struct ProblemReports {
 }
 
 impl ProblemReports {
-    /// The reports where `rules` say they are.
     pub(super) fn new(rules: &Rules) -> Self {
         let cachyos = rules.cachyos_reports().map(|(repository, label)| {
             format!(
@@ -51,7 +49,6 @@ impl ProblemReports {
         }
     }
 
-    /// Keeps the pages in `dir` between runs.
     pub(super) fn keep_in(&mut self, dir: &Path) {
         self.kept = Some(dir.join("reports.json"));
     }
@@ -141,7 +138,6 @@ impl Reports for ProblemReports {
     }
 }
 
-/// A page of issues, as GitLab's API gives it.
 fn parse_gitlab(body: &[u8]) -> Result<Vec<Report>, serde_json::Error> {
     #[derive(Deserialize)]
     struct Item {
@@ -177,7 +173,6 @@ fn parse_gitlab(body: &[u8]) -> Result<Vec<Report>, serde_json::Error> {
         .collect())
 }
 
-/// A page of issues, as GitHub's API gives it.
 fn parse_github(body: &[u8]) -> Result<Vec<Report>, serde_json::Error> {
     #[derive(Deserialize)]
     struct Item {
@@ -201,7 +196,6 @@ fn parse_github(body: &[u8]) -> Result<Vec<Report>, serde_json::Error> {
         .collect())
 }
 
-/// The changes to a package, as GitLab's API gives them.
 fn parse_changes(body: &[u8]) -> Result<Vec<PackageChange>, serde_json::Error> {
     #[derive(Deserialize)]
     struct Item {

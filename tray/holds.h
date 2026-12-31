@@ -20,7 +20,6 @@ struct Held {
 };
 
 struct Breakdown {
-    // Every package that waits, with why.
     QList<PackageList::Package> all;
     // The core components being validated: each waiting out its own time,
     // or for CachyOS's kernel tracker to be read.
@@ -60,9 +59,8 @@ QStringList waitsFor(const QJsonObject &reason);
 // The day a wait ends on, or none when it is over or is for no time.
 QDate until(const QJsonObject &reason);
 
-// Why the package called name waits, for a person to read, as rich text.
+// As rich text.
 QString describe(const QString &name, const QJsonObject &reason);
 
-// Why the update removes an installed package, in a sentence.
 QString describeRemoval();
 }

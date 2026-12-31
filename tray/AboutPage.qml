@@ -7,9 +7,8 @@ import QtQuick.Layouts
 import org.kde.ki18n
 import org.kde.kirigami as Kirigami
 
-// What this is, whose it is and what it is built with. Kirigami's own page
-// shows the license as a row that reads as a setting, and what an
-// application is built with spread over as many rows.
+// Kirigami's own page shows the license as a row that reads as a setting, and
+// what an application is built with spread over as many rows.
 Kirigami.ScrollablePage {
     id: page
 

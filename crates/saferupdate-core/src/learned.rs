@@ -3,9 +3,8 @@
 
 //! What packages need that they do not say, learned by reading their files
 //! once downloaded: a program built against a newer library than the one
-//! installed can need what only the newer one has, with nothing in its
-//! package to say so. Kept between runs, so that every plan from then on
-//! knows.
+//! installed can need what only the newer one has, with nothing in its package
+//! to say so.
 
 use crate::atomic;
 use crate::plan::ForeignUpdate;
@@ -36,8 +35,8 @@ pub struct Learned {
 }
 
 impl Learned {
-    /// What is kept at `path`, or nothing, with why on standard error, when
-    /// it cannot be read: what is missing is learned again.
+    /// What is kept at `path`. When that cannot be read, which goes to
+    /// standard error, nothing: what is missing is learned again.
     #[must_use]
     pub fn load(path: &Path) -> Self {
         let read = match std::fs::read(path) {
@@ -68,7 +67,6 @@ impl Learned {
         self.needs.len() > known
     }
 
-    /// What was learned that `version` of `package` needs.
     pub(crate) fn of<'l>(
         &'l self,
         package: &'l str,

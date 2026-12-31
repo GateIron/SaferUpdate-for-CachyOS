@@ -136,7 +136,6 @@ fn a_build_that_fixes_it_and_has_waited_goes_before_one_that_has_not() {
     assert_eq!(plan.warnings(), [""; 0]);
 }
 
-/// With the driver it needs.
 #[test]
 fn what_the_fix_needs_installs_with_it() {
     let driver = |version: &str, age| pkg("nvidia-utils", version).built(days_ago(age));

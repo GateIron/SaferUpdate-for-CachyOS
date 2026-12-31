@@ -17,7 +17,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::{fs, io};
 
-/// What lists the builds kept, beside them.
 const INDEX: &str = "index.json";
 
 /// How many of a package's builds whose waits are over are kept, the newest:
@@ -75,7 +74,6 @@ pub(crate) fn exact_needs(
     })
 }
 
-/// The name of the file at `url`.
 pub(crate) fn file_of(url: &str) -> &str {
     url.rsplit('/').next().unwrap_or(url)
 }
@@ -263,7 +261,6 @@ mod tests {
         }
     }
 
-    /// Each of `versions` kept in `dir`, with its file and signature.
     fn keeping(dir: &Path, versions: &[&str]) -> Kept {
         let mut kept = Kept::load(dir);
         for version in versions {
@@ -276,8 +273,7 @@ mod tests {
         kept
     }
 
-    /// The versions left of `versions` when `installed` is and `latest` is
-    /// offered, with the waits of those in `over` over.
+    /// The versions left when the waits of those in `over` are over.
     fn left(versions: &[&str], installed: &str, latest: &str, over: &[&str]) -> Vec<String> {
         let dir = tempfile::tempdir().unwrap();
         let mut kept = keeping(dir.path(), versions);

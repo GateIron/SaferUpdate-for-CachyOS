@@ -5,5 +5,4 @@
 
 #include <KAboutData>
 
-// The application as its About page and the desktop name it.
 KAboutData aboutSaferUpdate();

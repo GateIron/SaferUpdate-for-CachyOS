@@ -5,7 +5,7 @@
   "type": "object",
   "properties": {
     "archived": {
-      "description": "Older builds of boot packages that wait, from CachyOS's archive, that install in their place. A plan from before these were listed has none.",
+      "description": "Older builds of boot packages that wait, from CachyOS's archive, that install in their place.",
       "type": "array",
       "default": [],
       "items": {
@@ -25,7 +25,7 @@
       "minimum": 0
     },
     "foreign": {
-      "description": "Updates to packages that no repository offers, by name. A plan from before these were listed has none.",
+      "description": "Updates to packages that no repository offers, by name.",
       "type": "array",
       "default": [],
       "items": {
@@ -37,7 +37,7 @@
       "const": 1
     },
     "news": {
-      "description": "The news items that ask for manual steps and have not been acknowledged: until they are, everything waits. A plan from before these were listed has none.",
+      "description": "The news items that ask for manual steps and have not been acknowledged: until they are, everything waits.",
       "type": "array",
       "default": [],
       "items": {
@@ -52,7 +52,7 @@
       }
     },
     "removals": {
-      "description": "The installed packages it removes because they are in its way, by name, besides those that what installs replaces. A plan from before these were listed has none.",
+      "description": "The installed packages it removes because they are in its way, by name, besides those that what installs replaces.",
       "type": "array",
       "default": [],
       "items": {
@@ -60,7 +60,7 @@
       }
     },
     "sets": {
-      "description": "The updates that install together or not at all, or are released together, in order of their first package's name. A plan from before these were listed has none.",
+      "description": "The updates that install together or not at all, or are released together, in order of their first package's name.",
       "type": "array",
       "default": [],
       "items": {
@@ -68,7 +68,7 @@
       }
     },
     "upcoming": {
-      "description": "Older builds of boot packages that wait, as the builds offered do, that would install in their place as their own waits end, the soonest first. A plan from before these were listed has none.",
+      "description": "Older builds of boot packages that wait, as the builds offered do, that would install in their place as their own waits end, the soonest first.",
       "type": "array",
       "default": [],
       "items": {
@@ -76,7 +76,7 @@
       }
     },
     "warnings": {
-      "description": "What could not be checked or honoured while planning, for a person to read. A plan from before these were listed has none.",
+      "description": "What could not be checked or honoured while planning, for a person to read.",
       "type": "array",
       "default": [],
       "items": {
@@ -101,7 +101,7 @@
           "default": false
         },
         "fits": {
-          "description": "What it and the builds from the same source need of the packages the rules name as starting the machine, as they state it, such as `nvidia-utils=625.10.02`: the driver a kernel's module fits. A plan from before these were listed has none.",
+          "description": "What it and the builds from the same source need of the packages the rules name as starting the machine, as they state it, such as `nvidia-utils=625.10.02`: the driver a kernel's module fits.",
           "type": "array",
           "default": [],
           "items": {
@@ -113,7 +113,7 @@
           "type": "string"
         },
         "offered_waits": {
-          "description": "Why the build offered waits. A plan from before this was listed has none.",
+          "description": "Why the build offered waits. None in a plan from before this was listed.",
           "anyOf": [
             {
               "$ref": "#/$defs/HoldReason"
@@ -152,7 +152,7 @@
           "type": "string"
         },
         "with": {
-          "description": "The other packages it installs only with, by name: older builds, or updates in the build offered. A plan from before these were listed has none.",
+          "description": "The other packages it installs only with, by name: older builds, or updates in the build offered.",
           "type": "array",
           "default": [],
           "items": {
@@ -233,7 +233,7 @@
           "default": null
         },
         "may_be_picked": {
-          "description": "Whether a person may pick it though it waits. A plan from before this was listed lets none be.",
+          "description": "Whether a person may pick it, even if it waits.",
           "type": "boolean",
           "default": false
         },
@@ -242,7 +242,7 @@
           "type": "string"
         },
         "needs": {
-          "description": "The other updates it needs, by name, each of which installs with it.",
+          "description": "The other updates it needs, by name, which install with it.",
           "type": "array",
           "default": [],
           "items": {
@@ -263,7 +263,7 @@
           "format": "int64"
         },
         "rebuild": {
-          "description": "Why it is built again, when it is. A plan from before these were listed has none.",
+          "description": "Why it is built again, when it is.",
           "anyOf": [
             {
               "$ref": "#/$defs/Rebuild"
@@ -485,7 +485,7 @@
           ]
         },
         {
-          "description": "It would remove installed packages in its way that no other package needs, but that the machine may still have a use for. That is for a person to approve.",
+          "description": "It would remove installed packages in its way that no other package needs, but that the machine may still have a use for. A person has to approve that.",
           "type": "object",
           "properties": {
             "kind": {
@@ -879,7 +879,7 @@
           ]
         },
         {
-          "description": "No one maintains it in the AUR, so anyone may adopt it and change its build, and give it up again.",
+          "description": "No one maintains it in the AUR, so anyone may adopt it and change its build.",
           "type": "object",
           "properties": {
             "kind": {
@@ -953,7 +953,7 @@
           ]
         },
         {
-          "description": "Those who maintain it in the AUR took it over, it was first needed, new to the machine, or SaferUpdate first saw it, not long ago, and this build of it is new: each waits as the first did.",
+          "description": "Those who maintain it in the AUR took it over, it was first needed, or SaferUpdate first saw it, not long ago, so each new build of it waits as the first did.",
           "type": "object",
           "properties": {
             "kind": {
@@ -1322,13 +1322,13 @@
           "format": "int64"
         },
         "download_size": {
-          "description": "Bytes still to download, which is none once it is in the package cache.",
+          "description": "Bytes still to download: none once it is in the package cache.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
         },
         "may_be_picked": {
-          "description": "Whether a person may pick it though it waits. A plan from before this was listed lets none be.",
+          "description": "Whether a person may pick it, even if it waits.",
           "type": "boolean",
           "default": false
         },
@@ -1337,7 +1337,7 @@
           "type": "string"
         },
         "needs": {
-          "description": "The other updates it needs, by name, each of which installs with it.",
+          "description": "The other updates it needs, by name, which install with it.",
           "type": "array",
           "default": [],
           "items": {
@@ -1357,7 +1357,7 @@
           "type": "string"
         },
         "size": {
-          "description": "Bytes its file has, downloaded or not. A plan from before this was listed has none.",
+          "description": "Bytes its file has, downloaded or not. 0 in a plan from before this was listed.",
           "type": "integer",
           "format": "uint64",
           "default": 0,
@@ -1513,7 +1513,7 @@
           ]
         },
         {
-          "description": "It links a library that nothing installed provides, as a library installed before, or a rebuild that failed, leaves it.",
+          "description": "It links a library that nothing installed provides, as when that library was replaced before, or a rebuild failed.",
           "type": "object",
           "properties": {
             "kind": {

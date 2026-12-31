@@ -8,18 +8,17 @@
 use zbus::blocking::{Connection, Proxy};
 use zbus::zvariant::OwnedFd;
 
-/// logind's lock on shutting down and sleeping, held until dropped.
+/// Held until dropped.
 #[derive(Debug)]
 pub(super) struct Inhibitor {
     _lock: OwnedFd,
 }
 
 impl Inhibitor {
-    /// What is blocked. Closing the lid is named too: logind ignores a
-    /// sleep lock for the lid unless told otherwise (`LidSwitchIgnoreInhibited`).
+    /// The lid is named too: logind ignores a sleep lock for it unless told
+    /// otherwise (`LidSwitchIgnoreInhibited`).
     const WHAT: &str = "shutdown:sleep:handle-lid-switch";
 
-    /// Takes the lock from logind on the system bus.
     pub(super) fn take(why: &str) -> zbus::Result<Self> {
         Self::take_from(&Connection::system()?, why)
     }
@@ -44,8 +43,7 @@ mod tests {
     use zbus::blocking::connection::Builder;
     use zbus::zvariant::OwnedFd;
 
-    /// logind as far as Inhibit goes, over a socket pair, so that no bus is
-    /// involved.
+    /// logind's Inhibit, over a socket pair rather than a bus.
     struct Logind(Sender<(String, String, String, String)>);
 
     #[zbus::interface(name = "org.freedesktop.login1.Manager")]

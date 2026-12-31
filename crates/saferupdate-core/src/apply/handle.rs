@@ -32,9 +32,9 @@ pub(super) struct Shared {
     pub(super) installing: bool,
     /// How many packages libalpm has started changing, in every commit.
     pub(super) begun: usize,
-    /// The package libalpm is changing.
     changing: Option<String>,
-    /// The errors libalpm logged, for the record.
+    /// What the run's record gives as errors: those libalpm logged, and what
+    /// else a person is told.
     pub(super) errors: Vec<String>,
 }
 
@@ -93,7 +93,8 @@ impl Handle {
                 return;
             }
             let mut shared = lock(&packages);
-            // A large package is at 0 percent for many of its files.
+            // A large package is at 0 percent for many of its files, so its
+            // name tells whether it has just started.
             if percent == 100 {
                 shared.changing = None;
             } else if shared.changing.as_deref() != Some(name) {
@@ -124,7 +125,6 @@ impl Handle {
         })
     }
 
-    /// The user pacman downloads as, if any.
     pub(super) fn download_user(&self) -> Option<u32> {
         self.download_user
     }
@@ -164,8 +164,6 @@ impl Handle {
         requires_signed_files(&self.alpm)
     }
 
-    /// Starts a transaction to do again what `installing` was doing, which
-    /// was cut short.
     pub(super) fn begin_again(
         &mut self,
         installing: &Installing,
@@ -227,7 +225,7 @@ impl Handle {
     }
 }
 
-/// A transaction, released however it ends, which also takes out the lock.
+/// Released however it ends, which also gives up the lock.
 pub(super) struct Transaction<'a> {
     alpm: &'a mut Alpm,
     /// The packages added from files of their own, by path, and the level
@@ -235,7 +233,6 @@ pub(super) struct Transaction<'a> {
     loaded: Vec<(String, Checked)>,
 }
 
-/// What a prepared transaction needs.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Sizes {
     /// Bytes to download.
@@ -248,8 +245,6 @@ pub(super) struct Sizes {
     pub(super) kernels: Vec<String>,
 }
 
-/// A package the transaction installs, and where it will be once
-/// downloaded.
 #[derive(Clone, Debug)]
 pub(super) struct Added {
     pub(super) name: String,
@@ -263,9 +258,8 @@ pub(super) struct Added {
 }
 
 impl Transaction<'_> {
-    /// Adds what the plan installs: the upgrade, the packages it adds, and
-    /// the archived builds and GateIron's releases, from their files. What
-    /// the plan removes from their way is removed.
+    /// Adds what the plan installs, with the archived builds and GateIron's
+    /// releases from their files, and removes what the plan removes.
     pub(super) fn add_plan(&mut self, plan: &Plan, archived: &[String]) -> Result<(), Error> {
         self.sync_sysupgrade(false).map_err(Error::Transaction)?;
         let added: Vec<String> = plan
@@ -283,9 +277,9 @@ impl Transaction<'_> {
             self.add_file(path, Checked::Remote)
                 .map_err(Error::Download)?;
         }
-        // Downloaded from a release, but loaded as pacman -U loads a file:
-        // its signature by GateIron's own key, which pacman's keyring has
-        // no reason to hold, was checked while planning.
+        // Loaded as pacman -U loads a file: its signature, by GateIron's own
+        // key, which pacman's keyring has no reason to hold, was checked while
+        // planning.
         for path in plan
             .gateiron_installs()
             .filter_map(|update| update.file.as_ref())
@@ -317,8 +311,6 @@ impl Transaction<'_> {
         Ok(())
     }
 
-    /// Adds the package in the file at `path`, checked at the level
-    /// `checked` names.
     fn add_file(&mut self, path: &str, checked: Checked) -> Result<(), alpm::Error> {
         let level = match checked {
             Checked::Remote => self.remote_file_siglevel(),
@@ -360,9 +352,8 @@ impl Transaction<'_> {
     }
 
     /// Adds and removes again what `installing` was doing when it was cut
-    /// short, each package at the version it was to have and from where it
-    /// came, its file already downloaded: a repository's from pacman's
-    /// cache. Refused, says why.
+    /// short, each package at the same version and from where it came, its
+    /// file already downloaded. The error says why it cannot.
     pub(super) fn add_again(&mut self, installing: &Installing) -> Result<(), String> {
         for add in &installing.adds {
             if let Source::File { path, checked } = &add.source {
@@ -458,7 +449,6 @@ impl Transaction<'_> {
         left
     }
 
-    /// Removes the installed packages `names`.
     pub(super) fn remove_named(&self, names: &[String]) -> Result<(), Error> {
         for name in names {
             let package = self
@@ -560,7 +550,6 @@ impl Transaction<'_> {
         sizes
     }
 
-    /// The packages it installs.
     pub(super) fn added(&self) -> Vec<Added> {
         self.trans_add()
             .iter()
@@ -579,9 +568,9 @@ impl Transaction<'_> {
             .collect()
     }
 
-    /// What it is to do, prepared, to keep while it commits from
-    /// `started`: `dependencies` names those it adds that are marked as
-    /// dependencies once it has.
+    /// What the prepared transaction is to do, to keep while it commits from
+    /// `started`. `dependencies` names those it adds that are marked as
+    /// dependencies after.
     pub(super) fn installing(
         &self,
         dependencies: &[String],
@@ -654,8 +643,8 @@ impl Transaction<'_> {
         })
     }
 
-    /// Sets each package `installing` adds as a dependency or not, as it
-    /// was to be kept.
+    /// Marks each package `installing` adds as a dependency or not, as it was
+    /// to be.
     pub(super) fn keep_reasons(&self, installing: &Installing) -> Result<(), alpm::Error> {
         for add in &installing.adds {
             let reason = if add.dependency {
@@ -710,7 +699,6 @@ impl Transaction<'_> {
         }
     }
 
-    /// The installed package that has the file called `name`.
     fn owner(&self, name: &str) -> Option<&str> {
         self.localdb()
             .pkgs()
@@ -731,8 +719,7 @@ impl Transaction<'_> {
     }
 }
 
-/// Why `package` could not install over `file`, which `owner` has when an
-/// installed package does, and what a person can do.
+/// `owner` is the installed package that has `file`, if one does.
 fn in_the_way(package: &str, file: &str, owner: Option<&str>) -> String {
     match owner {
         Some(owner) => format!(
@@ -766,7 +753,6 @@ impl Drop for Transaction<'_> {
     }
 }
 
-/// Where in pacman's cache the file `name` is, if it is there.
 fn cached(alpm: &Alpm, name: &str) -> Option<PathBuf> {
     if name.is_empty() {
         return None;

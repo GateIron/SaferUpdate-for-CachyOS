@@ -7,7 +7,6 @@
 #include <QObject>
 #include <qqmlintegration.h>
 
-// The desktop session this runs in.
 class Session : public QObject
 {
     Q_OBJECT

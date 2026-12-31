@@ -61,8 +61,9 @@ struct Offered {
 }
 
 impl FirstOffered {
-    /// What is kept at `path`, or nothing, with why on standard error, when
-    /// it cannot be read. What is missing is dated from the build offered now.
+    /// What is kept at `path`. When that cannot be read, which goes to
+    /// standard error, nothing: what is missing is dated from the build
+    /// offered now.
     #[must_use]
     pub fn load(path: &Path) -> Self {
         let read = match std::fs::read(path) {
@@ -89,10 +90,8 @@ impl FirstOffered {
     /// Brings the record up to `now`, in seconds since the Unix epoch, when
     /// the repositories offer `releases`. Each keeps the earliest date known
     /// for it; one whose repository gives no date, or one more than
-    /// [`CLOCK_BEHIND`] ahead, counts from now, when it is certainly out. A
-    /// series no longer offered keeps its date for [`GRACE`], as a mirror
-    /// that is behind drops it for a day; one withdrawn for longer is dated
-    /// afresh when it comes back.
+    /// [`CLOCK_BEHIND`] ahead, counts from now. A series no longer offered
+    /// keeps its date for [`GRACE`], and a build for [`BUILD_KEPT`].
     pub fn update(&mut self, releases: impl IntoIterator<Item = Release>, now: i64) {
         for offered in self.packages.values_mut().flat_map(BTreeMap::values_mut) {
             offered.gone = Some(offered.gone.map_or(now, |gone| gone.min(now)));
@@ -152,8 +151,7 @@ impl FirstOffered {
 }
 
 /// Whether the build `new` is of the same version as the build `old`, of a
-/// higher pkgrel: the same release, built again, whether to put something
-/// right or to fit something it needs.
+/// higher pkgrel.
 #[must_use]
 pub fn replaces(new: &str, old: &str) -> bool {
     match (new.rsplit_once('-'), old.rsplit_once('-')) {
@@ -179,9 +177,9 @@ mod tests {
         }
     }
 
-    /// Since which day the release `name` of Mesa has been out, after each
-    /// of `offers` in turn: a release, or none, the day its repository gives
-    /// for the build offered, and the day it was offered here.
+    /// Since which day the release `name` has been out, after each of
+    /// `offers`: a release, or none, the day its repository gives for it, and
+    /// the day it was offered here.
     fn since(name: &str, offers: &[(Option<&str>, Option<i64>, i64)]) -> Option<i64> {
         let mut record = FirstOffered::default();
         for &(offered, published, day) in offers {

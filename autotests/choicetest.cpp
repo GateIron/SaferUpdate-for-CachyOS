@@ -1,8 +1,6 @@
 // SPDX-FileCopyrightText: 2026 GateIron, LLC
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// What a person can choose among the updates, and what comes with it.
-
 #include "plan.h"
 #include "testdata.h"
 #include "updatechoice.h"
@@ -53,7 +51,6 @@ private:
         QVERIFY(m_plan->valid());
     }
 
-    // The first row titled title.
     int row(const QString &title) const
     {
         for (int row = 0; row < m_updates->rowCount(); ++row) {

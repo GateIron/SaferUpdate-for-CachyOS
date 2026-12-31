@@ -2,11 +2,9 @@
 # SPDX-FileCopyrightText: 2026 GateIron, LLC
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# Builds the AUR's package, ci/aur/PKGBUILD, from this checkout's last
-# commit as an unprivileged user, as makepkg requires, and checks it:
-# .SRCINFO is the PKGBUILD's, namcap finds nothing, it installs, its
-# programs run, its units are valid, and it removes cleanly. With OUTPUT,
-# the package is copied there. Run as root in a clean Arch container with
+# Builds the AUR's package, ci/aur/PKGBUILD, from this checkout's last commit,
+# as an unprivileged user, as makepkg requires, and checks it. With OUTPUT, the
+# package is copied there. Run as root in a clean Arch container with
 # base-devel, git, namcap and the build dependencies installed.
 set -eu
 if [ ! -e /run/.containerenv ] && [ ! -e /.dockerenv ]; then
@@ -26,8 +24,8 @@ if [ "$srcinfo" != "$(cat "$here/aur/.SRCINFO")" ]; then
     exit 1
 fi
 
-# The PKGBUILD names the last release. It builds this commit instead from
-# the tarball GitHub would make of it, which makepkg finds already there.
+# The PKGBUILD names the last release: point it at this commit, in the tarball
+# GitHub would make of it, which makepkg finds already there.
 version=$(sed -n 's/^version = "\([^"]*\)"$/\1/p' "$repo/Cargo.toml")
 tarball="$work/saferupdate-$version.tar.gz"
 git -C "$repo" archive --format=tar.gz --prefix="SaferUpdate-for-CachyOS-$version/" -o "$tarball" HEAD
@@ -39,11 +37,10 @@ chown -R builder: "$work"
 # The package itself, not the debug symbols makepkg splits off.
 package=$(ls "$work"/saferupdate-[0-9]*.pkg.tar.zst)
 
-# A Rust program names the dynamic loader among its libraries, and namcap
-# counts the loader as a library it does not use. The service asks polkit
-# over D-Bus, and the window takes the desktop's style by name at run
-# time, and runs gpgv by its path, and git and base-devel to build updates
-# from the AUR, none of which namcap can see.
+# None of these is unused, but namcap cannot tell. A Rust program names the
+# dynamic loader among its libraries. The service asks polkit over D-Bus, and
+# runs gpgv, and git and makepkg to build updates from the AUR. The window
+# takes the desktop's style by name.
 findings=$(namcap "$work/PKGBUILD" "$package" |
     grep -vF -e "Unused shared library '/usr/lib64/ld-linux-x86-64.so.2'" \
         -e "Dependency included, but may not be needed ('base-devel')" \
@@ -68,7 +65,7 @@ test -f /usr/share/knotifications6/saferupdate-tray.notifyrc
 test -f /usr/share/dbus-1/interfaces/com.gateiron.SaferUpdate1.xml
 # Not on the disk: the container's pacman leaves documentation out.
 bsdtar -tf "$package" | grep -qx usr/share/doc/saferupdate/rules.toml
-# Up to 0.8.6 the service reads its rules here, and would read these, which it
+# The service up to 0.8.6 reads its rules here, and would read these, which it
 # does not understand, just after it installs this package.
 test ! -e /usr/share/saferupdate/rules.toml
 test -f /usr/share/dbus-1/system-services/com.gateiron.SaferUpdate1.service

@@ -15,7 +15,6 @@ use support::{Machine, Pkg, Recorded, Signer, days_ago, foreign, pkg, rules_with
 const LATEST: &str = "https://github.com/GateIron/Logout-Screen-Plus/releases/latest/download/logout-screen-plus.pkg.tar.zst";
 const RELEASE: &str = "https://github.com/GateIron/Logout-Screen-Plus/releases/download/v0.8.0/logout-screen-plus.pkg.tar.zst";
 
-/// Logout Screen Plus 0.7.0 installed, beside a Qt whose new series waits.
 fn machine() -> Machine {
     with_installed("0.7.0-1")
 }
@@ -38,14 +37,13 @@ fn with_installed(version: &str) -> Machine {
         )
 }
 
-/// Its release 0.8.0, depending on what the package says.
+/// `package` as its release 0.8.0, unsigned.
 fn release(package: &Pkg) -> Recorded {
     Recorded::new()
         .redirect(LATEST, RELEASE)
         .release_file(RELEASE, package.build())
 }
 
-/// The release, signed by `signer`.
 fn signed(package: &Pkg, signer: &Signer) -> Recorded {
     let built = package.build();
     release(package).release_file(&format!("{RELEASE}.sig"), signer.sign(&built))
@@ -137,8 +135,6 @@ fn without_a_key_in_the_rules_every_release_waits_undownloaded() {
     assert_eq!(recorded.releases.downloads, 0);
 }
 
-/// The shipped key vouches for GateIron's releases alone: one signed by
-/// any other key waits.
 #[test]
 fn with_the_shipped_key_a_release_signed_by_another_waits() {
     let signer = Signer::new();

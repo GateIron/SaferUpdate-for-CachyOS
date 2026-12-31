@@ -14,7 +14,7 @@ using namespace Qt::StringLiterals;
 KAboutData aboutSaferUpdate()
 {
     KAboutData about(u"saferupdate-tray"_s, i18nc("@title", "SaferUpdate"), QString::fromLatin1(SAFERUPDATE_VERSION_STRING));
-    // All of it here: Kirigami's page shows no other text.
+    // All of it here: the About page shows no other text.
     about.setShortDescription(
         i18nc("@info",
               "An update manager for Arch-based Linux distros, including CachyOS, designed to support the fast continuous update cycle Arch distros are known "

@@ -9,7 +9,6 @@ use saferupdate_core::apply::Cancel;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-/// What the service is doing.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum State {
     #[default]
@@ -24,7 +23,7 @@ pub enum State {
 }
 
 impl State {
-    /// The state as the interface names it.
+    /// As the D-Bus interface names it.
     pub fn name(self) -> &'static str {
         match self {
             Self::Idle => "idle",
@@ -46,8 +45,6 @@ pub enum Ending {
     Cancelled,
 }
 
-/// The operation running, if any, shared by every call and the signal
-/// handling.
 #[derive(Clone, Default)]
 pub struct Activity(Arc<Mutex<Shared>>);
 
@@ -94,9 +91,9 @@ impl Activity {
         })
     }
 
-    /// Starts an operation in `state` as [`Self::begin`] does, once the
-    /// updates being downloaded for later, if that is what is running, have
-    /// stopped to let it.
+    /// Starts an operation as [`Self::begin`] does, once the updates being
+    /// downloaded for later, if that is what is running, have stopped to let
+    /// it.
     pub async fn begin_first(&self, state: State) -> Result<Operation, Error> {
         while state != State::KeepingUpdates && self.state() == State::KeepingUpdates {
             // Gone since is as good as stopped.
@@ -124,7 +121,6 @@ impl Activity {
         let _ = self.cancel();
     }
 
-    /// Postpones the scheduled update counting down.
     pub fn postpone(&self) -> Result<(), Error> {
         let shared = self.shared();
         let countdown = shared
@@ -164,7 +160,6 @@ pub struct Operation {
 }
 
 impl Operation {
-    /// What stops it.
     pub fn cancel(&self) -> Cancel {
         self.cancel.clone()
     }

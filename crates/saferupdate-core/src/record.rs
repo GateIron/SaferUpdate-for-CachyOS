@@ -1,9 +1,8 @@
 // SPDX-FileCopyrightText: 2026 GateIron, LLC
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The record of the last run: what installed, what waited and why, and how
-//! it ended. It is written as JSON, which `schema/last-run.schema.json`
-//! describes, for the update window to show.
+//! The record of the last run, written as JSON for the update window to show.
+//! `schema/last-run.schema.json` describes it.
 
 use crate::atomic;
 use crate::plan::{ArchivedBuild, HoldReason, InTheWay};
@@ -47,9 +46,8 @@ pub struct LastRun {
     /// the running kernel's package, or a package the rules name as starting
     /// the machine, changed.
     pub restart: bool,
-    /// What changed in the build of each update from the AUR it installed,
-    /// for a person to review. A record from before these were listed has
-    /// none.
+    /// What changed in the build of each update from the AUR it installed, for
+    /// a person to review.
     #[serde(default)]
     pub reviews: Vec<Review>,
 }
@@ -62,7 +60,7 @@ pub struct Review {
     pub name: String,
     /// The version built.
     pub version: String,
-    /// The changes, as a diff.
+    /// The file that has the changes, as a diff.
     pub changes: PathBuf,
 }
 
@@ -78,11 +76,10 @@ pub enum Outcome {
     Installed,
     /// The plan installs nothing; anything held is listed.
     NothingToInstall,
-    /// It was asked to stop: before anything installed, and nothing did,
-    /// or while the updates from the AUR built, and what installed is
-    /// listed.
+    /// It was asked to stop, before anything installed or while the updates
+    /// from the AUR built. What installed is listed.
     Cancelled,
-    /// A check refused it before anything installed, and nothing did.
+    /// A check refused it before anything installed.
     Refused,
     /// It failed. What installed before it failed is listed.
     Failed,
@@ -90,8 +87,8 @@ pub enum Outcome {
     /// installing installed again, as listed, and the hooks that follow an
     /// install ran.
     Finished,
-    /// A run was cut short while it installed, before it changed anything,
-    /// so nothing needed finishing, as the errors say. Nothing installed.
+    /// A run was cut short while it installed, before it changed anything, so
+    /// nothing needed finishing. Nothing installed.
     Interrupted,
 }
 
@@ -113,8 +110,8 @@ pub struct Removed {
     pub name: String,
     /// The version it had.
     pub version: String,
-    /// How it was in the way of what installed, unless a package that
-    /// installed replaces it. A record from before this was kept has none.
+    /// How it was in the way of what installed. None when a package that
+    /// installed replaces it, and in older records.
     #[serde(default)]
     pub because: Option<InTheWay>,
 }
@@ -131,8 +128,8 @@ pub struct Held {
 }
 
 impl LastRun {
-    /// The record of a run refused at `at`, in seconds since the Unix
-    /// epoch, before it changed or planned anything, for the reason `why`.
+    /// The record of a run refused at `at`, in seconds since the Unix epoch,
+    /// before it planned or changed anything.
     #[must_use]
     pub fn refused(at: u64, why: String) -> Self {
         Self {
@@ -180,8 +177,8 @@ pub(crate) struct Changes {
 }
 
 impl Changes {
-    /// The changes in these lines of pacman's log, in order: each package
-    /// from the first version it had before to the last it was given.
+    /// The changes in these lines of pacman's log: each package from the first
+    /// version it had to the last it was given.
     pub(crate) fn from_log(log: &str) -> Self {
         let mut installed: BTreeMap<String, Installed> = BTreeMap::new();
         let mut removed: BTreeMap<String, Removed> = BTreeMap::new();
@@ -218,7 +215,6 @@ impl Changes {
     }
 }
 
-/// A package change in one line of pacman's log.
 enum Change<'a> {
     Installed {
         name: &'a str,

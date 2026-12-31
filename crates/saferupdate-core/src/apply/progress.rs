@@ -16,8 +16,7 @@ pub enum Progress {
     Step(Step),
     /// How far the download has come.
     Download(Downloaded),
-    /// The mirrors were tested, because the download was slower than this
-    /// connection's usual.
+    /// The mirrors were tested.
     MirrorsTested(MirrorReport),
     /// libalpm has started on one of the packages, the `done`th of `total`.
     Package {
@@ -90,7 +89,7 @@ impl MirrorReport {
 }
 
 /// Where a run's progress goes, if anywhere. A receiver that has gone away
-/// is no reason to stop.
+/// does not stop the run.
 #[derive(Clone, Debug, Default)]
 pub(super) struct Reporter(Option<Sender<Progress>>);
 
@@ -125,12 +124,10 @@ struct File {
 }
 
 impl Meter {
-    /// How far back the speed reported looks.
     const SPEED_OVER: Duration = Duration::from_secs(5);
     /// How often progress is reported, at most, between files.
     const REPORT_EVERY: Duration = Duration::from_millis(250);
 
-    /// A meter for `total` bytes in `total_files` files.
     pub(super) fn new(total: u64, total_files: usize) -> Self {
         Self {
             total,
@@ -141,8 +138,8 @@ impl Meter {
         }
     }
 
-    /// Takes in an event for `file`, and returns progress to report, when
-    /// there is some worth reporting.
+    /// Takes in an event for `file`, and returns the progress when it is time
+    /// to report it.
     pub(super) fn event(&mut self, file: &str, event: &DownloadEvent) -> Option<Downloaded> {
         self.event_at(Instant::now(), file, event)
     }
@@ -200,12 +197,10 @@ impl Meter {
             .sum()
     }
 
-    /// Bytes still to download.
     pub(super) fn remaining(&self) -> u64 {
         self.total.saturating_sub(self.bytes())
     }
 
-    /// Bytes downloaded of `file`.
     pub(super) fn bytes_of(&self, file: &str) -> u64 {
         self.files.get(file).map_or(0, |file| file.downloaded)
     }

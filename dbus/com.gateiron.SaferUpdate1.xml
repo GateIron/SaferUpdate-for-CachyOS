@@ -13,8 +13,8 @@ One operation runs at a time: a method that starts one while another runs
 fails with Error.Busy. An operation's method replies when it ends, so a
 client calls it with no timeout, and follows it meanwhile by the signals.
 Each method is a polkit action, com.gateiron.saferupdate.<method in
-kebab-case>, but for Install, which names its own; a call that would need a password and does not allow
-interactive authorization fails with
+kebab-case>, but for Install, which names its own. A call that would need a
+password and does not allow interactive authorization fails with
 org.freedesktop.DBus.Error.InteractiveAuthorizationRequired, and a refused
 one with org.freedesktop.DBus.Error.AccessDenied.
 
@@ -61,13 +61,11 @@ Cancel. Both changes come with PropertiesChanged.
          there is a newer one that is signed and runs on what is installed.
          updated is whether it did: the service then stops, and the next call
          starts the new build. A release that has to wait installs with the
-         rest of an update once it can, and costs the caller nothing: updated
-         is false, as it is while another operation runs. No LastRun is kept,
-         and a new one leaves no Plan. Fails with
-         com.gateiron.SaferUpdate1.Error.Cancelled when Cancel stops it, as
-         it stops what the caller was to do next. State is "updating_itself"
-         only once there is something to download or install. Allowed to
-         whoever is at the computer, with no password. -->
+         rest of an update once it can: updated is then false, as it is while
+         another operation runs. No LastRun is kept, and a new build leaves no
+         Plan. Fails with Error.Cancelled when Cancel stops it, as it stops
+         what the caller was to do next. State is "updating_itself" only once
+         there is something to download or install. -->
     <method name="UpdateItself">
       <arg name="updated" type="b" direction="out"/>
     </method>
@@ -98,17 +96,15 @@ Cancel. Both changes come with PropertiesChanged.
     </method>
 
     <!-- Installs now the updates that wait for a person's approval and were
-         shown to one: those from the AUR that wait until they can be
-         trusted, after a change of hands or as new to the machine, and
-         would install by themselves once they have waited; and those that
-         remove an installed package the machine may still have a use for.
-         They are given as a JSON list of those entries, each its name, version
-         and reason, as the plan kept gives them, or else the last run's
-         record. An update is planned and installed as Update does, with
-         each of these installing only if it still waits for that version
+         shown to one: those from the AUR that wait until they can be trusted,
+         and those that remove an installed package the machine may still have
+         a use for. They are given as a JSON list of those entries, each its
+         name, version and reason, as the plan kept gives them, or else the
+         last run's record. An update is planned and installed as Update does,
+         with each of these installing only if it still waits for that version
          and reason. Fails with org.freedesktop.DBus.Error.InvalidArgs,
          installing nothing, when the list is empty, or when any of them no
-         longer waits as shown: what a person approved is what they saw. -->
+         longer waits as shown. -->
     <method name="InstallSetAside">
       <arg name="shown" type="s" direction="in"/>
     </method>
@@ -168,7 +164,6 @@ Cancel. Both changes come with PropertiesChanged.
     <property name="LastRun" type="s" access="read">
       <annotation name="org.freedesktop.DBus.Property.EmitsChangedSignal" value="invalidates"/>
     </property>
-    <!-- Whether the scheduled update is on. -->
     <property name="ScheduleEnabled" type="b" access="read"/>
     <!-- When the scheduled update runs, local, as HH:MM. -->
     <property name="ScheduleTime" type="s" access="read"/>
@@ -179,13 +174,12 @@ Cancel. Both changes come with PropertiesChanged.
          machine, was installed since it started. While the rules are not
          valid, the shipped ones name them. -->
     <property name="RestartNeeded" type="b" access="read"/>
-    <!-- Why updates are paused, for a person to read, or empty: the rules
-         in /etc/saferupdate.conf, read again at every call, are not valid,
-         and each method that plans, installs or acknowledges fails with
+    <!-- Why updates are paused, for a person to read, or empty: the rules in
+         /etc/saferupdate.conf, read again at every call, are not valid, and
+         each method that plans, installs or acknowledges fails with
          Error.Refused and the same words until the file is put right; a
-         scheduled run refused so keeps them as its LastRun. The shipped
-         rules never stand in for them. Changes are signalled once a call
-         finds them. -->
+         scheduled run refused so keeps them as its LastRun. Changes are
+         signalled once a call finds them. -->
     <property name="SettingsProblem" type="s" access="read"/>
 
     <!-- An operation moved on: "planning", "downloading",

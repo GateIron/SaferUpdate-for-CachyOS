@@ -15,7 +15,7 @@ use support::{Machine, Recorded, days_ago, holds, installs, pkg};
 const DAY: i64 = 86_400;
 
 /// The Wi-Fi firmware, installed at 20261110-1 and offered at `version`, out
-/// since `published`, with a tool that needs neither.
+/// since `published`, with an editor that no report is about.
 fn firmware(version: &str, published: i64) -> Machine {
     let base = "linux-firmware";
     Machine::new()
@@ -119,8 +119,7 @@ fn a_build_made_since_waits_while_its_changes_cannot_be_read() {
     assert!(plan.warnings()[0].contains("could not be checked"));
 }
 
-/// CachyOS made it itself, and Arch's fix may not be in it, whatever Arch
-/// made from the same source.
+/// Arch's fix may not be in a build CachyOS made itself.
 #[test]
 fn a_build_cachyos_made_itself_waits_until_the_report_closes() {
     let part = |name: &str, version: &str| {

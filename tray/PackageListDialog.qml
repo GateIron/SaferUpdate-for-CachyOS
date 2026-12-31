@@ -9,8 +9,6 @@ import QtQuick.Layouts
 import org.kde.ki18n
 import org.kde.kirigami as Kirigami
 
-// The packages behind a number in the window's sentences: one list, or a
-// few under lines that say what each holds.
 Kirigami.Dialog {
     id: dialog
 

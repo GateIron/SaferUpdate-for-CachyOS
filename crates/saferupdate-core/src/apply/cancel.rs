@@ -4,15 +4,14 @@
 //! Stopping a run on request, and libalpm's download with it.
 //!
 //! libalpm has no way to interrupt a download. It downloads in a child
-//! process, running as pacman's `DownloadUser`, while it ignores SIGINT
-//! itself; the child takes SIGINT's default action. So a download stops when
-//! that child is sent SIGINT. libalpm then keeps what it fetched as partial
-//! files, which the next download resumes, fails the commit, and raises the
-//! same signal in this process.
+//! process, running as pacman's `DownloadUser`, and ignores SIGINT itself
+//! meanwhile, while the child takes its default action. So a download stops
+//! when that child is sent SIGINT: libalpm keeps what it fetched as partial
+//! files, which the next download resumes, fails the commit, and raises SIGINT
+//! in this process.
 //!
-//! The process's signals belong to the program, which must therefore
-//! handle SIGINT while a run goes, or libalpm's ends it, and pass each one
-//! to [`Cancel::interrupted`].
+//! The program must therefore handle SIGINT while a run goes, or libalpm's
+//! ends it, and pass each one to [`Cancel::interrupted`].
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -39,7 +38,8 @@ impl Cancel {
     }
 
     /// Asks the run to stop. Before anything installs it stops at once,
-    /// leaving the system as it was; once packages install, it finishes.
+    /// leaving the system as it was. An install under way finishes, and a
+    /// build from the AUR stops.
     pub fn request(&self) {
         self.0.requested.store(true, Ordering::Release);
     }
@@ -59,9 +59,9 @@ impl Cancel {
     }
 
     /// Waits for the SIGINT libalpm raises for a download interrupted to
-    /// switch mirrors, then forgets it. It comes at once if it comes, but
-    /// the program may pass it on from another thread; and it may not come,
-    /// when the download finished first.
+    /// switch mirrors, then forgets it. The program may pass it on a moment
+    /// later, from another thread; and it may not come, when the download
+    /// finished first.
     fn absorb_expected(&self) {
         const RAISED_WITHIN: Duration = Duration::from_secs(1);
         let started = Instant::now();
@@ -72,22 +72,18 @@ impl Cancel {
     }
 }
 
-/// Why a watched download stopped early.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Stopped {
-    /// It was not stopped.
     No,
-    /// The run was asked to stop.
     Cancelled,
-    /// `stop_early` said so: it was too slow, or took too long.
+    /// `stop_early` said so.
     Early,
 }
 
-/// Runs `download` on this thread while another watches: when the run is
-/// asked to stop, or `stop_early` says to, it interrupts the download,
-/// again every tenth of a second until the download returns, since
-/// libalpm may not have started its child yet. `user` is the user pacman
-/// downloads as, if any.
+/// Runs `download` on this thread while another watches. When the run is asked
+/// to stop, or `stop_early` says to, it interrupts the download every tenth of
+/// a second until it returns, since libalpm may not have started its child
+/// yet. `user` is pacman's download user, if any.
 pub(super) fn watch<R>(
     cancel: &Cancel,
     user: Option<u32>,
@@ -148,7 +144,6 @@ impl Children {
         }
     }
 
-    /// Those of `parent`'s children, from `/proc`.
     fn of(&self, parent: u32) -> Vec<u32> {
         let Ok(entries) = fs::read_dir("/proc") else {
             return Vec::new();
@@ -174,7 +169,6 @@ pub(super) fn uid_of(user: &str) -> Option<u32> {
     })
 }
 
-/// The real user a process runs as.
 fn real_uid(pid: u32) -> Option<u32> {
     let status = fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
     status
@@ -186,7 +180,6 @@ fn real_uid(pid: u32) -> Option<u32> {
         .ok()
 }
 
-/// What `/proc/<pid>/stat` says of a process.
 #[derive(Debug, PartialEq, Eq)]
 struct Stat {
     command: String,

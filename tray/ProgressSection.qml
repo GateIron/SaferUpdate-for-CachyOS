@@ -8,7 +8,6 @@ import org.kde.coreaddons as KCoreAddons
 import org.kde.ki18n
 import org.kde.kirigami as Kirigami
 
-// A check or an update as it runs: its step, its downloads and installs.
 ColumnLayout {
     id: section
 

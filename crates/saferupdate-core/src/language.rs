@@ -4,7 +4,6 @@
 //! The languages whose packages install into a directory named by the
 //! language's version, which another version of it does not read.
 
-/// A language whose packages install into a directory named by its version.
 pub(crate) struct Language {
     pub(crate) package: &'static str,
     /// Where its versions' directories are, up to the version.

@@ -16,10 +16,9 @@ class ComGateironSaferUpdate1Interface;
 class QDBusPendingCall;
 class QDBusPendingCallWatcher;
 
-// SaferUpdate's service, com.gateiron.SaferUpdate1: what it is doing, the
-// plan and the last run as it keeps them, the schedule, and the operations
-// it runs. Every call is asynchronous; an operation's call replies when the
-// operation ends, and its progress comes meanwhile as signals.
+// SaferUpdate's service, com.gateiron.SaferUpdate1. Every call is
+// asynchronous; an operation's call replies when the operation ends, and its
+// progress comes meanwhile as signals.
 class ServiceClient : public QObject
 {
     Q_OBJECT
@@ -83,7 +82,7 @@ public:
     ~ServiceClient() override;
 
     State state() const;
-    // The plan and the last run's record, as JSON.
+    // As JSON.
     QString plan() const;
     QString lastRun() const;
     bool scheduleEnabled() const;
@@ -104,8 +103,7 @@ public:
     Q_INVOKABLE void acknowledgeNews(const QStringList &ids);
     // Sets /etc/saferupdate.conf aside, so that the shipped settings apply.
     Q_INVOKABLE void revertSettings();
-    // Installs the updates a person picked, and no other: an
-    // UpdateChoice's picked().
+    // Installs only what is picked, an UpdateChoice's picked().
     Q_INVOKABLE void install(const QString &picked);
     // Installs SaferUpdate's own newest release, if there is a newer one, and
     // tells by updatedItself. Nobody asked for it, so it asks for no
@@ -131,9 +129,8 @@ Q_SIGNALS:
     void downloadProgress(quint64 bytes, quint64 totalBytes, uint files, uint totalFiles, quint64 bytesPerSecond);
     void packageProgress(const QString &name, uint done, uint total);
     void updatedItself(bool updated);
-    // Every property has been read again.
     void refreshed();
-    // A call made here failed; message says why, for a person to read.
+    // message says why, for a person to read.
     void failed(ServiceClient::Operation operation, const QString &message);
 
 private Q_SLOTS:

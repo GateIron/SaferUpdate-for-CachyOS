@@ -1,9 +1,8 @@
 // SPDX-FileCopyrightText: 2026 GateIron, LLC
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The plan: what a full upgrade would install now, and what it holds back
-//! and why. It is written as JSON, which `schema/plan.schema.json`
-//! describes, and every view reads it rather than working it out again.
+//! The plan: what a full upgrade would install now, and what it holds back and
+//! why. It is written as JSON, which `schema/plan.schema.json` describes.
 
 use crate::atomic;
 use crate::record::Held;
@@ -18,11 +17,11 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 use std::{fmt, io};
 
-/// The version of the plan's format. It goes up only for a change that
-/// breaks readers. These do not: a new field, which readers ignore; a new
-/// `change`, which readers take as a package changing in a way they cannot
-/// describe; and a new hold reason `kind`, which readers take as a package
-/// waiting for a reason they cannot name. A new `status` would.
+/// The version of the plan's format. It goes up only for a change that breaks
+/// readers, such as a new `status`. These do not: a new field, which readers
+/// ignore, and which needs a default here so that older plans still read; and
+/// a new `change` or hold reason `kind`, which readers take as one they cannot
+/// name.
 pub const FORMAT_VERSION: u32 = 1;
 
 /// What a full upgrade would do now: every package it would change, and
@@ -42,36 +41,30 @@ pub struct Plan {
     /// Every package the upgrade would change, by name.
     packages: Vec<PlanEntry>,
     /// Older builds of boot packages that wait, from CachyOS's archive, that
-    /// install in their place. A plan from before these were listed has
-    /// none.
+    /// install in their place.
     #[serde(default)]
     archived: Vec<ArchivedEntry>,
-    /// Older builds of boot packages that wait, as the builds offered do,
-    /// that would install in their place as their own waits end, the soonest
-    /// first. A plan from before these were listed has none.
+    /// Older builds of boot packages that wait, as the builds offered do, that
+    /// would install in their place as their own waits end, the soonest first.
     #[serde(default)]
     upcoming: Vec<Upcoming>,
-    /// The installed packages it removes because they are in its way, by
-    /// name, besides those that what installs replaces. A plan from before
-    /// these were listed has none.
+    /// The installed packages it removes because they are in its way, by name,
+    /// besides those that what installs replaces.
     #[serde(default)]
     removals: Vec<Removal>,
-    /// Updates to packages that no repository offers, by name. A plan from
-    /// before these were listed has none.
+    /// Updates to packages that no repository offers, by name.
     #[serde(default)]
     foreign: Vec<ForeignEntry>,
     /// The updates that install together or not at all, or are released
-    /// together, in order of their first package's name. A plan from before
-    /// these were listed has none.
+    /// together, in order of their first package's name.
     #[serde(default)]
     sets: Vec<Set>,
     /// The news items that ask for manual steps and have not been
-    /// acknowledged: until they are, everything waits. A plan from before
-    /// these were listed has none.
+    /// acknowledged: until they are, everything waits.
     #[serde(default)]
     news: Vec<NewsItem>,
-    /// What could not be checked or honoured while planning, for a person
-    /// to read. A plan from before these were listed has none.
+    /// What could not be checked or honoured while planning, for a person to
+    /// read.
     #[serde(default)]
     warnings: Vec<String>,
 }
@@ -81,8 +74,7 @@ fn format_version_schema(_: &mut SchemaGenerator) -> Schema {
 }
 
 impl Plan {
-    /// A plan made at `created` from these entries, which it keeps in order
-    /// of name.
+    /// Sorts `packages`, which `package` searches by name, and `foreign`.
     pub(crate) fn new(
         mut packages: Vec<PlanEntry>,
         archived: Vec<ArchivedEntry>,
@@ -115,15 +107,11 @@ impl Plan {
         }
     }
 
-    /// This plan, with the older builds that would install as their own waits
-    /// end.
     pub(crate) fn with_upcoming(mut self, upcoming: Vec<Upcoming>) -> Self {
         self.upcoming = upcoming;
         self
     }
 
-    /// This plan, with what picking each update by hand comes with, by its
-    /// name, and the `sets` they are in.
     pub(crate) fn with_picking(
         mut self,
         mut picking: BTreeMap<String, Picking>,
@@ -167,15 +155,14 @@ impl Plan {
         &self.archived
     }
 
-    /// The older builds that would install in place of boot packages that
-    /// wait as their own waits end, the soonest first.
+    /// The older builds that would install as their own waits end, the soonest
+    /// first.
     #[must_use]
     pub fn upcoming(&self) -> &[Upcoming] {
         &self.upcoming
     }
 
-    /// The installed packages it removes because they are in its way, by
-    /// name, besides those that what installs replaces.
+    /// The installed packages it removes because they are in its way, by name.
     #[must_use]
     pub fn removals(&self) -> &[Removal] {
         &self.removals
@@ -208,8 +195,7 @@ impl Plan {
             .filter(|update| update.origin == Origin::GateIron)
     }
 
-    /// The updates that install together or not at all, or are released
-    /// together.
+    /// The updates that install or are released together.
     #[must_use]
     pub fn sets(&self) -> &[Set] {
         &self.sets
@@ -239,9 +225,8 @@ impl Plan {
         &self.warnings
     }
 
-    /// Notes of each archived build whether `downloaded` says that the file
-    /// at its address is, and of each update from the AUR how much `size`
-    /// says it downloads.
+    /// Notes which archived builds `downloaded` says are, by address, and how
+    /// much `size` says each update from the AUR downloads.
     pub(crate) fn note_downloads(
         &mut self,
         downloaded: impl Fn(&str) -> bool,
@@ -260,8 +245,7 @@ impl Plan {
         }
     }
 
-    /// Notes something that could not be checked or honoured while
-    /// planning.
+    /// Adds to the `warnings`.
     pub fn warn(&mut self, warning: String) {
         self.warnings.push(warning);
     }
@@ -386,11 +370,10 @@ pub struct PlanEntry {
 /// What picking an update by hand comes with.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Picking {
-    /// Whether a person may pick it though it waits. A plan from before this
-    /// was listed lets none be.
+    /// Whether a person may pick it, even if it waits.
     #[serde(default)]
     pub may_be_picked: bool,
-    /// The other updates it needs, by name, each of which installs with it.
+    /// The other updates it needs, by name, which install with it.
     #[serde(default)]
     pub needs: BTreeSet<String>,
     /// Why else it waits, besides its `reason`.
@@ -419,11 +402,10 @@ pub struct PendingUpgrade {
     pub repository: String,
     /// When that version was built, in seconds since the Unix epoch.
     pub build_date: i64,
-    /// Bytes still to download, which is none once it is in the package
-    /// cache.
+    /// Bytes still to download: none once it is in the package cache.
     pub download_size: u64,
-    /// Bytes its file has, downloaded or not. A plan from before this was
-    /// listed has none.
+    /// Bytes its file has, downloaded or not. 0 in a plan from before this was
+    /// listed.
     #[serde(default)]
     pub size: u64,
     /// What installing it changes.
@@ -630,8 +612,8 @@ pub enum HoldReason {
         with: String,
     },
     /// It would remove installed packages in its way that no other package
-    /// needs, but that the machine may still have a use for. That is for a
-    /// person to approve.
+    /// needs, but that the machine may still have a use for. A person has to
+    /// approve that.
     InTheWay {
         /// Every package it would remove, by name.
         removes: Vec<WouldRemove>,
@@ -758,8 +740,8 @@ pub enum HoldReason {
         /// When it may install, in seconds since the Unix epoch.
         qualifies: i64,
     },
-    /// No one maintains it in the AUR, so anyone may adopt it and change
-    /// its build, and give it up again.
+    /// No one maintains it in the AUR, so anyone may adopt it and change its
+    /// build.
     Orphaned {
         /// When it may install, in seconds since the Unix epoch.
         qualifies: i64,
@@ -783,9 +765,9 @@ pub enum HoldReason {
         /// When it may install, in seconds since the Unix epoch.
         qualifies: i64,
     },
-    /// Those who maintain it in the AUR took it over, it was first needed,
-    /// new to the machine, or SaferUpdate first saw it, not long ago, and
-    /// this build of it is new: each waits as the first did.
+    /// Those who maintain it in the AUR took it over, it was first needed, or
+    /// SaferUpdate first saw it, not long ago, so each new build of it waits
+    /// as the first did.
     OnProbation {
         /// Since when, in seconds since the Unix epoch.
         since: i64,
@@ -1201,9 +1183,7 @@ pub struct ForeignUpdate {
     pub base: String,
     /// The version that would be installed.
     pub version: String,
-    /// What installing it changes: an upgrade, a build again at the
-    /// version installed, or a package new to the machine that another
-    /// update needs.
+    /// What installing it changes.
     #[serde(flatten)]
     pub change: ForeignChange,
     /// Where the update comes from.
@@ -1220,8 +1200,7 @@ pub struct ForeignUpdate {
     /// What else it provides, besides its own name.
     #[serde(skip)]
     pub provides: Vec<String>,
-    /// Why it is built again, when it is. A plan from before these were
-    /// listed has none.
+    /// Why it is built again, when it is.
     #[serde(default)]
     pub rebuild: Option<Rebuild>,
     /// Its maintainer in the AUR, or none when it is orphaned.
@@ -1315,8 +1294,8 @@ pub enum Rebuild {
         /// then takes as installed while the library installs.
         declared: bool,
     },
-    /// It links a library that nothing installed provides, as a library
-    /// installed before, or a rebuild that failed, leaves it.
+    /// It links a library that nothing installed provides, as when that
+    /// library was replaced before, or a rebuild failed.
     Unresolved {
         /// The library's file name, such as `libicuuc.so.76`.
         soname: String,
@@ -1399,19 +1378,17 @@ pub struct ArchivedEntry {
     /// The build.
     #[serde(flatten)]
     pub build: ArchivedBuild,
-    /// Why the build offered waits. A plan from before this was listed has
-    /// none.
+    /// Why the build offered waits. None in a plan from before this was
+    /// listed.
     #[serde(default)]
     pub offered_waits: Option<HoldReason>,
     /// What it and the builds from the same source need of the packages the
     /// rules name as starting the machine, as they state it, such as
-    /// `nvidia-utils=625.10.02`: the driver a kernel's module fits. A plan
-    /// from before these were listed has none.
+    /// `nvidia-utils=625.10.02`: the driver a kernel's module fits.
     #[serde(default)]
     pub fits: Vec<String>,
     /// The other packages it installs only with, by name: older builds, or
-    /// updates in the build offered. A plan from before these were listed has
-    /// none.
+    /// updates in the build offered.
     #[serde(default)]
     pub with: Vec<String>,
     /// Whether it is in the package cache.

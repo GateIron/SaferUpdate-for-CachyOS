@@ -7,8 +7,6 @@ import QtQuick.Layouts
 import org.kde.ki18n
 import org.kde.kirigami as Kirigami
 
-// What the last click changed besides, what the choice risks, and the buttons
-// that install it: all of it, or what of it is validated.
 QQC2.ToolBar {
     id: bar
 
@@ -17,18 +15,17 @@ QQC2.ToolBar {
     required property real sidePadding
     readonly property int selected: updates.selectedCount
     readonly property int validated: updates.validatedCount
-    // Why nothing can be installed, whatever would do it, or empty.
+    // Why nothing can be installed, or empty.
     readonly property string obstacle: client.pending ? KI18n.i18nc("@info:tooltip", "Waiting for an answer to the last request.")
                                      : client.settingsProblem !== "" ? KI18n.i18nc("@info:tooltip", "Updates are paused until the settings are put right.")
                                      : selected === 0 ? KI18n.i18nc("@info:tooltip", "No updates are selected.") : ""
 
-    // Says on hover what it does, or why it cannot, which a disabled button
-    // would not by itself.
+    // A disabled button takes no hover, so the item around it says why it
+    // cannot.
     component InstallButton: Item {
         id: holder
 
         required property string name
-        // Why it cannot, or empty.
         required property string obstacle
         required property string help
         property alias text: button.text
@@ -112,7 +109,6 @@ QQC2.ToolBar {
                 cursorShape: parent.hoveredLink !== "" ? Qt.PointingHandCursor : Qt.ArrowCursor
             }
         }
-        // A disabled button takes no hover, so the item around it says why.
         RowLayout {
             Layout.alignment: Qt.AlignRight
             spacing: Kirigami.Units.largeSpacing

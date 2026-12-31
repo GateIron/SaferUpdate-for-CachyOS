@@ -48,7 +48,6 @@ struct State {
     std::function<void(QQuickWindow *)> then = nullptr;
 };
 
-// Calls method on the window's object called objectName.
 template<typename... Args>
 void invoke(QQuickWindow *window, const char *objectName, const char *method, Args... args)
 {
@@ -58,8 +57,6 @@ void invoke(QQuickWindow *window, const char *objectName, const char *method, Ar
     }
 }
 
-// Calls method on the updates' first row titled title, as a
-// click in the window would.
 void toggle(QQuickWindow *window, const QString &title, const char *method)
 {
     const auto *section = window->findChild<QObject *>(u"choices"_s);

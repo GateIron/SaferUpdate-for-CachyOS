@@ -1,17 +1,14 @@
 // SPDX-FileCopyrightText: 2026 GateIron, LLC
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Every item in Arch's news since 2018 and in CachyOS's blog, read by the
-//! news rule through the planner the night after it was published, on a
-//! CachyOS desktop that has what the item is about, each package offered a
-//! new build. The items are in `news-corpus.json`, written by
-//! `examples/news-corpus.rs`; whether each truly asks for manual steps,
-//! read by hand, is in `news-verdicts.toml`.
+//! Every item in `news-corpus.json`, Arch's news since 2018 and CachyOS's
+//! blog, read by the news rule the night after it was published, on a CachyOS
+//! desktop that has what the item is about. Whether each truly asks for
+//! manual steps, read by hand, is in `news-verdicts.toml`.
 //!
-//! `news-table.txt` records what the rule held, what it missed, and what
-//! it held that asks for nothing, each with why. After changing the rules
-//! or the corpus, regenerate it as `decisions.txt` is and read the
-//! difference.
+//! `news-table.txt` records what the rule held and what it missed. After
+//! changing the rules or the corpus, regenerate it as `decisions.txt` is and
+//! read the difference.
 
 use crate::machine::plan_with_news;
 use crate::news_corpus::{Item, NewsCorpus};
@@ -75,10 +72,9 @@ fn the_news_is_held_as_recorded() {
     as_recorded("news-table.txt", &table(&Rules::default()));
 }
 
-/// What the rule makes of each item, as one line for each item it holds
-/// or that asks for steps, below a count for each feed. An item that asks
-/// for steps with packages a desktop lacks is read on a desktop without
-/// them too, where holding it is as wrong as holding one that asks nothing.
+/// A count for each feed, then a line for each item the rule holds or that
+/// asks for steps. An item that asks for steps with packages a desktop lacks
+/// is read on a desktop without them too, where holding it is wrong.
 fn table(rules: &Rules) -> String {
     let mut counts = String::new();
     let mut lines = String::new();
@@ -154,8 +150,8 @@ struct Count {
     held_elsewhere: usize,
 }
 
-/// Whether the plan made the night after `item` was published holds
-/// everything for it, on a desktop with `packages` besides.
+/// On a desktop with `packages` besides, the night after `item` was
+/// published.
 fn held(rules: &Rules, item: &Item, packages: &[String]) -> bool {
     let packages: BTreeSet<String> = NEWS.desktop.iter().chain(packages).cloned().collect();
     let night = Timestamp::from_second(item.published.as_second() + 86_400).unwrap();
@@ -164,7 +160,6 @@ fn held(rules: &Rules, item: &Item, packages: &[String]) -> bool {
         .is_empty()
 }
 
-/// News with `item` alone in it.
 struct OneItem<'c>(&'c Item);
 
 impl News for OneItem<'_> {

@@ -1,13 +1,11 @@
 // SPDX-FileCopyrightText: 2026 GateIron, LLC
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Updates a desktop through years of Arch's archive, to find what goes
-//! wrong. `tests/replay` replays every night of one year, with a package
-//! manager that accepts whatever the rules let through. This plans with the
-//! real libalpm on Arch's databases as the archive kept them, so split,
-//! renamed and dropped packages, sonames and conflicts all count. CachyOS's
-//! kernels, its NVIDIA driver and its tracker come from a corpus that
-//! `replay-corpus` wrote for the same years:
+//! Updates a desktop through years of Arch's archive with the real libalpm,
+//! on Arch's databases as the archive kept them, so that split, renamed and
+//! dropped packages, sonames and conflicts all count. CachyOS's kernels, its
+//! NVIDIA driver and its tracker come from a corpus that `replay-corpus`
+//! wrote for the same years:
 //!
 //! ```sh
 //! cargo run --release -p saferupdate-core --example replay-years -- \
@@ -19,10 +17,10 @@
 //! kept in the directory.
 //!
 //! It prints each plan that failed, each dependency an update left broken,
-//! each installed package removed from the way of an upgrade, each upgrade the package manager refused, and each package that stayed at
-//! one build more than [`LONG_STAY`] days while a newer one waited. Arch's
-//! news is not read: an update the news said needed manual steps is planned
-//! like any other. Nor are packages from the AUR, which keeps no history.
+//! each installed package removed from the way of an upgrade, each upgrade
+//! the package manager refused, and each package that stayed at one build
+//! more than [`LONG_STAY`] days while a newer one waited. Neither Arch's news
+//! nor the AUR, which keeps no history, is read.
 
 #[path = "../tests/replay/corpus.rs"]
 mod corpus;
@@ -112,7 +110,7 @@ const DESKTOP: &[&str] = &[
     "texlive-core",
 ];
 
-/// Arch's repositories; `community` was one until 2023.
+/// `community` was one until 2023.
 const ARCH_REPOSITORIES: &[&str] = &["core", "extra", "community", "multilib"];
 
 /// The kernels, told by name: a sync database carries no file lists.
@@ -214,9 +212,8 @@ fn add_driver_provisions(corpus: &mut Corpus) {
 struct Desktop {
     root: tempfile::TempDir,
     config: Config,
-    /// What SaferUpdate keeps on it between runs.
     local: Local,
-    /// The packages whose files are listed, by name and version.
+    /// By name and version.
     listed: BTreeSet<(String, String)>,
 }
 
@@ -305,7 +302,6 @@ impl Desktop {
             .try_for_each(|entry| self.write(entry, !targets.contains(&entry.name.as_str())))
     }
 
-    /// The plan for the update.
     fn plan(
         &mut self,
         rules: &Rules,
@@ -333,8 +329,8 @@ impl Desktop {
         )
     }
 
-    /// Lists the files of each package `plan` removes, as its package has
-    /// them, and says whether there was one not listed before.
+    /// Lists the files of each package `plan` removes, and says whether one
+    /// was not listed before.
     fn list_files(&mut self, fetcher: &mut Fetcher, plan: &Plan) -> Result<bool> {
         let mut found = false;
         for Removal { name, version, .. } in plan.removals() {
@@ -436,8 +432,6 @@ impl Desktop {
         Ok(())
     }
 
-    /// Each dependency of what is installed that nothing installed
-    /// satisfies.
     fn broken(&self) -> Result<BTreeSet<String>> {
         let alpm = self.alpm()?;
         let installed = alpm.localdb().pkgs();
@@ -469,7 +463,6 @@ impl Desktop {
     }
 }
 
-/// A package's entry in a database.
 struct Entry {
     name: String,
     version: String,
@@ -477,7 +470,6 @@ struct Entry {
 }
 
 impl Entry {
-    /// What a repository says of a package.
     fn offered(package: &Package) -> Self {
         let relations =
             |list: AlpmList<'_, &Dep>| list.iter().map(ToString::to_string).collect::<Vec<_>>();
@@ -506,7 +498,6 @@ impl Entry {
         }
     }
 
-    /// What the corpus says of a build.
     fn recorded(package: &corpus::Package, build: &Build) -> Self {
         Self {
             name: package.name.clone(),
@@ -539,7 +530,6 @@ fn desc(fields: &[(&str, Vec<String>)]) -> String {
     desc
 }
 
-/// The sync database CachyOS had, from the corpus.
 fn cachyos_database(recorded: Recorded<'_>) -> Result<Vec<u8>> {
     let mut database = tar::Builder::new(Vec::new());
     for package in &recorded.corpus.packages {
@@ -560,7 +550,6 @@ fn cachyos_database(recorded: Recorded<'_>) -> Result<Vec<u8>> {
     Ok(database.into_inner()?)
 }
 
-/// What went wrong, printed as it is found.
 #[derive(Default)]
 struct Findings {
     updates: usize,
@@ -569,7 +558,7 @@ struct Findings {
     failure: Option<String>,
     /// The dependencies broken now.
     broken: BTreeSet<String>,
-    /// The upgrades the package manager has refused, each with why.
+    /// Each with why.
     refused: BTreeSet<String>,
     /// The builds that stay now while a newer one waits, by package.
     stays: BTreeMap<String, Stay>,
@@ -577,7 +566,6 @@ struct Findings {
     longest: BTreeMap<String, Stay>,
 }
 
-/// A build that stays installed while a newer one waits.
 #[derive(Clone)]
 struct Stay {
     build: String,

@@ -7,8 +7,8 @@
 use serde::Deserialize;
 use std::ops::Deref;
 
-/// The HTTPS address of a directory, ending in a slash, which is added when
-/// it is left off. The sources are read as root, over HTTPS only.
+/// The HTTPS address of a directory. A slash is added when it does not end in
+/// one.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(try_from = "String")]
 pub(super) struct DirectoryUrl(String);
@@ -33,7 +33,6 @@ impl Deref for DirectoryUrl {
     }
 }
 
-/// An HTTPS address.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(try_from = "String")]
 pub(crate) struct HttpsUrl(String);
@@ -54,8 +53,7 @@ impl TryFrom<String> for HttpsUrl {
 }
 
 impl HttpsUrl {
-    /// Its scheme and host, and the slash after them, which an address on
-    /// the same site starts with: `https://cachyos.org/`.
+    /// Its scheme and host, with the slash after them: `https://cachyos.org/`.
     pub(super) fn origin(&self) -> String {
         let rest = &self.0["https://".len()..];
         let host = rest.split('/').next().unwrap_or(rest);
@@ -71,8 +69,8 @@ impl Deref for HttpsUrl {
     }
 }
 
-/// A package's name, as pacman allows it: letters in lower case, digits and
-/// `@._+-`, not starting with a hyphen or a dot.
+/// As pacman allows a name: letters in lower case, digits and `@._+-`, not
+/// starting with a hyphen or a dot.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(try_from = "String")]
 pub(super) struct PackageName(String);
@@ -100,7 +98,7 @@ impl Deref for PackageName {
     }
 }
 
-/// A repository on GitHub, as `owner/name`.
+/// As `owner/name`.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(try_from = "String")]
 pub(super) struct GitHubRepository(String);
@@ -130,9 +128,8 @@ impl Deref for GitHubRepository {
     }
 }
 
-/// How long an answer from the tracker is used again without asking, in
-/// minutes: at most a day, since a report that is not seen for longer could
-/// let a build through that does not boot.
+/// How long an answer is used again without asking: at most a day, since a
+/// report not seen for longer could let a build through that does not boot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(try_from = "u32")]
 pub(crate) struct FreshMinutes(u32);
@@ -160,9 +157,9 @@ impl TryFrom<u32> for FreshMinutes {
     }
 }
 
-/// Words a title is searched for, in lower case. An empty one would be
-/// found in every title, and one with space at either end would miss a
-/// title's start or end, or never sit flush against a build.
+/// Words a text is searched for, in lower case. An empty one would be found in
+/// every text, and one with space at either end would miss a text's start or
+/// end.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
 #[serde(try_from = "String")]
 pub(super) struct Phrase(String);

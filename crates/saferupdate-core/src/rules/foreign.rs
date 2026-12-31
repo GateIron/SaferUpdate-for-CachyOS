@@ -11,11 +11,11 @@ use alpm::{Dep, Depend};
 use alpm_utils::depends::satisfies_dep;
 use std::collections::BTreeMap;
 
-/// Whether each foreign update installs, given what waits: `holds` names
-/// repository packages, and foreign updates that wait already. Each waits
-/// with what it needs that waits, as [`needs`] says it is tied to it. An
-/// unread item of `news` holds them all. By `ties`, one built elsewhere
-/// may need only what its dependency says.
+/// Whether each foreign update installs. `holds` names what waits already,
+/// repository packages and foreign updates. Each update waits with what it
+/// needs that waits, as [`needs`] says it is tied to it, and an unread item of
+/// `news` holds them all. By `ties`, one built elsewhere may need only what its
+/// dependency says.
 pub(crate) fn foreign(
     graph: &Graph<'_>,
     holds: &BTreeMap<String, HoldReason>,
@@ -98,7 +98,6 @@ enum Tie {
 }
 
 impl Tie {
-    /// Why an update with `need` waits for `waits_for`.
     fn reason(self, waits_for: &str, need: &str) -> HoldReason {
         let waits_for = waits_for.to_owned();
         let dependency = need.to_owned();
@@ -130,9 +129,9 @@ fn needs(update: &ForeignUpdate, ties: Ties) -> impl Iterator<Item = (&String, T
     depends.chain(make_depends)
 }
 
-/// A foreign update that installs and waits with another that waits, with
-/// the reason: one built against that one's new build waits with it, any
-/// other when its build installed, if there is one, does not do.
+/// The first foreign update set to install that has to wait with one that
+/// waits, and why. One built against that one's new build has to; any other
+/// only when that one's installed build, if there is one, does not do.
 fn waits_on_foreign(entries: &[ForeignEntry], ties: Ties) -> Option<(usize, HoldReason)> {
     let waiting: Vec<&ForeignUpdate> = entries
         .iter()

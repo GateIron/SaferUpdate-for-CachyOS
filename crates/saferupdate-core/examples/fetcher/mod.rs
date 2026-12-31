@@ -20,15 +20,13 @@ type Result<T, E = Box<dyn Error>> = std::result::Result<T, E>;
 
 pub const ARCH_ARCHIVE: &str = "https://archive.archlinux.org";
 
-/// A version in Arch's archive.
 pub struct Upload {
     pub version: String,
-    /// When it was uploaded, in seconds since the Unix epoch.
+    /// In seconds since the Unix epoch.
     pub date: i64,
 }
 
-/// Reads over HTTPS and keeps each answer in a directory, so that it is
-/// read only once.
+/// Keeps each answer in a directory, so that it is read only once.
 pub struct Fetcher {
     easy: Easy,
     cache: PathBuf,
@@ -42,13 +40,13 @@ impl Fetcher {
         }
     }
 
-    /// What is at `url`, or none when there is nothing there.
+    /// None when there is nothing at `url`.
     pub fn get(&mut self, url: &str) -> Result<Option<Vec<u8>>> {
         Ok(self.request(url)?.map(|(body, _)| body))
     }
 
-    /// When the package at `url`, its compression left out, was built, and
-    /// its relations.
+    /// When the package at `url`, given without its compression's suffix, was
+    /// built, and its relations.
     pub fn package(&mut self, url: &str) -> Result<(i64, Relations)> {
         if let Some(PkgInfo {
             built, relations, ..
@@ -63,8 +61,6 @@ impl Fetcher {
         relations_of(&package)
     }
 
-    /// Every version of `package` in Arch's archive, each with when it was
-    /// uploaded, in seconds since the Unix epoch.
     pub fn uploads(&mut self, package: &str) -> Result<Vec<Upload>> {
         let initial = package.chars().next().ok_or("a package with no name")?;
         let url = format!("{ARCH_ARCHIVE}/packages/{initial}/{package}/");
@@ -72,7 +68,6 @@ impl Fetcher {
         Ok(uploads_in(&String::from_utf8_lossy(&listing), package))
     }
 
-    /// The files of a build of `package` that Arch's archive has.
     pub fn files(&mut self, package: &str, version: &str) -> Result<Vec<String>> {
         let initial = package.chars().next().ok_or("a package with no name")?;
         for file in [
@@ -97,9 +92,8 @@ impl Fetcher {
         Err(format!("Arch's archive has no {package} {version}").into())
     }
 
-    /// The `.PKGINFO` of the package file at `url`, read as the planner
-    /// reads an archived build's, or none when there is no such file. The
-    /// file is kept as far as `.PKGINFO`.
+    /// None when there is no such file. The file is kept only as far as
+    /// `.PKGINFO`.
     fn pkginfo(&mut self, url: &str) -> Result<Option<PkgInfo>> {
         if self.kept("missing", url).exists() {
             return Ok(None);
@@ -151,7 +145,6 @@ impl Fetcher {
         Ok(Some(pkginfo))
     }
 
-    /// Every page of a list that GitHub paginates, from `url` on.
     pub fn pages(&mut self, url: &str) -> Result<Vec<Vec<u8>>> {
         let mut pages = Vec::new();
         let mut next = Some(url.to_owned());
@@ -223,7 +216,6 @@ impl Fetcher {
         Ok(easy)
     }
 
-    /// Where the answer of `kind` for `url` is kept.
     fn kept(&self, kind: &str, url: &str) -> PathBuf {
         let name: String = url
             .chars()
@@ -271,7 +263,6 @@ fn uploads_in(listing: &str, package: &str) -> Vec<Upload> {
         .collect()
 }
 
-/// The next page's address in a `Link` header line.
 fn next_link(header: &str) -> Option<String> {
     let (name, value) = header.split_once(':')?;
     if !name.trim().eq_ignore_ascii_case("link") {
@@ -283,7 +274,6 @@ fn next_link(header: &str) -> Option<String> {
     })
 }
 
-/// When a package file was built and its relations, as libalpm reads them.
 fn relations_of(package: &[u8]) -> Result<(i64, Relations)> {
     with_package(package, |package| {
         let strings = |list: AlpmList<'_, &Dep>| list.iter().map(ToString::to_string).collect();
@@ -297,7 +287,6 @@ fn relations_of(package: &[u8]) -> Result<(i64, Relations)> {
     })
 }
 
-/// What `read` reads of a package file, as libalpm loads it.
 fn with_package<T>(contents: &[u8], read: impl FnOnce(&Pkg) -> T) -> Result<T> {
     let dir = tempfile::tempdir()?;
     let file = dir.path().join("package");

@@ -51,12 +51,11 @@ build() {
   export RUSTUP_TOOLCHAIN=stable
   export CARGO_TARGET_DIR=target
   # makepkg strips the programs itself, keeping the symbols for the debug
-  # package; cargo's own stripping would leave that package nothing.
+  # package.
   export CARGO_PROFILE_RELEASE_STRIP=false
   cargo build --frozen --release --all-features
 
-  # The window's tests need a desktop's style, icons and fonts; the
-  # project's CI runs them.
+  # The window's tests need a desktop's style, icons and fonts.
   cmake -B build -S . \
     -W no-author \
     -D CMAKE_BUILD_TYPE=None \
@@ -77,9 +76,7 @@ package() {
   install -Dm0755 -t "$pkgdir/usr/lib/saferupdate/" target/release/saferupdated
   install -Dm0644 -t "$pkgdir/usr/share/doc/saferupdate/" data/rules.toml
   install -Dm0644 -t "$pkgdir/usr/lib/systemd/system/" systemd/*.service systemd/*.timer
-  # The nightly check, the monthly mirror test and finishing an update cut
-  # short ship on, as Arch's own packages ship a timer on: a link the
-  # package owns, turned off by masking.
+  # On once installed, by links the package owns; masking turns them off.
   install -d "$pkgdir/usr/lib/systemd/system/timers.target.wants"
   ln -s ../saferupdate-check.timer ../saferupdate-mirrors.timer \
     "$pkgdir/usr/lib/systemd/system/timers.target.wants/"

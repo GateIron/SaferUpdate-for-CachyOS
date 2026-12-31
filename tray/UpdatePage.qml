@@ -11,8 +11,6 @@ import org.kde.coreaddons as KCoreAddons
 import org.kde.ki18n
 import org.kde.kirigami as Kirigami
 
-// The window's page: the countdown, or the operation running, or else the
-// last update in numbers, the updates to choose among, and the schedule.
 Kirigami.ScrollablePage {
     id: page
 
@@ -29,7 +27,6 @@ Kirigami.ScrollablePage {
     // should it change.
     property string closedProblem: ""
 
-    // Who published a news item, by where it is.
     function publisher(link: string): string {
         return link.startsWith("https://cachyos.org/") ? "CachyOS" : "Arch Linux";
     }
@@ -45,8 +42,7 @@ Kirigami.ScrollablePage {
         return link.startsWith("https://");
     }
 
-    // What item shows, from the top down, as plain text. Its controls are
-    // left out.
+    // As plain text, from the top down, without its controls.
     function textsIn(item: Item): list<string> {
         if (!item.visible || item instanceof T.AbstractButton) {
             return [];
@@ -178,8 +174,8 @@ Kirigami.ScrollablePage {
         }
     }
 
-    // Under the list rather than in it, so that what a click selects, and
-    // what it risks, is in sight however far down the list was clicked.
+    // Under the list rather than in it, so that what a click selects, and what
+    // it risks, stays in sight.
     footer: InstallBar {
         objectName: "installBar"
         visible: page.idle && updates.selectableCount > 0

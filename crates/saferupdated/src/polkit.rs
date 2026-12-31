@@ -12,7 +12,8 @@ use zbus::proxy::CacheProperties;
 use zbus::zvariant::{Type, Value};
 use zbus::{Connection, proxy};
 
-/// What a caller asks to do: one polkit action for each method.
+/// What a caller asks to do: a polkit action for each method, but for
+/// `Install`, which asks for `Update` or `InstallSetAside`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     Check,
@@ -54,9 +55,8 @@ impl Action {
     }
 }
 
-/// Asks polkit whether the sender of the call `header` heads may do
-/// `action`, letting it ask the person for a password only when the call
-/// allows it.
+/// Asks polkit whether the sender of the call `header` heads may do `action`.
+/// It may ask the person for a password only when the call allows it.
 pub async fn authorize(
     connection: &Connection,
     header: &Header<'_>,
@@ -124,7 +124,6 @@ impl<'a> Subject<'a> {
     }
 }
 
-/// polkit's answer.
 #[derive(Deserialize, Type)]
 struct AuthorizationResult {
     is_authorized: bool,

@@ -6,10 +6,10 @@
 #include <QProcess>
 #include <QTemporaryDir>
 
-// A D-Bus daemon of the test's own, standing in for both the session bus
-// and the system bus. It can start no service, so nothing the code under
-// test calls, such as Plasma's logout screen, can open on a real desktop.
-// Made before the application, so every connection Qt makes is to it.
+// Stands in for both the session bus and the system bus. It can start no
+// service, so nothing the code under test calls, such as Plasma's logout
+// screen, can open on a real desktop. Made before the application, so every
+// connection Qt makes is to it.
 class PrivateBus
 {
 public:

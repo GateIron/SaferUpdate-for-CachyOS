@@ -8,10 +8,9 @@ use zbus::proxy::CacheProperties;
 use zbus::zvariant::OwnedObjectPath;
 use zbus::{Connection, proxy};
 
-/// Whether a person is signed in: a session of a person's own, on a seat or
-/// on a display, that is not closing. A locked session counts: its person
-/// is still there to come back to it. The sign-in screen, the lock screen
-/// and services' own sessions do not.
+/// Whether a person is signed in: a session of a person's own, on a seat or on
+/// a display, that is not closing. A locked session counts: its person may
+/// come back to it.
 pub async fn anyone_signed_in(connection: &Connection) -> zbus::Result<bool> {
     let manager = ManagerProxy::new(connection).await?;
     for (_, _, _, seat, path) in manager.list_sessions().await? {

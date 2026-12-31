@@ -128,10 +128,9 @@ fn a_replacement_for_an_ignored_package_waits() {
     installs(&plan, "editor");
 }
 
-/// A runtime's plain name moves to its next major version, and the repository
-/// keeps the old one as a package of its own, which an installed program
-/// still needs. Nothing would install that package, and pacman would refuse
-/// the whole upgrade.
+/// A runtime's plain name moves to its next major version, and the old one
+/// becomes a package of its own, which an installed program still needs and
+/// nothing would install.
 #[test]
 fn a_versioned_split_adds_the_package_that_keeps_the_old_version() {
     let plan = Machine::new()
@@ -187,9 +186,8 @@ fn an_ambiguous_provider_holds_the_upgrade_that_needs_it() {
     assert_eq!(plan.packages().len(), 2);
 }
 
-/// A rebuilt repository lags another: the new build needs an exact version
-/// of a library that is not published yet, where pacman would ask to skip
-/// the above packages.
+/// A rebuilt repository lags another: the new build needs an exact version of
+/// a library that is not published yet.
 #[test]
 fn a_missing_exact_version_holds_the_upgrade_that_needs_it() {
     let plan = Machine::new()

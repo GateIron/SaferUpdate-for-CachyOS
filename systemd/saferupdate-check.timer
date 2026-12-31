@@ -2,9 +2,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 # Shipped on, through a link in /usr/lib/systemd/system/timers.target.wants
-# that the package owns, as archlinux-keyring and shadow ship theirs. It has
-# no [Install]: disable cannot remove that link, and pacman would put it
-# back. Turn it off with  systemctl mask  instead.
+# that the package owns. It has no [Install]: disable cannot remove that link,
+# and pacman would put it back. Turn it off with  systemctl mask  instead.
 [Unit]
 Description=Check for updates every night
 

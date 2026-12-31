@@ -7,8 +7,7 @@ import QtTest
 import org.kde.kirigami as Kirigami
 import com.gateiron.saferupdate
 
-// The window in each of its states, against the mock service (mock and
-// backend come from windowtest.cpp).
+// mock and backend come from windowtest.cpp.
 TestCase {
     id: test
 
@@ -101,7 +100,6 @@ TestCase {
         return found;
     }
 
-    // The first row of the choices titled title.
     function choice(title) {
         const updates = backend.plan.updates;
         for (let row = 0; row < updates.count; ++row) {
@@ -128,7 +126,6 @@ TestCase {
         return target;
     }
 
-    // Its box, scrolled into sight.
     function box(title) {
         const row = scrollTo(item("choiceRows").itemAt(choice(title)));
         const find = root => root instanceof QQC2.CheckBox ? root : Array.from(root.children).reduce((found, child) => found || find(child), null);
@@ -181,7 +178,6 @@ TestCase {
         verify(!item("installBar").visible);
     }
 
-    // Every category's and choice's reason is worded, whatever its kind.
     function test_heldWithReasons() {
         waitForPlan("held.plan.json");
         compare(backend.status.kind, Status.UpdatesReady);
@@ -301,7 +297,6 @@ TestCase {
         says("installSelected", "Includes selected updates with known risk factors.");
     }
 
-    // The table's heading stays over its rows, and only over them.
     function test_theHeadingStaysInSight() {
         waitForPlan("many-held.plan.json");
         const flickable = window.pageStack.currentItem.flickable;
@@ -335,7 +330,6 @@ TestCase {
         compare(box("kwin").checkState, Qt.Unchecked, "one click on the box is one click");
     }
 
-    // In the middle, and no wider than a line is easy to follow across.
     function test_aWideWindowDoesNotStretchTheTable() {
         waitForPlan("held.plan.json");
         window.width = Kirigami.Units.gridUnit * 80;
@@ -440,7 +434,6 @@ TestCase {
         verify(!item("installValidated").enabled);
     }
 
-    // However long the list, its button and what it risks stay in sight.
     function test_theButtonStaysUnderALongList() {
         waitForPlan("many-held.plan.json");
         const bar = item("installBar");
@@ -474,7 +467,6 @@ TestCase {
         tryCompare(dialog, "visible", false);
     }
 
-    // What is on the clipboard, by pasting it.
     function pasted(): string {
         clipboard.clear();
         clipboard.paste();

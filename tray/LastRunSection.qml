@@ -8,8 +8,7 @@ import org.kde.coreaddons as KCoreAddons
 import org.kde.ki18n
 import org.kde.kirigami as Kirigami
 
-// The last update in numbers, under when it ran: each number a link to its
-// list.
+// The last update in numbers, each a link to its list.
 ColumnLayout {
     id: section
 
@@ -18,7 +17,7 @@ ColumnLayout {
     required property Session session
     readonly property int coreCount: lastRun.delayed.count + lastRun.reported.count
 
-    // Asks for the list behind a number: a title and PackageListDialog's sections.
+    // A title and PackageListDialog's sections.
     signal listRequested(string title, list<var> sections)
 
     function headline(): string {

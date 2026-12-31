@@ -2,16 +2,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! A year of real releases, replayed night by night through the planner and
-//! the rules: every night at 03:00 UTC from 2025-12-09 to 2026-12-09, 366
-//! nights. The releases are in `corpus.json`, written by
-//! `examples/replay-corpus.rs`, which says where each fact comes from.
+//! the rules. The releases are in `corpus.json`, written by
+//! `examples/replay-corpus.rs`.
 //!
-//! `decisions.txt` records what installed and what waited on each night,
-//! in the plan's own words. After changing the rules or the corpus,
-//! regenerate it with `SAFERUPDATE_WRITE_REPLAY=1 cargo test --test replay`
-//! and read the difference.
+//! `decisions.txt` records what installed and what waited on each night.
+//! After changing the rules or the corpus, regenerate it with
+//! `SAFERUPDATE_WRITE_REPLAY=1 cargo test --test replay` and read the
+//! difference.
 //!
-//! The news since 2018 is replayed too, in `news`.
+//! `news` replays the news since 2018.
 
 mod blocked_nights;
 mod corpus;
@@ -46,7 +45,6 @@ static CORPUS: LazyLock<Corpus> = LazyLock::new(|| {
     serde_json::from_str(&json).expect("the corpus reads")
 });
 
-/// The year under the rules as shipped.
 static YEAR: LazyLock<Vec<Night>> =
     LazyLock::new(|| replay(&CORPUS, &Rules::default(), &nights(FIRST_NIGHT, LAST_NIGHT)));
 
@@ -199,7 +197,6 @@ fn each_older_build_that_waits_installs_the_first_night_when_picked() {
     assert!(tried > 100, "only {tried} were tried");
 }
 
-/// Every build that installs with `plan`, by name and version.
 fn installs(plan: &Plan) -> BTreeSet<(String, String)> {
     let packages = plan.packages().iter();
     packages
@@ -235,7 +232,6 @@ fn what_is_ready_installs_the_same_when_picked() {
     assert!(tried > 300, "only {tried} were tried");
 }
 
-/// `name` with the updates `plan` says must install with it.
 fn with_what_it_needs<'p>(plan: &'p Plan, name: &'p str) -> BTreeSet<&'p str> {
     let mut together = BTreeSet::new();
     let mut queue = vec![name];
@@ -278,14 +274,12 @@ fn every_build_is_newer_than_the_one_before() {
 
 const DAY: i64 = 86_400;
 
-/// The nights on which anything installed.
 fn install_nights(year: &[Night]) -> Vec<&Night> {
     year.iter()
         .filter(|night| night.installs().next().is_some())
         .collect()
 }
 
-/// The days between each install and the next.
 fn gaps(year: &[Night]) -> Vec<i64> {
     install_nights(year)
         .windows(2)
@@ -293,8 +287,7 @@ fn gaps(year: &[Night]) -> Vec<i64> {
         .collect()
 }
 
-/// How many gaps there are, how many days they add up to, and the longest:
-/// the average is the second over the first.
+/// How many gaps, their days in all, and the longest.
 fn gap_figures(gaps: &[i64]) -> (usize, i64, i64) {
     (
         gaps.len(),
@@ -303,11 +296,7 @@ fn gap_figures(gaps: &[i64]) -> (usize, i64, i64) {
     )
 }
 
-/// The count the waits were first weighed by, made without the planner:
-/// 160 updates in the 366 nights, 2.29 days apart on average (364 days over
-/// 159 gaps) and 18 at most, with 206 nights blocked and 17 in a row at
-/// most. These are the figures that count gave when it was first made, so
-/// the corpus holds the releases it read.
+/// Counted without the planner, so only a change to the corpus moves these.
 #[test]
 fn blocking_the_whole_update_on_every_release_gives_160_updates() {
     let counted = blocked_nights::measure(&CORPUS, &nights(FIRST_NIGHT, LAST_NIGHT));
@@ -316,10 +305,8 @@ fn blocking_the_whole_update_on_every_release_gives_160_updates() {
     assert_eq!(gap_figures(&counted.gaps), (159, 364, 18));
 }
 
-/// The same eight packages, each holding the whole update, run through the
-/// planner: 149 installs, 2.45 days apart on average (362 over 148) and 24
-/// at most. The count blocked from each upload to Arch's archive, testing
-/// included, where the planner counts from when each release was offered.
+/// The count above blocks from each upload to Arch's archive, testing
+/// included; the planner counts from when each release was offered.
 #[test]
 fn the_same_packages_holding_everything_through_the_planner() {
     let rules = Rules::layered(
@@ -332,11 +319,8 @@ fn the_same_packages_holding_everything_through_the_planner() {
     assert_eq!(gap_figures(&gaps(&year)), (148, 362, 24));
 }
 
-/// Under the rules as shipped, a release of the desktop, systemd or
-/// mkinitcpio holds back only itself and what depends on it, so something
-/// installs on 340 of the 366 nights, 1.07 days apart on average (363 over
-/// 339) and 8 at most. What still holds everything is a new series of glibc,
-/// on 25 nights.
+/// A release of the desktop, systemd or mkinitcpio holds back only itself and
+/// what depends on it.
 #[test]
 fn only_glibc_holds_everything() {
     let everything_waits = YEAR
@@ -461,14 +445,10 @@ fn a_machine_whose_repositories_have_no_archive_installs_the_same() {
     assert_eq!(installs(&year), installs(&YEAR));
 }
 
-/// How long the machine went without a newer kernel it could have had: one
-/// in the repositories or among the archive's last three, with no open
-/// report naming it, counted from when it was offered. It waits its 14 days,
-/// and a series of glibc can hold everything until the next install, at
-/// most 8 days later, so 22 at most. A walkback that
-/// left the driver's 32-bit libraries behind, which need its exact version,
-/// would take longer. Builds an open report names wait while it is open,
-/// which this leaves out.
+/// The kernel waits its days, and a series of glibc can hold everything until
+/// the next install after that. A newer kernel it could have had is one in
+/// the repositories or among the archive's last three, with no open report
+/// naming it.
 #[test]
 fn how_long_the_kernel_goes_without_a_newer_build_it_could_have() {
     let rules = Rules::default();
@@ -559,8 +539,8 @@ fn on_2026_12_04_every_new_boot_build_waits() {
 }
 
 /// Each kernel and driver build the rules read a tracker issue as a report
-/// against, whenever the issue was open: the build, the issue, and the
-/// days from the build reaching the repositories to the issue.
+/// against, whenever it was open: the build, the issue, and the days from the
+/// build reaching the repositories to the issue.
 fn reports(rules: &Rules) -> Vec<(String, u64, i64)> {
     let mut reports = Vec::new();
     for package in CORPUS
@@ -582,7 +562,6 @@ fn reports(rules: &Rules) -> Vec<(String, u64, i64)> {
     reports
 }
 
-/// Whether the tracker's issue `number` was open at `at`.
 fn is_open(number: u64, at: Timestamp) -> bool {
     let issue = issue(number);
     issue.opened <= at && issue.closed.is_none_or(|closed| at < closed)
@@ -598,12 +577,10 @@ fn issue(number: u64) -> &'static corpus::Issue {
 }
 
 /// Every report the rules read in the tracker's titles, as (build, issue,
-/// days from the build to the issue). 46 of these 61 came within the 14
-/// days a boot build waits. A title naming a series, as #843's "7.0.x",
-/// names the builds of it out when the issue was opened. A title reports
-/// every build it names, even one it says works: #940's "LTS 6.18.38
-/// unaffected", #1007's "LTS and 7.1.8 work", #1103's "LTS 6.18.55 works"
-/// and #1177's "(7.3.5 OK)".
+/// days from the build to the issue). A title naming a series, as #843's
+/// "7.0.x", names the builds of it out when the issue was opened. A title
+/// reports every build it names, even one it says works, as #940's "LTS
+/// 6.18.38 unaffected".
 const REPORTS: [(&str, u64, i64); 61] = [
     ("linux-cachyos 6.17.3-2", 588, 0),
     ("linux-cachyos 6.17.4-1", 597, 4),
@@ -668,15 +645,8 @@ const REPORTS: [(&str, u64, i64); 61] = [
     ("nvidia-utils 610.43.03-1", 940, 15),
 ];
 
-/// The rules never install a kernel or driver build while an open issue in
-/// the tracker reports that it does not boot. The machine installed 10
-/// builds before a report named them, each more than 14 days after the
-/// build: the wait can only catch what is reported within it. 7.0.0-1
-/// and 7.0.1-1 installed before #843 named the 7.0 series, #831 having closed
-/// the day it opened. 7.1.3-2 and NVIDIA's 610.43.03-1 installed on
-/// 2026-07-22, a day before #940 named them with lts 6.18.38, 15 days
-/// after their builds. 7.1.8-1 installed before #1007 named it, lts
-/// 6.18.55-1 before #1103, and #1117 named 7.2.6-1 43 days after its build.
+/// The builds listed at the end installed before a report named them: the
+/// wait can only catch what is reported within it.
 #[test]
 fn no_build_installs_while_a_report_names_it() {
     let reports = reports(&Rules::default());

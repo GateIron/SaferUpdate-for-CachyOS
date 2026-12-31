@@ -18,7 +18,6 @@ use std::hash::{DefaultHasher, Hasher};
 use std::io::{self, Read};
 use std::path::Path;
 
-/// What an ELF file needs.
 #[derive(Debug)]
 pub(crate) struct Needed {
     /// The libraries it links, as its `DT_NEEDED` entries name them.
@@ -27,12 +26,8 @@ pub(crate) struct Needed {
     pub(crate) is_64: bool,
 }
 
-/// What the ELF file at `path` needs, or none when it is not one. Only the
-/// parts read are read, so a large program costs no more than a small one.
-///
-/// # Errors
-///
-/// When it cannot be read, or is an ELF file whose libraries cannot be told.
+/// What the ELF file at `path` needs, or none when it is not one. An ELF file
+/// whose libraries cannot be told is an error.
 pub(crate) fn needed(path: &Path) -> io::Result<Option<Needed>> {
     const ELF: [u8; 4] = [0x7f, b'E', b'L', b'F'];
     let mut file = File::open(path)?;
@@ -61,7 +56,8 @@ pub(crate) fn needed(path: &Path) -> io::Result<Option<Needed>> {
 }
 
 /// The libraries the ELF file in `data` links. Its section headers lead to
-/// them, and may have been stripped, which its program headers then tell.
+/// them; when those are stripped, its program headers still tell that it links
+/// some.
 fn needed_in<'d, Elf: FileHeader<Endian = Endianness>, R: ReadRef<'d>>(
     data: R,
 ) -> Result<BTreeSet<String>, Box<dyn Error + Send + Sync>> {
@@ -99,7 +95,6 @@ pub(crate) struct Object {
     /// Whether it is a program, which must find every symbol it uses.
     pub(crate) program: bool,
     pub(crate) soname: Option<String>,
-    /// The libraries it links, as its `DT_NEEDED` entries name them.
     pub(crate) links: Vec<String>,
     /// The version nodes it cannot start without, by library.
     pub(crate) needs: BTreeMap<String, BTreeSet<String>>,
@@ -212,7 +207,6 @@ mod tests {
 
     #[test]
     fn a_program_names_the_libraries_it_needs() {
-        // Any program on the machine running the tests links libc.
         let needed = needed(Path::new("/usr/bin/ls")).unwrap().unwrap();
 
         assert!(needed.sonames.contains("libc.so.6"), "{needed:?}");

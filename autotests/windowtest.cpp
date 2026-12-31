@@ -20,8 +20,6 @@ Q_IMPORT_QML_PLUGIN(com_gateiron_saferupdatePlugin)
 
 using namespace Qt::StringLiterals;
 
-// What tst_window.qml drives: the mock service, the window's backend
-// connected to it, and the application's about data.
 class Setup : public QObject
 {
     Q_OBJECT
@@ -50,7 +48,6 @@ private:
 int main(int argc, char *argv[])
 {
     qputenv("QT_QPA_PLATFORM", "offscreen");
-    // What the window keeps is the tests' own.
     const QTemporaryDir config;
     qputenv("XDG_CONFIG_HOME", QFile::encodeName(config.path()));
     QCoreApplication::setOrganizationDomain(u"gateiron.com"_s);

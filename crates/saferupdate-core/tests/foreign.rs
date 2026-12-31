@@ -600,7 +600,6 @@ fn new_from_aur(need: Need) -> HoldReason {
     }
 }
 
-/// An approval of `name` at `version`, new to the machine for `need`.
 fn approved_new(name: &str, version: &str, need: Need) -> Held {
     Held {
         name: name.to_owned(),
@@ -999,7 +998,6 @@ fn updates_from_the_aur_needing_each_other_both_install() {
 
 // --- Who maintains it.
 
-/// Why the foreign update `name` waits.
 fn waits<'p>(plan: &'p Plan, name: &str) -> &'p HoldReason {
     match status(plan, name) {
         Status::Hold { reason } => reason,
@@ -1007,7 +1005,6 @@ fn waits<'p>(plan: &'p Plan, name: &str) -> &'p HoldReason {
     }
 }
 
-/// `tool` 1-1 from the AUR installed, with 2-1 there.
 fn tool_machine() -> Machine {
     Machine::new()
         .installed([pkg("tool", "1-1")])

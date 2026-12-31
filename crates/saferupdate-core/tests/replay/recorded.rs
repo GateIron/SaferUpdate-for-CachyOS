@@ -19,7 +19,6 @@ use std::path::Path;
 /// How many builds of each package CachyOS's archive keeps.
 pub const ARCHIVED_BUILDS: usize = 3;
 
-/// The newest build of `package` in the repositories at `at`.
 pub fn newest(package: &Package, at: Timestamp) -> Option<&Build> {
     package
         .builds
@@ -28,7 +27,6 @@ pub fn newest(package: &Package, at: Timestamp) -> Option<&Build> {
         .find(|build| build.offered <= at)
 }
 
-/// How `build` relates to other packages.
 pub fn relations(build: &Build) -> Relations {
     Relations {
         base: build.base.clone(),
@@ -65,8 +63,7 @@ impl Tracker for Recorded<'_> {
 }
 
 impl Archive for Recorded<'_> {
-    /// The last builds replaced in the repository by `at`, which is what
-    /// CachyOS's archive keeps.
+    /// The last builds replaced by `at`, as CachyOS's archive keeps them.
     fn builds(
         &mut self,
         repository: &str,
@@ -114,9 +111,7 @@ impl Archive for Recorded<'_> {
     }
 }
 
-/// The sources the corpus does not cover: no package is foreign, no news
-/// asks for steps, and the machine has no NVIDIA card; and for the news
-/// replay, no report or archived build either.
+/// Answers for the sources a replay does not cover.
 #[derive(Clone, Copy)]
 pub struct Nothing;
 

@@ -3,8 +3,7 @@
 
 //! A machine made up for one test: its installed packages and the
 //! repositories it upgrades from, written as pacman databases in a temporary
-//! directory and read by the real libalpm. Each test states its own, so there
-//! are no recorded files to keep up to date.
+//! directory and read by the real libalpm.
 
 // Each test file compiles this module, and none uses all of it.
 #![allow(dead_code)]
@@ -37,26 +36,21 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::thread;
 use std::time::{Duration, SystemTime};
 
-/// When every package here was built, unless it says otherwise.
 pub const BUILD_DATE: i64 = CREATED - 365 * 86_400;
 
-/// What every package here takes to download.
 pub const DOWNLOAD_SIZE: u64 = 4096;
 
-/// Who maintains every package in the AUR here, unless a test says.
 pub const MAINTAINER: &str = "maintainer";
 
-/// When every plan here is made, in seconds since the Unix epoch.
+/// In seconds since the Unix epoch.
 pub const CREATED: i64 = 1_766_100_000;
 
-/// A moment `count` days before the plan is made.
 pub fn days_ago(count: i64) -> i64 {
     CREATED - count * 86_400
 }
 
 const PLAN_SCHEMA: &str = include_str!("../../../../schema/plan.schema.json");
 
-/// A package as its database entry describes it.
 #[derive(Clone)]
 pub struct Pkg {
     name: String,
@@ -70,7 +64,7 @@ pub struct Pkg {
     groups: Vec<String>,
     base: Option<String>,
     build_date: i64,
-    /// When its repository got it, unless as it was built.
+    /// When its repository got it; when it was built, if none.
     published: Option<i64>,
     install_date: Option<i64>,
     files: Vec<String>,
@@ -80,7 +74,6 @@ pub struct Pkg {
     backup: Vec<String>,
 }
 
-/// A package with no relations to any other.
 pub fn pkg(name: &str, version: &str) -> Pkg {
     Pkg {
         name: name.to_owned(),
@@ -110,13 +103,12 @@ impl Pkg {
         self
     }
 
-    /// A package it can use, when that is installed.
     pub fn optional(mut self, dependency: &str) -> Self {
         self.optdepends.push(dependency.to_owned());
         self
     }
 
-    /// The same package, installed as a dependency of another.
+    /// Installed as a dependency of another.
     pub fn pulled_in(mut self) -> Self {
         self.dependency = true;
         self
@@ -146,8 +138,7 @@ impl Pkg {
         &self.name
     }
 
-    /// The same package as a repository offers it: sync databases carry no
-    /// file lists.
+    /// As a repository offers it: sync databases carry no file lists.
     pub fn without_files(mut self) -> Self {
         self.files.clear();
         self
@@ -164,14 +155,12 @@ impl Pkg {
         self
     }
 
-    /// The same package, which its repository got at `date`.
     pub fn published(mut self, date: i64) -> Self {
         self.published = Some(date);
         self
     }
 
-    /// The header of its entry in its repository's database, whose text is
-    /// `desc`.
+    /// The entry's time is when the repository got the package.
     fn entry_header(&self, desc: &str) -> tar::Header {
         let mut header = tar::Header::new_ustar();
         header.set_size(desc.len() as u64);
@@ -181,7 +170,6 @@ impl Pkg {
         header
     }
 
-    /// Installed at `date`, as the local database records it.
     pub fn installed_on(mut self, date: i64) -> Self {
         self.install_date = Some(date);
         self
@@ -202,7 +190,6 @@ impl Pkg {
         self
     }
 
-    /// Installs a module of the kernel `release`.
     pub fn module(mut self, release: &str) -> Self {
         let file = format!(
             "usr/lib/modules/{release}/extramodules/{}.ko.zst",
@@ -235,8 +222,7 @@ impl Pkg {
         self.file(&path, noise)
     }
 
-    /// Runs `script` as its install scriptlet, which defines the functions
-    /// libalpm calls, such as `pre_upgrade`.
+    /// `script` defines the functions libalpm calls, such as `pre_upgrade`.
     pub fn scriptlet(mut self, script: &str) -> Self {
         self.install = Some(script.to_owned());
         self
@@ -258,12 +244,10 @@ impl Pkg {
         &self.version
     }
 
-    /// Its file, as a repository serves it.
     pub fn file_name(&self) -> String {
         format!("{}-any.pkg.tar.zst", self.entry())
     }
 
-    /// The files it installs, with their contents.
     fn contents(&self) -> Vec<(String, Vec<u8>)> {
         let mut files: Vec<(String, Vec<u8>)> = self
             .files
@@ -289,7 +273,7 @@ impl Pkg {
         })
     }
 
-    /// The package file, as makepkg builds it: `.PKGINFO`, then its files.
+    /// The package file, as makepkg builds it.
     pub fn build(&self) -> Vec<u8> {
         let files = self.contents();
         let size = self.installed_size();
@@ -338,14 +322,13 @@ impl Pkg {
         format!("{}-{}", self.name, self.version)
     }
 
-    /// Its `desc` file, in a sync database when `in_repo` and in the local
-    /// one otherwise.
+    /// For a sync database when `in_repo`, and for the local one otherwise.
     fn desc(&self, in_repo: bool) -> String {
         self.desc_with(in_repo.then_some((DOWNLOAD_SIZE, self.claimed_size.unwrap_or(0))))
     }
 
-    /// Its `desc` file, in a sync database that gives its download and
-    /// installed sizes when `repo` has them, and in the local one otherwise.
+    /// For a sync database when `repo` has its download and installed sizes,
+    /// and for the local one otherwise.
     fn desc_with(&self, repo: Option<(u64, u64)>) -> String {
         let mut desc = String::new();
         let mut field = |key: &str, values: &[String]| {
@@ -382,7 +365,6 @@ impl Pkg {
     }
 }
 
-/// The machine a test plans for.
 #[derive(Clone, Default)]
 pub struct Machine {
     installed: Vec<Pkg>,
@@ -394,7 +376,6 @@ pub struct Machine {
     local_file_sig_level: Vec<String>,
 }
 
-/// What came of planning on a fresh copy of the sync databases.
 pub struct FreshCopy {
     pub plan: Plan,
     /// Whether the machine's own sync databases are as they were.
@@ -414,14 +395,13 @@ impl Machine {
         self
     }
 
-    /// A repository, after those already added in pacman's order.
+    /// Comes after those already added in pacman's order.
     pub fn repo(mut self, name: &str, packages: impl IntoIterator<Item = Pkg>) -> Self {
         self.repos
             .push((name.to_owned(), packages.into_iter().collect()));
         self
     }
 
-    /// The same machine, with the date its repositories got `package`.
     pub fn published(mut self, package: &str, date: i64) -> Self {
         for offered in self.repos.iter_mut().flat_map(|(_, packages)| packages) {
             if offered.name == package {
@@ -439,7 +419,6 @@ impl Machine {
         self
     }
 
-    /// A package pacman's configuration ignores.
     pub fn ignoring(mut self, package: &str) -> Self {
         self.ignored.push(package.to_owned());
         self
@@ -452,38 +431,31 @@ impl Machine {
         self
     }
 
-    /// A group pacman's configuration ignores.
     pub fn ignoring_group(mut self, group: &str) -> Self {
         self.ignored_groups.push(group.to_owned());
         self
     }
 
-    /// pacman's `LocalFileSigLevel`, as its configuration gives it.
     pub fn local_file_sig_level(mut self, level: &[&str]) -> Self {
         self.local_file_sig_level = names(level);
         self
     }
 
-    /// The plan for this machine, from its own sync databases, by the rules
-    /// as shipped, with sources that know of no report, archived build or
-    /// release.
+    /// From its own sync databases, by the rules as shipped, with sources
+    /// that know of nothing.
     pub fn plan(&self) -> Plan {
         self.plan_with(&Rules::default(), &mut Recorded::default())
     }
 
-    /// The plan for this machine by `rules`, reading `sources`.
     pub fn plan_with(&self, rules: &Rules, sources: &mut Recorded) -> Plan {
         self.plan_settled(rules, sources, &mut Local::default())
     }
 
-    /// The plan for this machine by `rules`, reading `sources`, with what
-    /// `local` settles.
     pub fn plan_settled(&self, rules: &Rules, sources: &mut Recorded, local: &mut Local) -> Plan {
         self.plan_at(rules, sources, local, CREATED)
     }
 
-    /// The plan for this machine by `rules`, reading `sources`, with what
-    /// `local` settles, made `created` seconds after the Unix epoch.
+    /// `created` is in seconds since the Unix epoch.
     pub fn plan_at(
         &self,
         rules: &Rules,
@@ -501,7 +473,6 @@ impl Machine {
         checked_plan(&mut pacman, rules, sources, local, created)
     }
 
-    /// The files of the installed packages, under `root`.
     fn write_files(&self, root: &Path) {
         for package in &self.installed {
             for (path, contents) in &package.contents {
@@ -512,8 +483,7 @@ impl Machine {
         }
     }
 
-    /// The plan for this machine from a private copy of its sync databases,
-    /// refreshed from its mirrors.
+    /// From a private copy of its sync databases, refreshed from its mirrors.
     pub fn plan_on_fresh_copy(&self) -> FreshCopy {
         let root = tempfile::tempdir().expect("a temporary directory");
         let db_path = root.path().join("db");
@@ -615,17 +585,14 @@ impl Sandbox {
         self.dir.path().join(path)
     }
 
-    /// The root packages install into.
     pub fn root(&self) -> PathBuf {
         self.path("root")
     }
 
-    /// The machine's database path.
     pub fn db(&self) -> PathBuf {
         self.path("db")
     }
 
-    /// The version installed of a package, from the local database.
     pub fn installed(&self, name: &str) -> Option<String> {
         fs::read_dir(self.db().join("local"))
             .unwrap()
@@ -636,8 +603,6 @@ impl Sandbox {
             })
     }
 
-    /// Whether the local database says a package was installed as a
-    /// dependency.
     pub fn installed_as_dependency(&self, name: &str) -> bool {
         let version = self.installed(name).expect("it is installed");
         fs::read_to_string(
@@ -649,13 +614,11 @@ impl Sandbox {
         .contains("%REASON%\n1\n")
     }
 
-    /// Every file in the machine's sync directory, with its contents.
     pub fn system_sync(&self) -> BTreeMap<PathBuf, Vec<u8>> {
         read_dir(&self.db().join("sync"))
     }
 
-    /// Each installed package's name, version and install reason, from the
-    /// local database.
+    /// Each one's name, version and install reason.
     pub fn local_packages(&self) -> Vec<(String, String, String)> {
         let mut packages: Vec<(String, String, String)> = fs::read_dir(self.db().join("local"))
             .unwrap()
@@ -675,7 +638,7 @@ impl Sandbox {
         packages
     }
 
-    /// What libalpm wrote to pacman's log, each line without its time.
+    /// Each line without its time.
     pub fn alpm_log(&self) -> Vec<String> {
         fs::read_to_string(self.path("pacman.log"))
             .unwrap_or_default()
@@ -685,10 +648,9 @@ impl Sandbox {
             .collect()
     }
 
-    /// Gives the root a shell, busybox's, for scriptlets and hooks, which
-    /// libalpm runs inside it. Arch's busybox is linked statically, so it
-    /// needs nothing else there. Arch's libalpm runs scriptlets with bash,
-    /// which here hands them to that shell: busybox has no bash of its own.
+    /// Gives the root a shell for scriptlets and hooks, which libalpm runs
+    /// inside it: busybox's, as Arch links busybox statically. Arch's libalpm
+    /// runs scriptlets with bash, which here hands them to that shell.
     pub fn with_shell(&self) {
         let busybox = Path::new("/usr/bin/busybox");
         assert!(
@@ -704,13 +666,11 @@ impl Sandbox {
         fs::set_permissions(bin.join("bash"), fs::Permissions::from_mode(0o755)).unwrap();
     }
 
-    /// Puts the hook `text` in pacman's hook directory as `name`.hook.
     pub fn hook(&self, name: &str, text: &str) {
         fs::write(self.path("hooks").join(format!("{name}.hook")), text).unwrap();
     }
 
-    /// Every libalpm lock left, in the machine's database path or the
-    /// private copy's.
+    /// In the machine's database path or the private copy's.
     pub fn locks_left(&self) -> Vec<PathBuf> {
         [
             self.db().join("db.lck"),
@@ -723,11 +683,9 @@ impl Sandbox {
 }
 
 impl Machine {
-    /// This machine in a sandbox: its installed packages and its own sync
-    /// databases written as pacman keeps them, and what its mirrors offer
-    /// built as package files and served by `servers`, each a server with
-    /// the speed it is held to, if any. `options` go in pacman.conf's
-    /// [options].
+    /// This machine written as pacman keeps it, with what its mirrors offer
+    /// built as package files and served by `servers`, each held to its speed
+    /// in bytes a second, if any. `options` go in pacman.conf's [options].
     pub fn sandbox(&self, servers: &[Option<u64>], options: &[&str]) -> Sandbox {
         let dir = tempfile::tempdir().expect("a temporary directory");
         // libalpm downloads as pacman's DownloadUser, which must reach the
@@ -797,7 +755,6 @@ impl Machine {
     }
 }
 
-/// Where a run finds the machine made up in `dir`.
 pub fn target_in(dir: &Path) -> Target {
     let path = |name: &str| dir.join(name);
     Target {
@@ -854,8 +811,8 @@ pub fn pass_signals(cancel: Cancel) {
     });
 }
 
-/// A web server for the files in one directory, on this machine, that
-/// sends no faster than its speed, in bytes a second, while it has one.
+/// Serves the files in one directory over HTTP, no faster than its speed in
+/// bytes a second, while it has one.
 pub struct Server {
     port: u16,
     speed: Arc<AtomicU64>,
@@ -885,7 +842,7 @@ impl Server {
         format!("http://127.0.0.1:{}", self.port)
     }
 
-    /// Holds it to `speed` bytes a second from now on, or to none.
+    /// In bytes a second; none for no limit.
     pub fn limit(&self, speed: Option<u64>) {
         self.speed.store(speed.unwrap_or(0), Ordering::Relaxed);
     }
@@ -926,7 +883,6 @@ fn serve(mut stream: TcpStream, dir: &Path, speed: &AtomicU64, sent: &AtomicU64)
     Ok(())
 }
 
-/// Writes each repository as a sync database in `dir`.
 fn write_sync_dbs(dir: &Path, repos: &[(String, Vec<Pkg>)]) {
     fs::create_dir_all(dir).unwrap();
     for (name, packages) in repos {
@@ -946,7 +902,6 @@ fn write_sync_dbs(dir: &Path, repos: &[(String, Vec<Pkg>)]) {
     }
 }
 
-/// Every file in a directory, with its contents.
 fn read_dir(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     fs::read_dir(dir)
         .unwrap()
@@ -958,8 +913,7 @@ fn read_dir(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
         .collect()
 }
 
-/// The plan, made `created` seconds after the Unix epoch, checked against
-/// the plan's schema.
+/// `created` is in seconds since the Unix epoch.
 fn checked_plan(
     pacman: &mut Pacman,
     rules: &Rules,
@@ -975,9 +929,7 @@ fn checked_plan(
     plan
 }
 
-/// What the sources answer in a test: the tracker's open issues, the
-/// problems reported, the flaws known, the archive's builds, the AUR's packages, the news, the
-/// machine's hardware, and GateIron's releases.
+/// What the sources answer in a test.
 #[derive(Default)]
 pub struct Recorded {
     pub tracker: RecordedTracker,
@@ -990,7 +942,6 @@ pub struct Recorded {
     pub releases: RecordedReleases,
 }
 
-/// The problems reported to Arch and to CachyOS.
 #[derive(Default)]
 pub struct RecordedReports {
     open: OpenReports,
@@ -999,16 +950,14 @@ pub struct RecordedReports {
     changes: BTreeMap<String, Vec<PackageChange>>,
 }
 
-/// The security flaws known.
 #[derive(Default)]
 pub struct RecordedFlaws {
     known: KnownFlaws,
     pub reads: usize,
 }
 
-/// GateIron's releases: where GitHub redirects each `releases/latest`
-/// address, and each release's files, recorded or served by a web server on
-/// this machine in place of GitHub.
+/// GateIron's releases, recorded or served by a web server on this machine in
+/// place of GitHub.
 #[derive(Default)]
 pub struct RecordedReleases {
     /// Each `releases/latest/download/` address, with where GitHub sends it.
@@ -1017,12 +966,10 @@ pub struct RecordedReleases {
     /// The server with each release's files under GitHub's paths.
     server: Option<String>,
     downloaded: Option<tempfile::TempDir>,
-    /// How many files were downloaded.
     pub downloads: usize,
 }
 
 impl RecordedReleases {
-    /// The packages downloaded that are still kept.
     pub fn kept(&self) -> Vec<PathBuf> {
         let Some(dir) = &self.downloaded else {
             return Vec::new();
@@ -1044,7 +991,6 @@ pub struct RecordedAur {
 }
 
 impl RecordedAur {
-    /// Whether it answers this question.
     fn answers(&mut self) -> Result<(), Unavailable> {
         let left = self.answers_left.map(|left| left.checked_sub(1));
         if self.down || left == Some(None) {
@@ -1061,7 +1007,6 @@ pub struct RecordedNews {
     /// The text of each page, by its address; one not here cannot be read.
     pages: BTreeMap<String, String>,
     down: bool,
-    /// How many times a feed was asked for.
     pub reads: usize,
 }
 
@@ -1075,7 +1020,6 @@ pub struct RecordedHardware {
 pub struct RecordedTracker {
     issues: Vec<Issue>,
     down: bool,
-    /// How many times it was asked.
     pub reads: usize,
 }
 
@@ -1089,12 +1033,10 @@ impl Recorded {
         Self::default()
     }
 
-    /// An issue in the tracker, opened now.
     pub fn issue(self, number: u64, title: &str) -> Self {
         self.issue_opened(number, title, days_ago(0))
     }
 
-    /// An open issue in the tracker, opened at `opened`.
     pub fn issue_opened(mut self, number: u64, title: &str, opened: i64) -> Self {
         self.tracker.issues.push(Issue {
             number,
@@ -1104,20 +1046,18 @@ impl Recorded {
         self
     }
 
-    /// A tracker that cannot be read.
     pub fn tracker_down(mut self) -> Self {
         self.tracker.down = true;
         self
     }
 
-    /// An open report that is serious by its label, filed with the source
-    /// package `project` at Arch.
+    /// A report to Arch about the source package `project`, serious by its
+    /// label.
     pub fn reported(self, project: &str, title: &str, text: &str, opened: i64) -> Self {
         let link = format!("https://arch.example/{project}/{}", self.next_report());
         self.report(Some(project), title, text, &link, opened)
     }
 
-    /// An open report in CachyOS's list.
     pub fn reported_to_cachyos(self, title: &str, opened: i64) -> Self {
         let link = format!("https://cachyos.example/{}", self.next_report());
         self.report(None, title, "", &link, opened)
@@ -1166,13 +1106,11 @@ impl Recorded {
         self
     }
 
-    /// The changes to the packages reported cannot be read.
     pub fn changes_down(mut self) -> Self {
         self.reports.changes.clear();
         self
     }
 
-    /// A list of reports that cannot be read now.
     pub fn reports_down(mut self) -> Self {
         let missing = Unavailable::new("https://arch.example/", "offline");
         self.reports.open.missing.push(missing);
@@ -1199,7 +1137,8 @@ impl Recorded {
         self
     }
 
-    /// A flaw of the kernel's under attack, and the kernels without it.
+    /// A flaw under attack, and the kernels without it, each from a version
+    /// to before another, if given.
     pub fn kernel_flaw(mut self, id: &str, fixed: &[(&str, Option<&str>)]) -> Self {
         let fixed = fixed
             .iter()
@@ -1211,15 +1150,12 @@ impl Recorded {
         self
     }
 
-    /// The lists of flaws cannot be read now.
     pub fn flaws_down(mut self) -> Self {
         let missing = Unavailable::new("https://flaws.example/", "offline");
         self.flaws.known.missing.push(missing);
         self
     }
 
-    /// A build the archive keeps for `repository`, published at `date`, with
-    /// what it depends on.
     pub fn archived(
         mut self,
         repository: &str,
@@ -1241,7 +1177,6 @@ impl Recorded {
         self
     }
 
-    /// A build the archive keeps at `url`, published at `date`.
     pub fn archived_at(mut self, url: &str, repository: &str, package: &Pkg, date: i64) -> Self {
         let build = ArchivedBuild {
             name: package.name.clone(),
@@ -1255,7 +1190,6 @@ impl Recorded {
         self
     }
 
-    /// The sources as the planner reads them.
     pub fn sources(&mut self) -> Sources<'_> {
         Sources {
             tracker: &mut self.tracker,
@@ -1269,8 +1203,8 @@ impl Recorded {
         }
     }
 
-    /// GitHub sending `latest`, an address under `releases/latest/download/`,
-    /// to `location`, as recorded from GitHub.
+    /// Where GitHub sends `latest`, an address under
+    /// `releases/latest/download/`.
     pub fn redirect(mut self, latest: &str, location: &str) -> Self {
         self.releases
             .redirects
@@ -1278,20 +1212,18 @@ impl Recorded {
         self
     }
 
-    /// A release's file at `url`.
     pub fn release_file(mut self, url: &str, contents: Vec<u8>) -> Self {
         self.releases.files.insert(url.to_owned(), contents);
         self
     }
 
-    /// The releases' files served by the web server at `server`, under the
-    /// paths GitHub has them at.
+    /// Under the paths GitHub has them at.
     pub fn releases_served_by(mut self, server: &str) -> Self {
         self.releases.server = Some(server.to_owned());
         self
     }
 
-    /// The AUR's answers, recorded from its RPC interface.
+    /// `json` is an answer of the AUR's RPC interface.
     pub fn aur_answers(mut self, json: &str) -> Self {
         #[derive(serde::Deserialize)]
         struct Answer {
@@ -1324,7 +1256,6 @@ impl Recorded {
         self
     }
 
-    /// The package `name` the AUR has, with `names` as its co-maintainers.
     pub fn comaintained_by(mut self, name: &str, names: &[&str]) -> Self {
         let package = self
             .aur
@@ -1336,8 +1267,7 @@ impl Recorded {
         self
     }
 
-    /// The package `name` the AUR has, maintained by `maintainer`, or
-    /// orphaned.
+    /// Orphaned when none.
     pub fn maintained_by(mut self, name: &str, maintainer: Option<&str>) -> Self {
         let package = self
             .aur
@@ -1348,7 +1278,6 @@ impl Recorded {
         self
     }
 
-    /// The package `name` the AUR has, flagged out of date since `since`.
     pub fn flagged(mut self, name: &str, since: i64) -> Self {
         let package = self
             .aur
@@ -1359,7 +1288,7 @@ impl Recorded {
         self
     }
 
-    /// The package `name` the AUR has, with `votes` votes and as popular.
+    /// Its popularity follows its votes.
     pub fn voted_for(mut self, name: &str, votes: u64) -> Self {
         let package = self
             .aur
@@ -1372,7 +1301,6 @@ impl Recorded {
         self
     }
 
-    /// The package `name` the AUR has, its build last pushed `at`.
     pub fn pushed(mut self, name: &str, at: i64) -> Self {
         let package = self
             .aur
@@ -1383,13 +1311,11 @@ impl Recorded {
         self
     }
 
-    /// The package `name` the AUR deleted.
     pub fn deleted_from_aur(mut self, name: &str) -> Self {
         self.aur.packages.retain(|package| package.name != name);
         self
     }
 
-    /// The package `name` the AUR has, which also provides `provide`.
     pub fn providing(mut self, name: &str, provide: &str) -> Self {
         let package = self
             .aur
@@ -1403,15 +1329,12 @@ impl Recorded {
         self
     }
 
-    /// The AUR answers `count` questions, then no more, as when it goes
-    /// down partway through a plan.
+    /// Then no more, as when it goes down partway through a plan.
     pub fn aur_answers_only(mut self, count: usize) -> Self {
         self.aur.answers_left = Some(count);
         self
     }
 
-    /// The package `name` the AUR has, built from the source package
-    /// `base`.
     pub fn based_on(mut self, name: &str, base: &str) -> Self {
         let package = self
             .aur
@@ -1422,31 +1345,26 @@ impl Recorded {
         self
     }
 
-    /// An AUR that cannot be read.
     pub fn aur_down(mut self) -> Self {
         self.aur.down = true;
         self
     }
 
-    /// The items of the feed at `url`.
     pub fn feed(mut self, url: &str, items: Vec<NewsItem>) -> Self {
         self.news.items.insert(url.to_owned(), items);
         self
     }
 
-    /// The text of the page at `url`.
     pub fn page(mut self, url: &str, text: &str) -> Self {
         self.news.pages.insert(url.to_owned(), text.to_owned());
         self
     }
 
-    /// News that cannot be read.
     pub fn news_down(mut self) -> Self {
         self.news.down = true;
         self
     }
 
-    /// A device on the machine's PCI bus.
     pub fn device(mut self, vendor: u16, device: u16, class: u32) -> Self {
         self.hardware.devices.push(PciDevice {
             vendor,
@@ -1456,7 +1374,6 @@ impl Recorded {
         self
     }
 
-    /// The device IDs listed in the file at `path`.
     pub fn device_list(mut self, path: &str, ids: &[u16]) -> Self {
         self.hardware
             .lists
@@ -1630,7 +1547,6 @@ impl Releases for RecordedReleases {
 }
 
 impl RecordedReleases {
-    /// What is at `url`: recorded, or from the server under the same path.
     fn fetch(&self, url: &str) -> Option<Vec<u8>> {
         let Some(server) = &self.server else {
             return self.files.get(url).cloned();
@@ -1652,13 +1568,12 @@ impl RecordedReleases {
     }
 }
 
-/// Signs files as GateIron signs its releases, with a key made for one
-/// test, which it forgets afterwards.
+/// Signs as GateIron signs its releases, with a key made for one test.
 pub struct Signer {
     home: tempfile::TempDir,
-    /// The public key, armored, as the rules take it.
+    /// Public and armored, as the rules take it.
     pub key: String,
-    /// The moment it signs at, when not now.
+    /// When it signs, if not now.
     at: Option<&'static str>,
 }
 
@@ -1689,7 +1604,6 @@ impl Signer {
         signer
     }
 
-    /// The detached signature of `contents`.
     pub fn sign(&self, contents: &[u8]) -> Vec<u8> {
         let file = self.home.path().join("signed");
         fs::write(&file, contents).unwrap();
@@ -1763,7 +1677,6 @@ pub fn names(names: &[&str]) -> Vec<String> {
     names.iter().map(|&name| name.to_owned()).collect()
 }
 
-/// A foreign update in the plan, failing if it is not there.
 #[track_caller]
 pub fn foreign<'p>(plan: &'p Plan, name: &str) -> &'p ForeignEntry {
     plan.foreign()
@@ -1777,7 +1690,7 @@ pub fn foreign<'p>(plan: &'p Plan, name: &str) -> &'p ForeignEntry {
         })
 }
 
-/// What installs for a package, failing if it waits or is not in the plan.
+/// Fails if it waits or is not in the plan.
 #[track_caller]
 pub fn installs<'p>(plan: &'p Plan, name: &str) -> &'p PendingUpgrade {
     match plan.package(name) {
@@ -1790,7 +1703,7 @@ pub fn installs<'p>(plan: &'p Plan, name: &str) -> &'p PendingUpgrade {
     }
 }
 
-/// Why a package waits, failing if it installs or is not in the plan.
+/// Fails if it installs or is not in the plan.
 #[track_caller]
 pub fn holds<'p>(plan: &'p Plan, name: &str) -> &'p HoldReason {
     match plan.package(name) {

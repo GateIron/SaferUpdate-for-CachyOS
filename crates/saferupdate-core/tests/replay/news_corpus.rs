@@ -12,15 +12,14 @@ use serde::{Deserialize, Serialize};
 pub struct NewsCorpus {
     /// What a CachyOS desktop has installed, by name.
     pub desktop: Vec<String>,
-    /// Every item, newest first in each feed.
+    /// Newest first in each feed.
     pub items: Vec<Item>,
 }
 
-/// A news item, as its feed would have given it.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Item {
-    /// The feed it came from.
+    /// The address of the feed it came from.
     pub feed: String,
     pub id: String,
     pub title: String,

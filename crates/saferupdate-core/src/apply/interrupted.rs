@@ -1,16 +1,17 @@
 // SPDX-FileCopyrightText: 2026 GateIron, LLC
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! A run cut short while it installed: the power cut, the machine forced
-//! off, or the service killed. libalpm writes each package's files in
-//! place and its database entry after, syncs nothing, and runs the hooks
-//! that rebuild the boot images only once every package has installed, so
-//! a cut leaves packages half written, or missing from the database, and
-//! hooks that nothing will run again. So before each commit a run keeps
-//! what the prepared transaction is to do, in [`Installing`], and takes it
-//! away once libalpm returns and what it wrote is on disk. Found at the
-//! next start, with pacman's lock the run left or with none, it says what
-//! may be half done, and how to do it again.
+//! A run cut short while it installed, by a power cut or the service killed.
+//!
+//! libalpm writes each package's files in place and its database entry after,
+//! syncs nothing, and runs the hooks that rebuild the boot images only once
+//! every package has installed. So a cut leaves packages half written, or
+//! missing from the database, and hooks that nothing will run again.
+//!
+//! Before each commit a run therefore keeps what the prepared transaction is
+//! to do, in [`Installing`], and removes it once libalpm returns and what it
+//! wrote is on disk. Found at the next start, it says what may be half done,
+//! and how to do it again.
 
 use crate::Error;
 use crate::plan::InTheWay;
@@ -26,19 +27,16 @@ use std::path::{Path, PathBuf};
 pub(super) struct Installing {
     /// When the commit started, in seconds since the Unix epoch.
     pub(super) started: u64,
-    /// The boot it started in, as the kernel names it.
     pub(super) boot: String,
-    /// The process that commits.
     pub(super) process: Process,
     /// pacman's lock, as the transaction took it.
     pub(super) lock: FileId,
-    /// What it installs, upgrades, downgrades or installs again.
     pub(super) adds: Vec<Add>,
     /// What it removes: packages replaced, or in conflict with one added.
     pub(super) removes: Vec<Removal>,
     /// The sonames it takes as installed, as the plan did.
     pub(super) assumed: Vec<String>,
-    /// Whether the commit finished, kept so where it could not be removed.
+    /// Set when the commit finished and this record could not be removed.
     #[serde(default)]
     pub(super) done: bool,
 }
@@ -51,9 +49,8 @@ pub(super) struct Process {
     pub(super) start: u64,
 }
 
-/// A file, by its device and inode, and when it last changed: another file
-/// at the same path is another file, and so is one given an inode freed
-/// since, which a device and inode alone would take for it.
+/// A file, by its device and inode, and when it last changed: a freed inode is
+/// used again, for another file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct FileId {
     pub(super) device: u64,
@@ -62,7 +59,6 @@ pub(super) struct FileId {
     pub(super) changed: i64,
 }
 
-/// A package a commit installs.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Add {
     pub(super) name: String,
@@ -70,17 +66,16 @@ pub(super) struct Add {
     /// The version installed before, if any.
     pub(super) from: Option<String>,
     pub(super) source: Source,
-    /// Whether it is installed as a dependency, as it is to be kept.
+    /// Whether it is to be marked as installed as a dependency.
     pub(super) dependency: bool,
 }
 
-/// Where a package a commit installs comes from.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(super) enum Source {
     /// A repository, from its file in pacman's cache.
     Repository { name: String },
-    /// A file of its own, checked as pacman checks the files it is given.
+    /// A file of its own.
     File { path: PathBuf, checked: Checked },
 }
 
@@ -94,27 +89,23 @@ pub(super) enum Checked {
     Local,
 }
 
-/// A package a commit removes.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Removal {
     pub(super) name: String,
     pub(super) version: String,
-    /// How it was in the way, unless one added replaces it.
+    /// How it was in the way: none when a package added replaces it.
     #[serde(default)]
     pub(super) because: Option<InTheWay>,
 }
 
-/// The boot this process runs in.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Boot {
-    /// The kernel's name for it.
     pub(super) id: String,
     /// When it started, in seconds since the Unix epoch.
     pub(super) at: u64,
 }
 
 impl Boot {
-    /// This one, as the kernel tells it.
     pub(super) fn current() -> io::Result<Self> {
         let id = fs::read_to_string("/proc/sys/kernel/random/boot_id")?
             .trim()
@@ -128,14 +119,12 @@ impl Boot {
 }
 
 impl Process {
-    /// This one.
     pub(super) fn current() -> io::Result<Self> {
         let id = std::process::id();
         let start = started(id).ok_or_else(|| io::Error::other("/proc/self/stat is unreadable"))?;
         Ok(Self { id, start })
     }
 
-    /// Whether it still runs.
     fn alive(&self) -> bool {
         started(self.id) == Some(self.start)
     }
@@ -150,8 +139,8 @@ fn started(id: u32) -> Option<u64> {
 }
 
 impl FileId {
-    /// The file at `path`, and when it last changed, in seconds since the
-    /// Unix epoch, if there is one.
+    /// The file at `path`, if there is one, and when it last changed, in
+    /// seconds since the Unix epoch.
     pub(super) fn of(path: &Path) -> Option<(Self, i64)> {
         let metadata = fs::symlink_metadata(path).ok()?;
         let id = Self {
@@ -194,13 +183,12 @@ pub(super) enum Found {
 }
 
 impl Installing {
-    /// Where a run keeps it, in the state directory `state_dir`.
     pub(super) fn path(state_dir: &Path) -> PathBuf {
         state_dir.join("installing.json")
     }
 
-    /// Keeps it at `path` before anything changes, synced, so that a cut
-    /// at any moment after finds it.
+    /// Keeps it at `path`, synced. Called before anything changes, so that a
+    /// cut at any moment after finds it.
     pub(super) fn keep(&self, path: &Path) -> Result<(), Error> {
         let json = serde_json::to_vec_pretty(self).map_err(io::Error::other);
         json.and_then(|json| crate::atomic::write(path, &json, 0o644))
@@ -210,8 +198,8 @@ impl Installing {
             })
     }
 
-    /// What is kept at `path`: none when there is nothing, as after every
-    /// run that ended, and an error when what is there cannot be read.
+    /// What is kept at `path`: none when there is nothing, as after every run
+    /// that ended.
     pub(super) fn load(path: &Path) -> Result<Option<Self>, String> {
         match fs::read(path) {
             Ok(bytes) => serde_json::from_slice(&bytes).map(Some).map_err(|error| {
@@ -222,10 +210,10 @@ impl Installing {
         }
     }
 
-    /// Takes it as a replay of `original`, cut short in its turn: as begun
-    /// when `original` began, from the versions installed before it, and
-    /// removing what it did, which may be gone already, so that a replay cut
-    /// before it changed anything still reads as a change.
+    /// Makes it a replay of `original`, which was cut short: begun when
+    /// `original` began, from the versions installed before that, and removing
+    /// what that did, which may be gone already. A replay cut before it
+    /// changed anything then still reads as a change.
     pub(super) fn carry(&mut self, original: &Self) {
         self.started = original.started;
         self.removes.clone_from(&original.removes);
@@ -236,15 +224,15 @@ impl Installing {
         }
     }
 
-    /// Keeps at `path` that the commit finished, when it could not be
-    /// taken away: the next start then has nothing to do again.
+    /// Keeps at `path` that the commit finished, when what is there could not
+    /// be removed: the next start then has nothing to do again.
     pub(super) fn keep_done(mut self, path: &Path) -> Result<(), Error> {
         self.done = true;
         self.keep(path)
     }
 
-    /// Takes away what is kept at `path`, for good, once what the commit
-    /// wrote is on disk.
+    /// Removes what is kept at `path`. What the commit wrote must be on disk
+    /// first.
     pub(super) fn forget(path: &Path) -> io::Result<()> {
         match fs::remove_file(path) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
@@ -253,11 +241,10 @@ impl Installing {
         File::open(path.parent().unwrap_or(Path::new("/")))?.sync_all()
     }
 
-    /// pacman's lock, `found` at its path with when it last changed, as
-    /// seen in `boot`. libalpm's lock is a file it creates and removes,
-    /// with nothing in it, so a lock that outlived its holder looks like
-    /// one held: only one from before this boot, or the run's own with its
-    /// process gone, is known to be left.
+    /// pacman's lock, `found` at its path with when it last changed, as seen
+    /// in `boot`. libalpm's lock is an empty file, so one that outlived its
+    /// holder looks like one held: only one from before this boot, or the
+    /// run's own with its process gone, is known to be left.
     pub(super) fn lock(&self, found: Option<(FileId, i64)>, boot: &Boot) -> Lock {
         let Some((id, changed)) = found else {
             return Lock::Gone;
@@ -271,13 +258,12 @@ impl Installing {
         if left { Lock::Stale } else { Lock::Held }
     }
 
-    /// What its packages show, given the version `installed` of each name,
-    /// as libalpm reads pacman's local database in `local`.
+    /// What its packages show, given the version `installed` of each name, as
+    /// libalpm reads pacman's local database in `local`.
     ///
-    /// libalpm reads a version from the name of an entry's directory and
-    /// what the entry holds only once asked, so an entry it was making or
-    /// removing when cut short still reads as installed: one that is not
-    /// whole counts as not there, and is left over.
+    /// libalpm reads a version from the name of an entry's directory, so an
+    /// entry it was making or removing when cut short still reads as
+    /// installed: one that is not whole counts as not there, and is left over.
     pub(super) fn found(&self, installed: impl Fn(&str) -> Option<String>, local: &Path) -> Found {
         let whole = |name: &str| {
             installed(name)
@@ -454,8 +440,6 @@ mod tests {
         ));
     }
 
-    /// What is found with the packages `installed`, as libalpm reads them,
-    /// whose entries are whole but for those named `begun`.
     fn found(installed: &[(&str, &str)], begun: &[&str]) -> Found {
         found_by(&installing(), installed, begun)
     }

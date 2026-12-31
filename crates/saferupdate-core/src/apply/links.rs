@@ -3,18 +3,17 @@
 
 //! The library check: a program does not start when a library it links is
 //! gone, or lacks a version node or a symbol the program was built with, and
-//! its package seldom says which build of the library it needs. A whole
-//! upgrade never meets this, as a repository's packages are built against
-//! one another. One that holds some of them back can, on either side: what
-//! installs may need the build held back, and what is held back may need the
-//! build replaced.
+//! its package seldom says which build of the library it needs. A repository's
+//! packages are built against one another, so a whole upgrade never meets
+//! this. One that holds some of them back can, on either side: what installs
+//! may need the build held back, and what is held back may need the build
+//! replaced.
 //!
 //! The check reads the programs and libraries of both from their files, and
-//! finds what each would lack once the update is done. It leaves out what
-//! the machine lacks already, and a library built to be loaded by a program
-//! that has the rest of its symbols. The modules of a language are read only
-//! by the version of it they are installed for, which is checked the same
-//! way.
+//! finds what each would lack once the update is done. It leaves out what the
+//! machine lacks already, and a library built to be loaded by a program that
+//! has the rest of its symbols. The modules of a language are read only by the
+//! version of it they are installed for, which is checked the same way.
 
 use crate::Error;
 use crate::elf::Object;
@@ -32,7 +31,6 @@ use std::sync::Arc;
 use std::sync::atomic::{self, AtomicUsize};
 use std::thread;
 
-/// The largest ELF file read whole.
 const MAX_ELF: u64 = 1024 * 1024 * 1024;
 
 /// How many packages are read at once: each may hold one [`MAX_ELF`] in
@@ -62,7 +60,6 @@ impl fmt::Display for Unprovided {
     }
 }
 
-/// A package that installs, from its file.
 #[derive(Clone, Debug)]
 pub(super) struct Installing {
     pub(super) name: String,
@@ -89,11 +86,9 @@ impl Installing {
 #[derive(Debug, Default)]
 pub(super) struct Installed {
     root: PathBuf,
-    /// The version of each package.
     versions: BTreeMap<String, String>,
     /// The names of what each package says it needs.
     depends: HashMap<String, Vec<String>>,
-    /// The packages that provide each name.
     providers: HashMap<String, Vec<String>>,
     /// The package of each file in the loader's own directories.
     owners: HashMap<String, String>,
@@ -104,8 +99,6 @@ pub(super) struct Installed {
 }
 
 impl Installed {
-    /// What `alpm` has installed, where `held` names the packages held
-    /// back.
     pub(super) fn read(alpm: &Alpm, held: &BTreeSet<&str>) -> Self {
         let mut installed = Self {
             root: PathBuf::from(alpm.root()),
@@ -186,7 +179,6 @@ fn library_directory(file: &str) -> Option<bool> {
     }
 }
 
-/// Whether `file` is named as a library is.
 fn is_library(file: &str) -> bool {
     file_name(file).contains(".so.") || Path::new(file).extension().is_some_and(|e| e == "so")
 }
@@ -214,7 +206,6 @@ fn led_to(path: &str, target: &Path) -> String {
     parts.join("/")
 }
 
-/// Where the loader finds the library `soname`.
 fn library_path(soname: &str, is_64: bool) -> String {
     let directory = if is_64 { "usr/lib" } else { "usr/lib32" };
     format!("{directory}/{soname}")
@@ -232,7 +223,6 @@ fn elf_data(mut file: impl Read) -> io::Result<Option<Vec<u8>>> {
     Ok(Some(data))
 }
 
-/// The files of one package that the check reads.
 #[derive(Default)]
 struct Contents {
     objects: Vec<(String, Arc<Object>)>,
@@ -287,7 +277,6 @@ impl Contents {
         Ok(contents)
     }
 
-    /// Reads the files of a package installed.
     fn of_installed(files: &[String], installed: &Installed) -> Self {
         let mut contents = Self::default();
         for file in files.iter().filter(|file| !file.ends_with('/')) {
@@ -323,7 +312,7 @@ impl Contents {
     }
 }
 
-/// What `read` reads of each of `packages`, several at once.
+/// In the order of `packages`, several read at once.
 fn read_each<P: Sync>(
     packages: &[P],
     read: impl Fn(&P) -> Result<Contents, Error> + Sync,
@@ -354,14 +343,12 @@ fn read_each<P: Sync>(
     Ok(contents.into_iter().map(|(_, contents)| contents).collect())
 }
 
-/// Before the update, or after it.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum When {
     Now,
     After,
 }
 
-/// What the loader finds for a soname.
 #[derive(Clone, Default)]
 struct Library {
     object: Option<Arc<Object>>,
@@ -369,11 +356,9 @@ struct Library {
     owner: Option<String>,
 }
 
-/// What the loader loads with a file.
 #[derive(Default)]
 struct Loaded {
     libraries: Vec<Library>,
-    /// The sonames not found.
     missing: BTreeSet<String>,
 }
 
@@ -410,7 +395,6 @@ struct World<'a> {
 }
 
 impl World<'_> {
-    /// The ELF file installed at `path`, if it is one.
     fn installed(&self, path: &str) -> Option<Arc<Object>> {
         let mut read = self.read.borrow_mut();
         read.entry(path.to_owned())
@@ -515,7 +499,6 @@ impl World<'_> {
         loaded
     }
 
-    /// The version of `package` once the update is done.
     fn version_after(&self, package: &str) -> Option<&str> {
         self.installing
             .get(package)
@@ -760,9 +743,9 @@ fn lacked_by_installing(
     found.needs
 }
 
-/// What the libraries that the files of `package`, which installs, link
-/// would lack, where the build it replaces lacks no such thing: as one new
-/// to the machine would, being held to nothing for itself.
+/// What the libraries that the files of `package`, which installs, link would
+/// lack, where the build it replaces lacks no such thing. A library new to the
+/// machine is found here, as nothing is asked of it for itself.
 fn lacked_beneath(world: &World<'_>, package: &Installing, contents: &Contents) -> Vec<Unprovided> {
     let mut found = Found::new(&package.name, &package.version);
     for (path, object) in &contents.objects {
@@ -1048,7 +1031,6 @@ mod tests {
             self.caller(function, library, &["-shared", "-fPIC", &soname])
         }
 
-        /// A program calling a function from each of two libraries.
         fn program(&self, calls: [(&str, &[u8]); 2]) -> Vec<u8> {
             let mut source = String::from("int main(void) { return 0");
             for (function, _) in calls {
@@ -1074,7 +1056,6 @@ mod tests {
             self.installed.add(name, version, files, held);
         }
 
-        /// Has the package `name`, installed, need `needed`.
         fn needs(&mut self, name: &str, needed: &str) {
             let depends = self.installed.depends.entry(name.to_owned()).or_default();
             depends.push(needed.to_owned());

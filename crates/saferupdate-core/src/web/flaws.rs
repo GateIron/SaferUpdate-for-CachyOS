@@ -32,7 +32,6 @@ struct Answer {
 }
 
 impl FlawLists {
-    /// The lists where `rules` say they are.
     pub(super) fn new(rules: &Rules) -> Self {
         Self {
             rules: rules.flaw_lists().clone(),
@@ -42,7 +41,6 @@ impl FlawLists {
         }
     }
 
-    /// Keeps the answer in `dir` between runs.
     pub(super) fn keep_in(&mut self, dir: &Path) {
         self.kept = Some(dir.join("flaws.json"));
     }
@@ -111,7 +109,6 @@ impl FlawLists {
     }
 }
 
-/// What `parse` reads from the answer at `url`.
 fn get<T>(
     http: &mut Http,
     url: &str,
@@ -141,7 +138,6 @@ impl Flaws for FlawLists {
 /// A flaw in CISA's catalog.
 struct Exploited {
     id: String,
-    /// Whether it is the kernel's.
     kernel: bool,
     /// When it was added, in seconds since the Unix epoch.
     added: i64,
@@ -277,7 +273,7 @@ fn is_version(text: &str) -> bool {
 }
 
 /// The first version after all that `last` takes in: `6.13` after `6.12.*`,
-/// none after `*`.
+/// `6.12.4.0` after `6.12.4`, none after `*`.
 fn after(last: &str) -> Option<String> {
     let Some(series) = last.strip_suffix('*') else {
         return Some(format!("{last}.0"));

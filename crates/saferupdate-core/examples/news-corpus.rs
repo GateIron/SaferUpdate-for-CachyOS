@@ -2,27 +2,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Writes the corpus that the news replay in `tests/replay` runs on: every
-//! item in the news feeds the rules read, from 2018 on, and what a CachyOS
+//! item since 2018 in the news feeds the rules read, and what a CachyOS
 //! desktop has installed.
 //!
-//! The items' text is their authors', so the corpus keeps of each, beside
-//! its title, date and address, only the short spans the rules in
-//! `data/rules.toml` match: each phrase with the words before it that a
-//! negation is read in, and the heading and end of a post's section of
-//! manual steps. A phrase added to the rules is measured once the corpus is
-//! written again.
+//! The items' text is their authors', so the corpus keeps, beside the title,
+//! date and address, only the spans the rules in `data/rules.toml` match.
+//! After adding a phrase to the rules, write the corpus again.
 //!
-//! - Arch's news: its feed gives the last ten items, so each is read from
-//!   the archive (`/news/`): the list gives its title, date and address,
-//!   and its page the text the feed gives as its description. Its id is
-//!   the guid the feed gives (`tag:archlinux.org,<date>:/news/<slug>/`),
-//!   and it is dated at the start of its day, UTC.
-//! - CachyOS's blog: its feed gives every post since the blog began, in
-//!   November 2023, each with its subtitle alone, so each post's section
-//!   of manual steps is read from its page, as the rules read it.
-//! - The desktop: the packages of CachyOS's desktop installation medium,
-//!   but its NVIDIA drivers and its own boot tools, and those `base`
-//!   depends on.
+//! Arch's feed has only the last ten items, so they are read from the archive
+//! at `/news/`, each dated at the start of its day, UTC. CachyOS's feed has
+//! every post, but only its subtitle, so a post's section of manual steps is
+//! read from its page.
 //!
 //! Run it from the workspace with a directory to keep what it reads, so that
 //! a second run reads nothing again:
@@ -31,8 +21,7 @@
 //! cargo run -p saferupdate-core --example news-corpus -- ~/.cache/saferupdate-news
 //! ```
 
-// The corpus's types are the replay's, so that what is written is what it
-// reads; an example cannot import from a test target.
+// The replay's own types: an example cannot import from a test target.
 #[path = "../tests/replay/news_corpus.rs"]
 mod news_corpus;
 
@@ -52,13 +41,11 @@ const CACHYOS_FEED: &str = "https://cachyos.org/rss.xml";
 const DESKTOP: &str = "https://raw.githubusercontent.com/CachyOS/CachyOS-Live-ISO/master/archiso/packages_desktop.x86_64";
 const BASE: &str = "https://archlinux.org/packages/core/any/base/json/";
 
-/// The first day whose news is kept.
 const SINCE: &str = "2018-01-01";
 
 /// How many words before a phrase the rules read for a negation.
 const NEGATION_REACH: usize = 4;
 
-/// What the news rules match, as `data/rules.toml` gives it.
 #[derive(serde::Deserialize)]
 struct Rules {
     news: NewsRules,
@@ -111,7 +98,7 @@ fn main() -> Result<()> {
     Ok(())
 }
 
-/// Arch's news from [`SINCE`] on, newest first, from its archive.
+/// Newest first.
 fn arch_items(fetcher: &mut Fetcher, phrases: &[String]) -> Result<Vec<Item>> {
     let mut items = Vec::new();
     for page in 1.. {
@@ -160,8 +147,6 @@ fn arch_items(fetcher: &mut Fetcher, phrases: &[String]) -> Result<Vec<Item>> {
     Ok(items)
 }
 
-/// Every post in CachyOS's blog, with its section of manual steps from its
-/// page.
 fn cachyos_items(
     fetcher: &mut Fetcher,
     phrases: &[String],
@@ -234,9 +219,8 @@ fn desktop(fetcher: &mut Fetcher) -> Result<Vec<String>> {
     Ok(names)
 }
 
-/// The spans of `text` that the rules match, one to a line: each of
-/// `phrases` as words of their own, with the words before it in its
-/// clause that a negation is read in.
+/// Each of `phrases` in `text`, one to a line, with the words before it in
+/// its clause that a negation is read in.
 fn spans(text: &str, phrases: &[String]) -> String {
     let mut spans: Vec<String> = Vec::new();
     for clause in text.split(['.', ',', ';', ':', '!', '?', '\n']) {
@@ -272,9 +256,8 @@ fn spans(text: &str, phrases: &[String]) -> String {
     spans.join("\n")
 }
 
-/// The section of a post's text that `rules` read: its heading, the spans
-/// in it that the rules match, and its end; or nothing, when the post has
-/// none.
+/// The heading of the section `rules` read, the spans in it that they match,
+/// and its end; empty when the post has none.
 fn section(text: &str, rules: &PageRules) -> String {
     let lower = text.to_ascii_lowercase();
     let Some(start) = lower.find(&rules.section) else {
@@ -297,7 +280,6 @@ fn in_word(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
 
-/// The text between the first `start` in `text` and the `end` after it.
 fn between<'t>(text: &'t str, start: &str, end: &str) -> Option<&'t str> {
     let (_, after) = text.split_once(start)?;
     Some(after.split_once(end)?.0)
@@ -330,8 +312,7 @@ fn unescaped(html: &str) -> String {
         .replace("&amp;", "&")
 }
 
-/// Reads over HTTPS and keeps each answer in a directory, so that it is
-/// read only once.
+/// Keeps each answer in a directory, so that it is read only once.
 struct Fetcher {
     cache: PathBuf,
 }
@@ -364,7 +345,6 @@ impl Fetcher {
         Ok(text)
     }
 
-    /// Where the answer for `url` is kept.
     fn kept(&self, url: &str) -> PathBuf {
         let name: String = url
             .chars()

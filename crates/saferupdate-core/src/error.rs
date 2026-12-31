@@ -34,8 +34,7 @@ pub enum Error {
     /// The upgrade is still refused for reasons nothing here can resolve.
     #[error("the upgrade cannot be planned: {}", list(.0))]
     Unresolved(Vec<Problem>),
-    /// The rules and the package manager kept holding more back, each time
-    /// the rules decided again, until planning gave up.
+    /// Planning still held more back after this many attempts.
     #[error("the upgrade cannot be planned: what waits did not settle in {0} attempts")]
     Unsettled(usize),
     /// An archived build was to replace a package that is not installed.
@@ -63,7 +62,7 @@ pub enum Error {
     /// An update from the AUR could not be built or installed.
     #[error("cannot build the updates from the AUR (the whole account of it is in {})", log.display())]
     Build {
-        /// Where what the builds said is kept.
+        /// The builds' log.
         log: PathBuf,
         /// What failed.
         #[source]

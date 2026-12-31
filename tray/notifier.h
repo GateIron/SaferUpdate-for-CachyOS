@@ -14,11 +14,9 @@ class LastRun;
 class KNotification;
 class QWindow;
 
-// The desktop's notifications, for what someone should know while the
-// window is not in front: an update installed or failed, a restart it
-// needs, and the countdown before a scheduled update. What waits from the
-// AUR installs by itself once it has waited, so it is told in the window
-// alone.
+// The desktop's notifications, for what someone should know while the window
+// is not in front. What waits from the AUR is told in the window alone, as it
+// installs by itself once it has waited.
 class Notifier : public QObject
 {
     Q_OBJECT

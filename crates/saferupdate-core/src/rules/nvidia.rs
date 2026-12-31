@@ -37,9 +37,8 @@ struct Legacy {
 }
 
 impl NvidiaRules {
-    /// Holds each driver whose new series is past the last that supports
-    /// an NVIDIA card in the machine, and warns of each list that cannot
-    /// be read.
+    /// Holds each driver whose new series is past the last that supports an
+    /// NVIDIA card in the machine.
     pub(super) fn nominate(
         &self,
         graph: &Graph<'_>,

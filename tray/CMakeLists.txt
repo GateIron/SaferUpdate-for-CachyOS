@@ -3,8 +3,6 @@
 
 set(APP_ID com.gateiron.saferupdate-tray)
 
-# What the window shows and the tests drive: the service's client, the
-# models built from it, and the QML.
 add_library(SaferUpdateTray STATIC)
 ecm_add_qml_module(SaferUpdateTray URI com.gateiron.saferupdate GENERATE_PLUGIN_SOURCE)
 # Qt gives the module's other targets these targets' AUTOMOC include folders,
@@ -54,7 +52,6 @@ target_link_libraries(SaferUpdateTray PUBLIC
     KF6::I18nQml
 )
 
-# The tray's icon and the notifications.
 add_library(SaferUpdateTrayDesktop STATIC notifier.cpp relaunch.cpp tray.cpp)
 target_link_libraries(SaferUpdateTrayDesktop PUBLIC
     SaferUpdateTray

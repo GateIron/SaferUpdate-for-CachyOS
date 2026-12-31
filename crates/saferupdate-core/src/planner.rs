@@ -20,7 +20,7 @@ use crate::Error;
 use crate::foreign;
 use crate::gateiron;
 use crate::kept::{Kept as KeptBuilds, KeptBuild};
-use crate::learned::Learned;
+use crate::learned::{Learned, LearnedNeed};
 use crate::offered::FirstOffered;
 use crate::plan::{
     ArchivedBuild, ArchivedEntry, Change, ForeignEntry, ForeignUpdate, HoldReason, InTheWay,
@@ -589,30 +589,42 @@ impl<M: PackageManager> Planning<'_, '_, M> {
             Choice::Recommended => self.rules,
             Choice::Everything | Choice::Picked { .. } => &self.at_once,
         };
-        let mut decisions = rules.decide(
-            self.graph,
-            &mut self.sources,
-            &self.local.first_offered,
-            &self.local.kept,
-            self.now,
-            held,
-            self.news,
-            choice.deciding(),
-        );
-        // They fit one another, so none installs without the rest.
-        if !self.have_what_they_need(&decisions.archived, &decisions.holds) {
-            decisions.archived.clear();
+        let mut lacking = BTreeSet::new();
+        loop {
+            let decisions = rules.decide(
+                self.graph,
+                &mut self.sources,
+                &self.local.first_offered,
+                &self.local.kept,
+                &lacking,
+                self.now,
+                held,
+                self.news,
+                choice.deciding(),
+            );
+            // The builds fit one another, so without one the rest are chosen
+            // again.
+            let found: Vec<(String, String)> = decisions
+                .archived
+                .iter()
+                .map(|Replacement { build, .. }| (build.name.clone(), build.version.clone()))
+                .filter(|(name, version)| self.lacks(name, version, &decisions.holds).is_some())
+                .collect();
+            if found.is_empty() {
+                return decisions;
+            }
+            lacking.extend(found);
         }
-        decisions
     }
 
-    /// Whether the `archived` builds will have what they were learned to need,
-    /// once all but `holds` installs.
-    fn have_what_they_need(
+    /// What the build `version` of `package` was learned to need and will not
+    /// have, once all but `holds` installs.
+    fn lacks(
         &self,
-        archived: &[Replacement],
+        package: &str,
+        version: &str,
         holds: &BTreeMap<String, HoldReason>,
-    ) -> bool {
+    ) -> Option<&LearnedNeed> {
         let version_after = |name: &str| {
             let offer = self.offers.iter().find(|offer| offer.package.name == name);
             let Some(offer) = offer else {
@@ -624,15 +636,44 @@ impl<M: PackageManager> Planning<'_, '_, M> {
             }
             Some(offer.package.version.as_str())
         };
-        let has = |need: &str| {
-            let need = Depend::new(need);
-            version_after(need.name())
-                .is_some_and(|version| satisfies_dep(&need, need.name(), Version::new(version)))
+        let has = |option: Depend| {
+            version_after(option.name())
+                .is_some_and(|version| satisfies_dep(&option, option.name(), Version::new(version)))
         };
-        archived.iter().all(|Replacement { build, .. }| {
-            let mut needs = self.local.learned.of(&build.name, &build.version);
-            needs.all(has)
-        })
+        let mut needs = self.local.learned.of(package, version);
+        needs.find(|need| !need.options().any(has))
+    }
+
+    /// The other updates each needs, by name. Of several that may have what
+    /// one was learned to need, those that install with `recommended`, or all
+    /// of them when none does.
+    fn needs(&self, recommended: &Settled) -> Needs {
+        let mut needs = rules::needs(self.graph, &self.found.updates);
+        let offers: BTreeMap<&str, &Offer> = self
+            .offers
+            .iter()
+            .map(|offer| (offer.package.name.as_str(), offer))
+            .collect();
+        for (&name, offer) in &offers {
+            for need in self.local.learned.of(name, &offer.package.version) {
+                let options: Vec<Depend> = need.options().collect();
+                let is_met = !self.graph.installed_for(&options).is_empty();
+                if need.any_of.is_empty() || is_met {
+                    continue;
+                }
+                let (waiting, ready): (Vec<&str>, Vec<&str>) = options
+                    .iter()
+                    .map(|option| option.name())
+                    .filter(|other| offers.contains_key(other))
+                    .partition(|other| recommended.resolution.holds.contains_key(*other));
+                let needed = if ready.is_empty() { waiting } else { ready };
+                needs
+                    .entry(name.to_owned())
+                    .or_default()
+                    .extend(needed.into_iter().map(str::to_owned));
+            }
+        }
+        needs
     }
 
     fn resolution(&self, choice: &Choice, decisions: &Decisions) -> Resolution {
@@ -698,7 +739,7 @@ impl<M: PackageManager> Planning<'_, '_, M> {
                     && (pick.told_waits || !waits.contains_key(&pick.name))
             });
         let shown = self.shown(recommended);
-        let mut needs = rules::needs(self.graph, &self.found.updates);
+        let mut needs = self.needs(recommended);
         needs.retain(|name, _| shown.contains(name.as_str()));
         let sets = rules::sets(self.graph, &self.found.updates, self.rules, &needs);
         let mut others = with_sets(&waits, &sets);
@@ -798,8 +839,16 @@ impl<M: PackageManager> Planning<'_, '_, M> {
                     .older()
                     .any(|build| build.name == *name && build.version == *version);
                 let offered = versions.get(name.as_str()) == Some(&version.as_str());
+                let reason = if offered {
+                    held.get(name).cloned()
+                } else {
+                    self.lacks(name, version, &settled.resolution.holds)
+                        .map(|need| settled.resolution.waits_for(need))
+                };
+                if let Some(reason) = reason {
+                    return format!("{name} {version} was left out: {reason}");
+                }
                 match held.get(name) {
-                    Some(reason) if offered => format!("{name} {version} was left out: {reason}"),
                     _ if archived => format!(
                         "{name} {version} does not fit what else was selected, and was left out"
                     ),
@@ -850,7 +899,7 @@ impl<M: PackageManager> Planning<'_, '_, M> {
                 }
             }
         };
-        let mut needs = rules::needs(self.graph, updates);
+        let mut needs = self.needs(recommended);
         keep_shown(&mut needs);
         let sets = rules::sets(self.graph, updates, self.rules, &needs);
         for (name, libraries) in rules::built_on(self.graph, updates, &with_sets(&waits, &sets)) {
@@ -1291,26 +1340,10 @@ impl Resolution {
         let mut unmet = BTreeMap::new();
         for install in installs {
             for need in learned.of(&install.name, &install.version) {
-                let dependency = Depend::new(need);
-                if has(&after, &dependency) {
+                if need.options().any(|option| has(&after, &option)) {
                     continue;
                 }
-                let name = dependency.name();
-                let offered = self.versions.get(name).is_some_and(|version| {
-                    self.holds.contains_key(name)
-                        && satisfies_dep(&dependency, name, Version::new(version.as_str()))
-                });
-                let reason = if offered {
-                    HoldReason::DependsOnHeld {
-                        waits_for: name.to_owned(),
-                        dependency: need.to_owned(),
-                    }
-                } else {
-                    HoldReason::MissingDependency(Need {
-                        dependency: need.to_owned(),
-                        needed_by: install.name.clone(),
-                    })
-                };
+                let reason = self.waits_for(need);
                 let causes = self.causes(&BTreeSet::from([install.name.clone()]));
                 unmet.extend(causes.into_iter().map(|cause| (cause, reason.clone())));
             }
@@ -1319,21 +1352,54 @@ impl Resolution {
             let Some(version) = now.get(name.as_str()) else {
                 continue;
             };
-            for need in learned.of(name, version) {
-                let dependency = Depend::new(need);
+            let learned = learned.of(name, version);
+            for need in learned.filter(|need| need.any_of.is_empty()) {
+                let dependency = Depend::new(need.dependency.as_str());
                 if self.pending.contains(dependency.name())
                     && has(&now, &dependency)
                     && !has(&after, &dependency)
                 {
                     let reason = HoldReason::NeededByHeld {
                         waits_for: name.clone(),
-                        dependency: need.to_owned(),
+                        dependency: need.dependency.clone(),
                     };
                     unmet.insert(dependency.name().to_owned(), reason);
                 }
             }
         }
         unmet
+    }
+
+    /// Why a build waits that lacks what it was learned to `need`.
+    fn waits_for(&self, need: &LearnedNeed) -> HoldReason {
+        let mut held: Vec<String> = need
+            .options()
+            .filter(|option| {
+                let name = option.name();
+                self.holds.contains_key(name)
+                    && self.versions.get(name).is_some_and(|version| {
+                        satisfies_dep(option, name, Version::new(version.as_str()))
+                    })
+            })
+            .map(|option| option.name().to_owned())
+            .collect();
+        let missing = Need {
+            dependency: need.dependency.clone(),
+            needed_by: need.package.clone(),
+        };
+        if held.is_empty() {
+            HoldReason::MissingDependency(missing)
+        } else if need.any_of.is_empty() {
+            HoldReason::DependsOnHeld {
+                waits_for: held.remove(0),
+                dependency: missing.dependency,
+            }
+        } else {
+            HoldReason::HeldDependency {
+                need: missing,
+                held,
+            }
+        }
     }
 
     fn added(&self) -> BTreeMap<String, Need> {

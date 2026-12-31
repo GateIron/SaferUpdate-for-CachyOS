@@ -6,6 +6,7 @@
 
 mod support;
 
+use saferupdate_core::learned::LearnedNeed;
 use saferupdate_core::plan::{HoldReason, Missing, Picking, Plan, Status};
 use saferupdate_core::planner::{Local, Pick};
 use saferupdate_core::record::Held;
@@ -853,6 +854,69 @@ fn what_was_picked_and_does_not_install_is_told_of() {
         panic!("only the app is left out");
     };
     assert!(locked.starts_with("app 2-1 was left out: "), "{locked}");
+}
+
+/// As learned from the files of `package`, once downloaded.
+fn learned(package: &str, version: &str, any_of: &[&str]) -> LearnedNeed {
+    LearnedNeed {
+        package: package.to_owned(),
+        version: version.to_owned(),
+        dependency: "libnew.so.1".to_owned(),
+        any_of: any_of.iter().map(|&name| name.to_owned()).collect(),
+    }
+}
+
+#[test]
+fn an_update_is_picked_with_all_that_may_have_its_library_and_installs_with_one() {
+    let from = [pkg("mesa", "1:26.2-1"), pkg("systemd", "262-1")];
+    let machine = upgraded(
+        &[&from[..], &[pkg("app", "1-1")]].concat(),
+        [
+            pkg("mesa", "1:26.3-1").built(days_ago(1)),
+            pkg("systemd", "263-1").built(days_ago(1)),
+            pkg("app", "2-1"),
+        ],
+    );
+    let plan = |picks: Option<Vec<Pick>>| {
+        let mut local = Local {
+            picks,
+            ..Local::default()
+        };
+        let any_of = ["mesa>1:26.2-1", "systemd>262-1"];
+        local.learned.add([learned("app", "2-1", &any_of)]);
+        machine.plan_settled(&Rules::default(), &mut Recorded::new(), &mut local)
+    };
+
+    assert_eq!(needs(&plan(None), "app"), ["mesa", "systemd"]);
+    let one = plan(Some(vec![pick("app", "2-1"), pick("mesa", "1:26.3-1")]));
+    installs(&one, "app");
+    holds(&one, "systemd");
+}
+
+#[test]
+fn an_older_build_picked_says_what_it_would_lack() {
+    let picks = [
+        pick("linux-a", "7.4.0-1"),
+        pick("linux-a-headers", "7.4.0-1"),
+    ];
+    let machine = new_kernel()
+        .installed([pkg("mesa", "1:26.2-1")])
+        .repo("extra", [pkg("mesa", "1:26.3-1").built(days_ago(1))]);
+    let mut local = Local {
+        picks: Some(picks.to_vec()),
+        ..Local::default()
+    };
+    let needs = ["mesa>1:26.2-1", "gone>1-1"];
+    local.learned.add([learned("linux-a", "7.4.0-1", &needs)]);
+
+    let mut builds = older_kernels(&[("7.4.0-1", 20)]);
+    let plan = machine.plan_settled(&Rules::default(), &mut builds, &mut local);
+
+    assert_eq!(plan.archived(), []);
+    assert_eq!(
+        local.left_out[0],
+        "linux-a 7.4.0-1 was left out: linux-a needs libnew.so.1, which waits too (mesa)"
+    );
 }
 
 /// The build picked waits, and the one that came since does too: it was

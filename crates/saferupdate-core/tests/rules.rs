@@ -1342,13 +1342,14 @@ fn a_reported_archived_build_is_passed_over() {
 
 /// As learned when its files were read, once it was downloaded.
 #[test]
-fn an_archived_build_that_would_lack_a_library_is_left_out() {
-    for (dependency, count) in [("thing>1-1", 0), ("thing>0-1", 2)] {
+fn an_older_archived_build_takes_the_place_of_one_that_would_lack_a_library() {
+    for (dependency, version) in [("thing>1-1", "7.3.9-1"), ("thing>0-1", "7.4.0-1")] {
         let mut local = Local::default();
         local.learned.add([LearnedNeed {
             package: "linux-a".to_owned(),
             version: "7.4.0-1".to_owned(),
             dependency: dependency.to_owned(),
+            any_of: Vec::new(),
         }]);
         let machine = new_kernel()
             .installed([pkg("thing", "1-1"), pkg("editor", "1-1")])
@@ -1361,7 +1362,11 @@ fn an_archived_build_that_would_lack_a_library_is_left_out() {
             &mut local,
         );
 
-        assert_eq!(archived_versions(&plan).len(), count, "{dependency}");
+        assert_eq!(
+            archived_versions(&plan),
+            [("linux-a", version), ("linux-a-headers", version)],
+            "{dependency}"
+        );
         assert_eq!(installs(&plan, "editor").version, "2-1");
     }
 }

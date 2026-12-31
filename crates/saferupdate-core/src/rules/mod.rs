@@ -504,6 +504,7 @@ impl Rules {
     /// Decides which of the packages in `graph` wait as of `now`, in seconds
     /// since the Unix epoch, besides those `held` already. `offered` says since
     /// when each release has been out, and `kept` has the builds that waited.
+    /// No archived build in `lacking`, by name and version, installs.
     /// While an item of `news` is unread, everything waits.
     #[expect(clippy::too_many_arguments, reason = "each is read from elsewhere")]
     pub(crate) fn decide(
@@ -512,6 +513,7 @@ impl Rules {
         sources: &mut Sources<'_>,
         offered: &FirstOffered,
         kept: &Kept,
+        lacking: &BTreeSet<(String, String)>,
         now: i64,
         held: &BTreeMap<String, HoldReason>,
         news: &[NewsItem],
@@ -594,6 +596,7 @@ impl Rules {
                 releases: &self.releases,
                 offered,
                 kept,
+                lacking,
                 now,
                 picked: match deciding {
                     Deciding::Rules => None,

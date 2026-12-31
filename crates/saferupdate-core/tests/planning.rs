@@ -420,6 +420,7 @@ fn plan_having_learned(machine: &Machine, needs: &[[&str; 3]]) -> (Plan, Learned
                 package: (*package).to_owned(),
                 version: (*version).to_owned(),
                 dependency: (*dependency).to_owned(),
+                any_of: Vec::new(),
             }),
     );
     let plan = machine.plan_settled(&Rules::default(), &mut Recorded::new(), &mut local);
@@ -445,6 +446,54 @@ fn an_upgrade_learned_to_need_a_newer_build_than_stays_waits_with_it() {
             dependency: "library>1-1".to_owned(),
         }
     );
+}
+
+/// `viewer` needs one library that `a`, `b` or `c` may bring, and one that
+/// `b` or `d` may.
+#[test]
+fn an_upgrade_waits_until_one_of_each_group_it_may_need_installs() {
+    let all = ["a", "b", "c", "d", "viewer"];
+    let any_of = |library: &str, packages: &[&str]| LearnedNeed {
+        package: "viewer".to_owned(),
+        version: "2-1".to_owned(),
+        dependency: library.to_owned(),
+        any_of: packages.iter().map(|name| format!("{name}>1-1")).collect(),
+    };
+    let waiting_with = |ignored: &[&str]| {
+        let machine = Machine::new()
+            .installed(all.map(|name| pkg(name, "1-1")))
+            .repo("extra", all.map(|name| pkg(name, "2-1")));
+        let machine = ignored
+            .iter()
+            .fold(machine, |machine, name| machine.ignoring(name));
+        let mut local = Local::default();
+        local.learned.add([
+            any_of("libone.so.1", &["a", "b", "c"]),
+            any_of("libtwo.so.1", &["b", "d"]),
+        ]);
+        let plan = machine.plan_settled(&Rules::default(), &mut Recorded::new(), &mut local);
+        match &plan.package("viewer").unwrap().status {
+            Status::Install => None,
+            Status::Hold { reason } => Some(reason.clone()),
+        }
+    };
+    let waits = |library: &str, held: &[&str]| {
+        Some(HoldReason::HeldDependency {
+            need: need(library, "viewer"),
+            held: held.iter().map(|&name| name.to_owned()).collect(),
+        })
+    };
+
+    let one = waits("libone.so.1", &["a", "b", "c"]);
+    assert_eq!(
+        waiting_with(&["a", "b", "c"]),
+        one,
+        "`d` alone has not both"
+    );
+    let two = waits("libtwo.so.1", &["b", "d"]);
+    assert_eq!(waiting_with(&["a", "b", "d"]), two, "nor does `c`");
+    assert_eq!(waiting_with(&["a", "b"]), None, "`c` and `d` do");
+    assert_eq!(waiting_with(&["a", "c", "d"]), None, "`b` does");
 }
 
 #[test]

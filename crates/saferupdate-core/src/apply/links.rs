@@ -694,9 +694,8 @@ fn lacked_by_installing(
                     found.newer(world, path, soname, owner);
                 } else if must_start() {
                     // New with a build held back, whichever that is.
-                    for owner in world.held_under(&package.name) {
-                        found.newer(world, path, soname, owner);
-                    }
+                    let held = world.held_under(&package.name);
+                    found.newer_of(world, package, path, soname, &held);
                     if package.built_elsewhere {
                         found.add(path, soname, soname.clone());
                     }
@@ -725,9 +724,12 @@ fn lacked_by_installing(
         if let Some((symbol, owners)) =
             unresolved(world, package, contents, object, before.as_ref())
         {
-            for owner in owners {
-                found.newer(world, path, &format!("{symbol} of {owner}"), &owner);
-            }
+            let owners: BTreeSet<&str> = owners.iter().map(String::as_str).collect();
+            let needs = match owners.first() {
+                Some(owner) if owners.len() == 1 => format!("{symbol} of {owner}"),
+                _ => symbol,
+            };
+            found.newer_of(world, package, path, &needs, &owners);
         }
     }
     for ((language, version), file) in &contents.modules {
@@ -763,9 +765,8 @@ fn lacked_beneath(world: &World<'_>, package: &Installing, contents: &Contents) 
         }
         let mut new = after.missing.difference(&now.missing);
         if let Some(soname) = new.find(|soname| !object.links.contains(soname)) {
-            for owner in world.held_under(&package.name) {
-                found.newer(world, path, soname, owner);
-            }
+            let held = world.held_under(&package.name);
+            found.newer_of(world, package, path, soname, &held);
         }
     }
     found.needs
@@ -921,22 +922,51 @@ impl<'p> Found<'p> {
         }
     }
 
-    fn add(&mut self, file: &str, needs: &str, dependency: String) {
-        if self
-            .needs
+    /// Notes that `file` of `package` needs `needs`, which a newer build of
+    /// any of `owners` may have. A release built elsewhere waits for all of
+    /// them: the rules judge it by its dependencies alone, which cannot say
+    /// any one.
+    fn newer_of(
+        &mut self,
+        world: &World<'_>,
+        package: &Installing,
+        file: &str,
+        needs: &str,
+        owners: &BTreeSet<&str>,
+    ) {
+        if owners.len() == 1 || package.built_elsewhere {
+            for owner in owners {
+                self.newer(world, file, needs, owner);
+            }
+            return;
+        }
+        let any_of: Vec<String> = owners
             .iter()
-            .any(|known| known.learned.dependency == dependency)
-        {
+            .filter_map(|owner| Some(format!("{owner}>{}", world.version_after(owner)?)))
+            .collect();
+        if !any_of.is_empty() {
+            self.add_any_of(file, needs, needs.to_owned(), any_of);
+        }
+    }
+
+    fn add(&mut self, file: &str, needs: &str, dependency: String) {
+        self.add_any_of(file, needs, dependency, Vec::new());
+    }
+
+    fn add_any_of(&mut self, file: &str, needs: &str, dependency: String, any_of: Vec<String>) {
+        let learned = LearnedNeed {
+            package: self.package.to_owned(),
+            version: self.version.to_owned(),
+            dependency,
+            any_of,
+        };
+        if self.needs.iter().any(|known| known.learned == learned) {
             return;
         }
         self.needs.push(Unprovided {
             file: file.to_owned(),
             needs: needs.to_owned(),
-            learned: LearnedNeed {
-                package: self.package.to_owned(),
-                version: self.version.to_owned(),
-                dependency,
-            },
+            learned,
         });
     }
 }
@@ -1111,9 +1141,14 @@ mod tests {
                 .into_iter()
                 .map(|lacked| {
                     let learned = lacked.learned;
+                    let needs = if learned.any_of.is_empty() {
+                        learned.dependency
+                    } else {
+                        learned.any_of.join(" or ")
+                    };
                     format!(
-                        "{} {}: {}, for {}",
-                        learned.package, learned.version, learned.dependency, lacked.needs
+                        "{} {}: {needs}, for {}",
+                        learned.package, learned.version, lacked.needs
                     )
                 })
                 .collect()
@@ -1226,6 +1261,10 @@ mod tests {
             bench.needs("meta", "thing");
 
             assert_eq!(bench.found(), ["app 2-1: thing>1-1, for libextra.so.1"]);
+
+            bench.installing[0].depends.push("other".to_owned());
+            let needs = "app 2-1: other>1-1 or thing>1-1, for libextra.so.1";
+            assert_eq!(bench.found(), [needs], "either may bring it");
         }
     }
 

@@ -9,7 +9,7 @@
 use crate::atomic;
 use crate::plan::ForeignUpdate;
 use crate::planner::Pending;
-use alpm::vercmp;
+use alpm::{Depend, vercmp};
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 use std::collections::BTreeSet;
@@ -23,8 +23,29 @@ pub struct LearnedNeed {
     pub package: String,
     /// The build's version.
     pub version: String,
-    /// What it needs, as a package would say it: `qt6-base>6.12.1-1`.
+    /// What it needs, as a package would say it: `qt6-base>6.12.1-1`. With
+    /// `any_of`, the library or symbol that one of those has.
     pub dependency: String,
+    /// When nothing says which package has it, every one that may, as a
+    /// package would say it. It needs one of them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub any_of: Vec<String>,
+}
+
+impl LearnedNeed {
+    /// What it needs one of: all of `any_of`, or else its one dependency.
+    pub(crate) fn options(&self) -> impl Iterator<Item = Depend> {
+        let one = self.any_of.is_empty().then_some(&self.dependency);
+        one.into_iter()
+            .chain(&self.any_of)
+            .map(|option| Depend::new(option.as_str()))
+    }
+
+    /// Its one dependency: none when any of several does, which a package has
+    /// no way to say.
+    fn dependency_alone(&self) -> Option<String> {
+        self.any_of.is_empty().then(|| self.dependency.clone())
+    }
 }
 
 /// Everything learned of the builds installed or that may install.
@@ -69,17 +90,16 @@ impl Learned {
 
     pub(crate) fn of<'l>(
         &'l self,
-        package: &'l str,
-        version: &'l str,
-    ) -> impl Iterator<Item = &'l str> {
+        package: &str,
+        version: &str,
+    ) -> impl Iterator<Item = &'l LearnedNeed> {
         self.needs
             .iter()
             .filter(move |need| need.package == package && need.version == version)
-            .map(|need| need.dependency.as_str())
     }
 
     /// Has each build in `pending` and `updates` depend on what was learned
-    /// of it, and forgets what was learned of builds that are neither
+    /// of it, but for what any of several has, and forgets what was learned of builds that are neither
     /// installed nor may install any more.
     pub(crate) fn apply(&mut self, pending: &mut Pending, updates: &mut [ForeignUpdate]) {
         self.needs.retain(|need| {
@@ -99,27 +119,27 @@ impl Learned {
                     });
                 }
                 if is_of(&offer.package.name, &offer.package.version) {
-                    offer.relations.depends.push(need.dependency.clone());
+                    offer.relations.depends.extend(need.dependency_alone());
                     found = true;
                 }
                 if let Some(installed) = &mut offer.installed
                     && is_of(&offer.package.name, &installed.version)
                 {
-                    installed.depends.push(need.dependency.clone());
+                    installed.depends.extend(need.dependency_alone());
                     found = true;
                 }
             }
             for kept in &mut pending.kept {
                 new &= kept.name != need.package;
                 if is_of(&kept.name, &kept.build.version) {
-                    kept.build.depends.push(need.dependency.clone());
+                    kept.build.depends.extend(need.dependency_alone());
                     found = true;
                 }
             }
             for update in &mut *updates {
                 new &= update.name != need.package;
                 if is_of(&update.name, &update.version) {
-                    update.depends.push(need.dependency.clone());
+                    update.depends.extend(need.dependency_alone());
                     found = true;
                 }
             }

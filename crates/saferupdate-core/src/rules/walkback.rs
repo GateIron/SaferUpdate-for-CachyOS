@@ -89,6 +89,8 @@ pub(super) struct Known<'k> {
     pub(super) releases: &'k ReleaseRules,
     pub(super) offered: &'k FirstOffered,
     pub(super) kept: &'k Kept,
+    /// The archived builds that would lack something, by name and version.
+    pub(super) lacking: &'k BTreeSet<(String, String)>,
     pub(super) now: i64,
     /// The archived builds that may install, by name and version, when a
     /// person picked them.
@@ -132,6 +134,7 @@ impl BootRules {
         expand(&mut decided, &Keeps::new());
         let mut builds = ArchivedBuilds {
             kept: known.kept,
+            lacking: known.lacking,
             archive,
             read: HashMap::new(),
         };
@@ -267,11 +270,11 @@ impl BootRules {
     }
 
     /// The older builds of packages built from the same source, newest first:
-    /// newer than the first one's installed, had for every member, and not
-    /// built again since. A later build of the same version that needs another
-    /// exact version of something, as a kernel's module does of the driver, was
-    /// made to fit that, and the earlier one still counts. There are none when
-    /// a module might not load with one.
+    /// newer than the first one's installed, had for every member, lacking
+    /// nothing, and not built again since. A later build of the same version
+    /// that needs another exact version of something, as a kernel's module does
+    /// of the driver, was made to fit that, and the earlier one still counts.
+    /// There are none when a module might not load with one.
     fn archived(
         &self,
         graph: &Graph<'_>,
@@ -327,7 +330,7 @@ impl BootRules {
                     };
                     needs.is_none() || needs_since.is_none() || needs == needs_since
                 });
-                (!is_replaced).then_some(candidate)
+                (!is_replaced && !builds.lacks_any(&candidate)).then_some(candidate)
             })
             .collect()
     }
@@ -387,6 +390,7 @@ impl BootRules {
 /// packages, read once.
 struct ArchivedBuilds<'s> {
     kept: &'s Kept,
+    lacking: &'s BTreeSet<(String, String)>,
     archive: &'s mut dyn Archive,
     read: HashMap<String, Option<Build>>,
 }
@@ -411,6 +415,14 @@ impl ArchivedBuilds<'_> {
         builds
     }
 
+    /// Whether one of `unit` would lack something.
+    fn lacks_any(&self, unit: &[ArchivedBuild]) -> bool {
+        self.lacking.iter().any(|(name, version)| {
+            unit.iter()
+                .any(|b| b.name == *name && b.version == *version)
+        })
+    }
+
     /// The exact versions `unit` needs of packages other than its `own`, or
     /// none when one of its builds cannot be read.
     fn exact_needs(&mut self, unit: &[ArchivedBuild], own: &[&str]) -> Option<BTreeSet<String>> {
@@ -428,6 +440,7 @@ impl ArchivedBuilds<'_> {
             kept,
             archive,
             read,
+            ..
         } = self;
         read.entry(build.url.clone())
             .or_insert_with(|| {

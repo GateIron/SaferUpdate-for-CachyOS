@@ -68,6 +68,10 @@ group that updates at once, a kernel with its modules and the graphics driver
 they fit. Where several versions of one update wait, they are listed together,
 and checking one clears the others.
 
+An update that needs something several packages provide waits for you to choose
+one. The window lists them, and the button beside each installs it with the
+update.
+
 ### Validated
 
 Validated means an update has passed SaferUpdate's checks. Kernels, graphics

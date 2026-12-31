@@ -16,7 +16,8 @@
 // categories with anything in them, and under each that is open its choices:
 // an update, or a set of them that install together, and under a set that is
 // open its packages. What a choice needs is chosen with it, and what needs it
-// is cleared with it.
+// is cleared with it. Under an update that needs one of several packages is
+// each of those.
 class UpdateChoice : public QAbstractListModel
 {
     Q_OBJECT
@@ -53,6 +54,8 @@ public:
         Builds,
         Choice,
         Package,
+        // One of several that provide what the update above needs.
+        Provider,
     };
     Q_ENUM(Kind)
 
@@ -121,6 +124,8 @@ public:
     int readyCount() const;
     int pendingCount() const;
     int blockedCount() const;
+    // How many wait for a person to choose one of several packages.
+    int questionCount() const;
 
     // sets is the plan's own list. What a person chose stays, for each update
     // that is as it was when they did.
@@ -135,6 +140,9 @@ public:
     // As the service's Install takes it.
     Q_INVOKABLE QString picked() const;
     Q_INVOKABLE QString pickedValidated() const;
+    // The update that the provider in a row is for, with that provider and
+    // the other updates it installs with.
+    Q_INVOKABLE QString pickedWith(int row) const;
     Q_INVOKABLE QString text() const;
 
 Q_SIGNALS:
@@ -148,6 +156,7 @@ private:
         Core,
         Aur,
         Removal,
+        Question,
         Blocked,
         Categories,
     };
@@ -184,12 +193,15 @@ private:
         int choice = -1;
         int package = -1;
         bool nested = false;
+        int provider = -1;
     };
 
     using Selection = QSet<int>;
 
     Selection matching(const std::function<bool(const Choice &)> &wanted) const;
     Selection in(Category category) const;
+    // Whether its updates can be selected.
+    static bool isSelectable(Category category);
     // Of choices, all that can be chosen at once: one build of an update.
     Selection atOnce(const Selection &choices) const;
     Selection everything() const;
@@ -228,10 +240,13 @@ private:
     void change(const Selection &chosen, const Selection &cleared);
     QString names(const Selection &choices) const;
     QString described(const Selection &choices) const;
+    QJsonObject providerIn(const Row &row) const;
+    QString providerDetail(const Row &row) const;
 
     void reorder(bool &setting, bool value);
     QList<Row> allRows() const;
     QList<Row> rowsUnder(const Row &row) const;
+    QList<Row> providerRows(int choice) const;
     QString categorySize(Category category) const;
     QString categoryTitle(Category category) const;
     QString categoryDetail(Category category) const;

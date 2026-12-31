@@ -878,6 +878,22 @@ private Q_SLOTS:
         QCOMPARE(m_updates->blockedCount(), 3);
     }
 
+    void aProviderIsPickedWithWhatItInstallsWith()
+    {
+        load(u"providers.plan.json"_s);
+        QCOMPARE(m_updates->questionCount(), 3);
+        m_updates->toggleAll();
+        m_updates->toggle(row(u"Updates That Need Your Choice"_s));
+        QVERIFY(!picked().contains(u"example-synth 4.2.0-1"_s));
+
+        const QString chosen = m_updates->pickedWith(row(u"jack2"_s));
+
+        QCOMPARE(named(chosen), (QStringList{u"example-synth 4.2.0-1"_s, u"example-synth-libs 4.2.0-1"_s}));
+        const QJsonObject synth = QJsonDocument::fromJson(chosen.toUtf8()).array().first().toObject();
+        QCOMPARE(synth[u"provider"].toString(), u"jack2"_s);
+        QCOMPARE(synth[u"reasons"][0][u"kind"].toString(), u"ambiguous_dependency"_s);
+    }
+
     void theTextNamesEveryPackage()
     {
         load(u"held.plan.json"_s);

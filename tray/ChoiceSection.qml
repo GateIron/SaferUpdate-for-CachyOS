@@ -17,6 +17,7 @@ ColumnLayout {
     required property UpdateChoice updates
     // How far the page is scrolled past the top of this.
     required property real scrolled
+    required property bool mayInstall
     readonly property alias heading: heading
 
     // Too narrow for a column of versions, which go under the names.
@@ -25,6 +26,9 @@ ColumnLayout {
     readonly property real sizeWidth: Math.min(Math.round(width * 0.3), Math.ceil(Math.max(downloaded.advanceWidth, atLeast.advanceWidth)))
     readonly property real sidePadding: Kirigami.Units.largeSpacing
     readonly property real columnSpacing: Kirigami.Units.largeSpacing
+
+    // picked is as the service's Install takes it.
+    signal installRequested(picked: string)
 
     function sortBy(bySize: bool) {
         kept.reversed = kept.bySize === bySize && !kept.reversed;
@@ -231,6 +235,7 @@ ColumnLayout {
             readonly property bool isCategory: kind === UpdateChoice.Category
             readonly property bool isPackage: kind === UpdateChoice.Package
             readonly property bool isBuilds: kind === UpdateChoice.Builds
+            readonly property bool isProvider: kind === UpdateChoice.Provider
 
             function choose() {
                 if (selectable) {
@@ -267,7 +272,7 @@ ColumnLayout {
                     left: parent.left
                     right: parent.right
                     verticalCenter: parent.verticalCenter
-                    leftMargin: section.sidePadding + (row.isCategory ? 0 : Kirigami.Units.iconSizes.medium + spacing + (row.isPackage ? Kirigami.Units.gridUnit * 3 + Kirigami.Units.largeSpacing : Kirigami.Units.gridUnit) + (row.isBuilds || row.nested ? rowBox.implicitWidth + spacing : 0))
+                    leftMargin: section.sidePadding + (row.isCategory ? 0 : Kirigami.Units.iconSizes.medium + spacing + (row.isPackage || row.isProvider ? Kirigami.Units.gridUnit * 3 + Kirigami.Units.largeSpacing : Kirigami.Units.gridUnit) + (row.isBuilds || row.nested ? rowBox.implicitWidth + spacing : 0))
                     rightMargin: section.sidePadding
                 }
                 spacing: Kirigami.Units.smallSpacing
@@ -290,7 +295,7 @@ ColumnLayout {
 
                     Layout.alignment: Qt.AlignTop
                     // Blocked as a whole has nothing to choose.
-                    visible: !row.isPackage && !row.isBuilds && !(row.isCategory && !row.selectable)
+                    visible: !row.isPackage && !row.isBuilds && !row.isProvider && !(row.isCategory && !row.selectable)
                     enabled: row.selectable
                     checkState: row.checkState
                     Accessible.name: row.title
@@ -334,7 +339,7 @@ ColumnLayout {
                         QQC2.Label {
                             Layout.alignment: Qt.AlignTop
                             Layout.preferredWidth: section.versionWidth
-                            visible: !section.narrow && !row.isCategory && !row.isBuilds
+                            visible: !section.narrow && !row.isCategory && !row.isBuilds && !row.isProvider
                             text: row.version
                             textFormat: Text.PlainText
                             horizontalAlignment: Text.AlignLeft
@@ -372,6 +377,15 @@ ColumnLayout {
                         font: Kirigami.Theme.smallFont
                         onClicked: section.updates.toggleOpen(row.index)
                     }
+                }
+                QQC2.Button {
+                    objectName: "installProvider"
+                    visible: row.isProvider
+                    enabled: section.mayInstall
+                    text: KI18n.i18nc("@action:button", "Install")
+                    icon.name: "system-software-update"
+                    Accessible.name: KI18n.i18nc("@action:button %1 is a package", "Install %1", row.title)
+                    onClicked: section.installRequested(section.updates.pickedWith(row.index))
                 }
             }
         }

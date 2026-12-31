@@ -379,8 +379,15 @@ btrfs_unallocated_mib = 1024
 
 # The packages of pacman's signing keys. They install first, on their own, so
 # that packages signed with a key they bring can be checked.
+#
+# usual is what CachyOS's or Arch's own installer picks where several packages
+# provide the same, which the window names as the usual choice.
 [install]
 keyrings = ["archlinux-keyring", "cachyos-keyring"]
+usual = [
+    "cronie", "dbus-broker-units", "dhclient", "mkinitcpio", "noto-fonts",
+    "noto-fonts-emoji", "pipewire-jack", "qt6-multimedia-ffmpeg", "vim",
+]
 
 # The scheduled update, once chosen. Anyone signed in to the desktop, locked
 # or not, has countdown_seconds to postpone it; with nobody signed in it

@@ -321,6 +321,25 @@ impl Plan {
             .collect()
     }
 
+    /// Whether `provider` is one a person may choose for the update `name` to
+    /// `version`.
+    #[must_use]
+    pub fn offers_provider(&self, name: &str, version: &str, provider: &str) -> bool {
+        let packages = self.packages.iter().map(|entry| {
+            let package = &entry.package;
+            (&package.name, &package.version, &entry.picking)
+        });
+        let foreign = self.foreign.iter().map(|entry| {
+            let update = &entry.update;
+            (&update.name, &update.version, &entry.picking)
+        });
+        packages
+            .chain(foreign)
+            .filter(|(offered, to, _)| *offered == name && *to == version)
+            .flat_map(|(_, _, picking)| &picking.providers)
+            .any(|offered| offered.name == provider)
+    }
+
     /// Every reason only a person's approval lifts, with the update it holds:
     /// also of those that wait for something else first.
     #[must_use]
@@ -395,6 +414,23 @@ pub struct Picking {
     /// Why else it waits, besides its `reason`.
     #[serde(default)]
     pub also: Vec<HoldReason>,
+    /// The packages to choose from, when it waits only because several
+    /// provide what it needs: it installs with any of these.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub providers: Vec<Provider>,
+}
+
+/// One of several packages that provide what an update needs.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Provider {
+    /// The package's name.
+    pub name: String,
+    /// What it is, as its repository says.
+    pub description: Option<String>,
+    /// Whether it is the usual choice.
+    pub usual: bool,
+    /// The other updates that install with it, by name.
+    pub needs: BTreeSet<String>,
 }
 
 /// Updates that install together or not at all, or are released together.

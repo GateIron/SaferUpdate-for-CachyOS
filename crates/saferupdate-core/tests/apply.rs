@@ -960,6 +960,7 @@ fn the_record_says_why_an_update_picked_was_left_out() {
         name: name.to_owned(),
         version: "2-1".to_owned(),
         told_waits: true,
+        provider: None,
     });
     let (sender, progress) = mpsc::channel();
     let rules = Rules::default();

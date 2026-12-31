@@ -1,0 +1,232 @@
+{
+  "format_version": 1,
+  "created": 1798196880,
+  "download_size": 8400000,
+  "packages": [
+    {
+      "name": "example-a-viewer-with-a-very-long-package-name-from-the-repositories",
+      "version": "2026.12.24.r1482.g3f9c2ab71d-1",
+      "repository": "extra",
+      "build_date": 1798018200,
+      "download_size": 4200000,
+      "size": 4200000,
+      "replaces": [],
+      "change": "upgrade",
+      "from": "2026.11.02.r1377.g91be04c2f8-1",
+      "status": "hold",
+      "may_be_picked": false,
+      "needs": [],
+      "also": [],
+      "reason": {
+        "kind": "ambiguous_dependency",
+        "dependency": "xdg-desktop-portal-impl",
+        "needed_by": "example-a-viewer-with-a-very-long-package-name-from-the-repositories",
+        "providers": [
+          "xdg-desktop-portal-gnome",
+          "xdg-desktop-portal-cosmic",
+          "xdg-desktop-portal-dde",
+          "xdg-desktop-portal-gtk",
+          "xdg-desktop-portal-hyprland",
+          "xdg-desktop-portal-kde",
+          "xdg-desktop-portal-lxqt",
+          "xdg-desktop-portal-phosh",
+          "xdg-desktop-portal-wlr",
+          "xdg-desktop-portal-xapp",
+          "xdg-desktop-portal-a-name-as-long-as-any-package-has-been-given-so-far-in-the-repositories"
+        ]
+      },
+      "providers": [
+        {
+          "name": "xdg-desktop-portal-gnome",
+          "description": "Backend implementation for xdg-desktop-portal for the GNOME desktop environment",
+          "usual": false,
+          "needs": []
+        },
+        {
+          "name": "xdg-desktop-portal-cosmic",
+          "description": "A backend implementation for xdg-desktop-portal for the COSMIC desktop environment",
+          "usual": false,
+          "needs": []
+        },
+        {
+          "name": "xdg-desktop-portal-dde",
+          "description": "Backend implementation for xdg-desktop-portal using Qt/DTK",
+          "usual": false,
+          "needs": []
+        },
+        {
+          "name": "xdg-desktop-portal-gtk",
+          "description": "Backend implementation for xdg-desktop-portal using GTK",
+          "usual": false,
+          "needs": []
+        },
+        {
+          "name": "xdg-desktop-portal-hyprland",
+          "description": "xdg-desktop-portal backend for Hyprland",
+          "usual": false,
+          "needs": []
+        },
+        {
+          "name": "xdg-desktop-portal-kde",
+          "description": "A backend implementation for xdg-desktop-portal using Qt/KF6",
+          "usual": false,
+          "needs": []
+        },
+        {
+          "name": "xdg-desktop-portal-lxqt",
+          "description": "A backend implementation for xdg-desktop-portal that is using Qt/KF6/libfm-qt",
+          "usual": false,
+          "needs": []
+        },
+        {
+          "name": "xdg-desktop-portal-phosh",
+          "description": "A backend implementation for xdg-desktop-portal that is using GTK/GNOME/Phosh to provide interfaces that aren't provided by the GTK portal",
+          "usual": false,
+          "needs": []
+        },
+        {
+          "name": "xdg-desktop-portal-wlr",
+          "description": "xdg-desktop-portal backend for wlroots",
+          "usual": false,
+          "needs": []
+        },
+        {
+          "name": "xdg-desktop-portal-xapp",
+          "description": "Backend implementation for xdg-desktop-portal for Cinnamon, MATE and Xfce",
+          "usual": false,
+          "needs": []
+        },
+        {
+          "name": "xdg-desktop-portal-a-name-as-long-as-any-package-has-been-given-so-far-in-the-repositories",
+          "description": null,
+          "usual": false,
+          "needs": []
+        }
+      ]
+    },
+    {
+      "name": "example-a-viewer-with-a-very-long-package-name-from-the-repositories-plugins",
+      "version": "2026.12.24.r1482.g3f9c2ab71d-1",
+      "repository": "extra",
+      "build_date": 1798018200,
+      "download_size": 4200000,
+      "size": 4200000,
+      "replaces": [],
+      "change": "upgrade",
+      "from": "2026.11.02.r1377.g91be04c2f8-1",
+      "status": "hold",
+      "may_be_picked": false,
+      "needs": [],
+      "also": [],
+      "reason": {
+        "kind": "same_source",
+        "waits_for": "example-a-viewer-with-a-very-long-package-name-from-the-repositories"
+      }
+    },
+    {
+      "name": "example-synth",
+      "version": "4.2.0-1",
+      "repository": "extra",
+      "build_date": 1798018200,
+      "download_size": 4200000,
+      "size": 4200000,
+      "replaces": [],
+      "change": "upgrade",
+      "from": "4.1.3-2",
+      "status": "hold",
+      "may_be_picked": false,
+      "needs": [],
+      "also": [],
+      "reason": {
+        "kind": "ambiguous_dependency",
+        "dependency": "jack",
+        "needed_by": "example-synth",
+        "providers": [
+          "pipewire-jack",
+          "jack2"
+        ]
+      },
+      "providers": [
+        {
+          "name": "pipewire-jack",
+          "description": "Low-latency audio/video router and processor - JACK replacement",
+          "usual": true,
+          "needs": [
+            "example-synth-libs"
+          ]
+        },
+        {
+          "name": "jack2",
+          "description": "The JACK low-latency audio server",
+          "usual": false,
+          "needs": [
+            "example-synth-libs"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "example-synth-libs",
+      "version": "4.2.0-1",
+      "repository": "extra",
+      "build_date": 1798018200,
+      "download_size": 4200000,
+      "size": 4200000,
+      "replaces": [],
+      "change": "upgrade",
+      "from": "4.1.3-2",
+      "status": "install",
+      "may_be_picked": true,
+      "needs": [],
+      "also": []
+    },
+    {
+      "name": "firefox",
+      "version": "146.0.1-1",
+      "repository": "extra",
+      "build_date": 1798018200,
+      "download_size": 4200000,
+      "size": 4200000,
+      "replaces": [],
+      "change": "upgrade",
+      "from": "146.0-1",
+      "status": "install",
+      "may_be_picked": true,
+      "needs": [],
+      "also": []
+    },
+    {
+      "name": "nvidia-580xx-utils",
+      "version": "580.119.02-2",
+      "repository": "extra",
+      "build_date": 1798018200,
+      "download_size": 4200000,
+      "size": 4200000,
+      "replaces": [],
+      "change": "upgrade",
+      "from": "580.95.05-1",
+      "status": "hold",
+      "may_be_picked": false,
+      "needs": [],
+      "also": [],
+      "reason": {
+        "kind": "ignored"
+      }
+    }
+  ],
+  "archived": [],
+  "upcoming": [],
+  "removals": [],
+  "foreign": [],
+  "sets": [
+    {
+      "name": "example-a-viewer-with-a-very-long-package-name-from-the-repositories",
+      "packages": [
+        "example-a-viewer-with-a-very-long-package-name-from-the-repositories",
+        "example-a-viewer-with-a-very-long-package-name-from-the-repositories-plugins"
+      ]
+    }
+  ],
+  "news": [],
+  "warnings": []
+}

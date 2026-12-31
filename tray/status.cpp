@@ -85,6 +85,9 @@ QString Status::summary() const
         if (const int pending = m_plan->updates()->pendingCount(); pending > 0) {
             counts << i18ncp("@info:status a number of updates", "%1 pending validation", "%1 pending validation", pending);
         }
+        if (const int questions = m_plan->updates()->questionCount(); questions > 0) {
+            counts << i18ncp("@info:status a number of updates", "%1 needs your choice", "%1 need your choice", questions);
+        }
         if (const int blocked = m_plan->updates()->blockedCount(); blocked > 0) {
             counts << i18ncp("@info:status a number of updates", "%1 blocked", "%1 blocked", blocked);
         }

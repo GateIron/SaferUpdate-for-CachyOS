@@ -135,6 +135,7 @@ fn what_can_be_picked_installs_the_first_night_it_waits() {
                     name: (*name).to_owned(),
                     version: night.plan.package(name).unwrap().package.version.clone(),
                     told_waits: true,
+                    provider: None,
                 })
                 .collect();
             let plan = machine::picked(&CORPUS, &Rules::default(), &YEAR, at, picks);
@@ -188,6 +189,7 @@ fn each_older_build_that_waits_installs_the_first_night_when_picked() {
                 name: name.clone(),
                 version: version.clone(),
                 told_waits: true,
+                provider: None,
             });
             let plan = machine::picked(&CORPUS, &Rules::default(), &YEAR, at, told.collect());
             assert_eq!(installs(&plan), picks, "{}", night.date());
@@ -224,6 +226,7 @@ fn what_is_ready_installs_the_same_when_picked() {
             name: name.clone(),
             version: version.clone(),
             told_waits: false,
+            provider: None,
         });
         let plan = machine::picked(&CORPUS, &Rules::default(), &YEAR, at, picks.collect());
         assert_eq!(installs(&plan), ready, "{}", night.date());

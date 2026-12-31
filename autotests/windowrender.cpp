@@ -247,6 +247,17 @@ const QList<State> states{
      [](QQuickWindow *window) {
          chooseAt(window, window->minimumWidth() * 7 / 2);
      }},
+    {"providers",
+     [](MockService &mock) {
+         mock.setPlan(u"providers.plan.json"_s);
+     }},
+    {"providers-narrow",
+     [](MockService &mock) {
+         mock.setPlan(u"providers.plan.json"_s);
+     },
+     [](QQuickWindow *window) {
+         window->setWidth(window->minimumWidth());
+     }},
     {"nothing-selected",
      [](MockService &mock) {
          mock.setPlan(u"waiting.plan.json"_s);

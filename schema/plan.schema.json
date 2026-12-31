@@ -262,6 +262,13 @@
           ],
           "format": "int64"
         },
+        "providers": {
+          "description": "The packages to choose from, when it waits only because several provide what it needs: it installs with any of these.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Provider"
+          }
+        },
         "rebuild": {
           "description": "Why it is built again, when it is.",
           "anyOf": [
@@ -1345,6 +1352,13 @@
           },
           "uniqueItems": true
         },
+        "providers": {
+          "description": "The packages to choose from, when it waits only because several provide what it needs: it installs with any of these.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Provider"
+          }
+        },
         "replaces": {
           "description": "The installed packages it replaces, which are removed when it installs.",
           "type": "array",
@@ -1479,6 +1493,40 @@
       "required": [
         "title",
         "link"
+      ]
+    },
+    "Provider": {
+      "description": "One of several packages that provide what an update needs.",
+      "type": "object",
+      "properties": {
+        "description": {
+          "description": "What it is, as its repository says.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "description": "The package's name.",
+          "type": "string"
+        },
+        "needs": {
+          "description": "The other updates that install with it, by name.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "uniqueItems": true
+        },
+        "usual": {
+          "description": "Whether it is the usual choice.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name",
+        "usual",
+        "needs"
       ]
     },
     "Rebuild": {

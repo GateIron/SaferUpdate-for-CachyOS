@@ -266,7 +266,7 @@ QString Holds::describe(const QString &name, const QJsonObject &reason, bool awa
     if (kind == u"ambiguous_dependency") {
         return i18nc("@info why a package waits; %1 is a list of packages",
                      "Held as dependent on one of: %1. Install any one of them and this can proceed.",
-                     list(reason.value(u"providers")));
+                     shortList(reason.value(u"providers").toVariant().toStringList()).toHtmlEscaped());
     }
     if (kind == u"held_dependency") {
         return dependentOn(list(reason.value(u"held")));
@@ -372,6 +372,17 @@ QString Holds::describe(const QString &name, const QJsonObject &reason, bool awa
                      "Blocked because we could not verify the publisher. This may resolve itself if it is due to an expired certificate.");
     }
     return i18nc("@info why a package waits, for a reason added after this version", "Held for a reason this version of SaferUpdate does not know.");
+}
+
+QString Holds::shortList(QStringList names)
+{
+    constexpr int most = 4;
+    if (names.size() > most) {
+        const int more = int(names.size()) - (most - 1);
+        names.resize(most - 1);
+        names << i18ncp("@item ends a list of names", "%1 more", "%1 more", more);
+    }
+    return QLocale().createSeparatedList(names);
 }
 
 QString Holds::describeRemoval()

@@ -547,6 +547,15 @@ TestCase {
         tryCompare(news, "visible", false);
     }
 
+    function test_theProviderChosenInstallsWithItsUpdate() {
+        waitForPlan("providers.plan.json");
+        const row = scrollTo(item("choiceRows").itemAt(choice("pipewire-jack")));
+        const button = findChild(row, "installProvider");
+        verify(button.visible);
+        mouseClick(button);
+        tryCompare(mock, "calls", ["Install(example-synth 4.2.0-1, example-synth-libs 4.2.0-1)"]);
+    }
+
     function test_whatRemovesAPackageIsSelectedByHand() {
         waitForPlan("removals.plan.json");
         verify(item("removalRows").visible);

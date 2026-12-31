@@ -47,6 +47,21 @@ QList<QJsonObject> reasons(const UpdateChoice::Update &update)
     return found;
 }
 
+// As the service's Install takes it.
+QJsonObject pick(const UpdateChoice::Update &update)
+{
+    QJsonArray why;
+    for (const QJsonObject &reason : reasons(update)) {
+        why << reason;
+    }
+    return {{u"name"_s, name(update)}, {u"version"_s, update.entry.value(u"version")}, {u"reasons"_s, why}};
+}
+
+QJsonArray providers(const UpdateChoice::Update &update)
+{
+    return update.entry.value(u"providers").toArray();
+}
+
 // All that a person is shown of an update, to tell whether another plan has
 // the same.
 QString shown(const UpdateChoice::Update &update)
@@ -141,17 +156,6 @@ QList<int> inOrder(const QList<Item> &items, bool bySize, bool reversed, const s
     return order;
 }
 
-QString shortList(QStringList names)
-{
-    constexpr int most = 4;
-    if (names.size() > most) {
-        const int more = int(names.size()) - (most - 1);
-        names.resize(most - 1);
-        names << i18ncp("@item ends a list of names", "%1 more", "%1 more", more);
-    }
-    return QLocale().createSeparatedList(names);
-}
-
 // What a set is called when its packages share no source or group.
 QString setTitle(const QStringList &names)
 {
@@ -196,7 +200,7 @@ QString buildTitle(const QList<UpdateChoice::Update> &packages, const QSet<QStri
 
 UpdateChoice::UpdateChoice(QObject *parent)
     : QAbstractListModel(parent)
-    , m_open{false, true, true, true, false}
+    , m_open{false, true, true, true, true, false}
 {
     connect(this, &UpdateChoice::selectionChanged, this, [this] {
         if (!m_rows.isEmpty()) {
@@ -244,7 +248,7 @@ QVariant UpdateChoice::data(const QModelIndex &index, int role) const
         case CheckStateRole:
             return stateOf(choices);
         case SelectableRole:
-            return row.category != Blocked;
+            return isSelectable(row.category);
         case MembersRole:
             return packagesIn(choices);
         case OpenRole:
@@ -275,6 +279,27 @@ QVariant UpdateChoice::data(const QModelIndex &index, int role) const
         }
     }
     const Choice &choice = m_choices.at(row.choice);
+    if (row.kind == Kind::Provider) {
+        switch (role) {
+        case Qt::DisplayRole:
+        case TitleRole:
+            return providerIn(row).value(u"name");
+        case DetailRole:
+            return providerDetail(row);
+        case VersionRole:
+        case SizeRole:
+            return QString();
+        case CheckStateRole:
+            return Qt::Unchecked;
+        case SelectableRole:
+        case OpenRole:
+            return false;
+        case MembersRole:
+            return 0;
+        default:
+            return {};
+        }
+    }
     if (row.kind == Kind::Package) {
         const Update &package = choice.packages.at(row.package);
         switch (role) {
@@ -440,6 +465,11 @@ int UpdateChoice::blockedCount() const
     return packagesIn(in(Blocked));
 }
 
+int UpdateChoice::questionCount() const
+{
+    return packagesIn(in(Question));
+}
+
 void UpdateChoice::setUpdates(const QList<Update> &updates, const QList<Combination> &combinations, const QJsonArray &sets)
 {
     QHash<QString, Update> offered;
@@ -603,7 +633,10 @@ void UpdateChoice::setUpdates(const QList<Update> &updates, const QList<Combinat
         if (choice.installs) {
             choice.category = Ready;
         } else if (!choice.selectable) {
-            choice.category = Blocked;
+            const bool asks = std::ranges::any_of(choice.packages, [](const Update &package) {
+                return !providers(package).isEmpty();
+            });
+            choice.category = asks ? Question : Blocked;
         } else {
             const Holds::Concern worst = lines.isEmpty() ? Holds::Concern::Core : lines.first().first;
             choice.category = worst == Holds::Concern::Aur ? Aur : worst == Holds::Concern::Removal ? Removal : Core;
@@ -776,7 +809,7 @@ void UpdateChoice::toggle(int row)
     }
     const Row &clicked = m_rows.at(row);
     if (clicked.kind == Kind::Category) {
-        if (clicked.category != Blocked) {
+        if (isSelectable(clicked.category)) {
             const Selection choices = in(clicked.category);
             cycle(choices, atOnce(choices));
         }
@@ -946,6 +979,9 @@ QList<UpdateChoice::Row> UpdateChoice::rowsUnder(const Row &row) const
                 if (m_choices.at(build).open) {
                     under << rowsUnder(next);
                 }
+                if (row.category == Question) {
+                    under << providerRows(build);
+                }
             }
         }
     } else if (row.kind == Kind::Choice && m_choices.at(row.choice).packages.size() > 1) {
@@ -957,6 +993,18 @@ QList<UpdateChoice::Row> UpdateChoice::rowsUnder(const Row &row) const
         }
     }
     return under;
+}
+
+QList<UpdateChoice::Row> UpdateChoice::providerRows(int choice) const
+{
+    QList<Row> rows;
+    const QList<Update> &packages = m_choices.at(choice).packages;
+    for (int package = 0; package < packages.size(); ++package) {
+        for (int provider = 0; provider < providers(packages.at(package)).size(); ++provider) {
+            rows << Row{Kind::Provider, Question, choice, package, false, provider};
+        }
+    }
+    return rows;
 }
 
 QString UpdateChoice::picked() const
@@ -977,14 +1025,57 @@ QString UpdateChoice::described(const Selection &choices) const
             continue;
         }
         for (const Update &package : m_choices.at(choice).packages) {
-            QJsonArray why;
-            for (const QJsonObject &reason : reasons(package)) {
-                why << reason;
-            }
-            picked << QJsonObject{{u"name"_s, name(package)}, {u"version"_s, package.entry.value(u"version")}, {u"reasons"_s, why}};
+            picked << pick(package);
         }
     }
     return QString::fromUtf8(QJsonDocument(picked).toJson(QJsonDocument::Compact));
+}
+
+QString UpdateChoice::pickedWith(int row) const
+{
+    const Row &chosen = m_rows.at(row);
+    const QJsonObject provider = providerIn(chosen);
+    const Update &update = m_choices.at(chosen.choice).packages.at(chosen.package);
+    QJsonObject with = pick(update);
+    with.insert(u"provider"_s, provider.value(u"name"));
+    QJsonArray picked{with};
+    QSet<QString> listed;
+    for (const QJsonValue &needed : provider.value(u"needs").toArray()) {
+        for (const Choice &choice : m_choices) {
+            for (const Update &package : choice.packages) {
+                if (!package.older && name(package) == needed.toString() && !listed.contains(name(package))) {
+                    listed << name(package);
+                    picked << pick(package);
+                }
+            }
+        }
+    }
+    return QString::fromUtf8(QJsonDocument(picked).toJson(QJsonDocument::Compact));
+}
+
+QJsonObject UpdateChoice::providerIn(const Row &row) const
+{
+    return providers(m_choices.at(row.choice).packages.at(row.package)).at(row.provider).toObject();
+}
+
+QString UpdateChoice::providerDetail(const Row &row) const
+{
+    const QJsonObject provider = providerIn(row);
+    QStringList lines;
+    if (const QString description = provider.value(u"description").toString(); !description.isEmpty()) {
+        lines << description.toHtmlEscaped();
+    }
+    if (provider.value(u"usual").toBool()) {
+        lines << i18nc("@info of several packages that would do", "This is the usual choice.");
+    }
+    QStringList others = provider.value(u"needs").toVariant().toStringList();
+    for (const Update &package : m_choices.at(row.choice).packages) {
+        others.removeAll(name(package));
+    }
+    if (!others.isEmpty()) {
+        lines << i18nc("@info %1 is one update or a list", "Also installs %1.", Holds::shortList(others).toHtmlEscaped());
+    }
+    return lines.join(u"<br/>");
 }
 
 QString UpdateChoice::text() const
@@ -1001,6 +1092,12 @@ QString UpdateChoice::text() const
                        categoryDetail(heading.category));
         const QList<Row> rows = rowsUnder(heading);
         for (const Row &row : rows) {
+            if (row.kind == Kind::Provider) {
+                lines << i18nc("@item a package, and what it is",
+                               "      %1: %2",
+                               providerIn(row).value(u"name").toString(),
+                               QTextDocumentFragment::fromHtml(providerDetail(row)).toPlainText().replace(u'\n', u' '));
+            }
             if (row.kind != Kind::Choice) {
                 continue;
             }
@@ -1033,6 +1130,11 @@ UpdateChoice::Selection UpdateChoice::in(Category category) const
     return matching([category](const Choice &choice) {
         return choice.category == category;
     });
+}
+
+bool UpdateChoice::isSelectable(Category category)
+{
+    return category != Question && category != Blocked;
 }
 
 UpdateChoice::Selection UpdateChoice::atOnce(const Selection &choices) const
@@ -1171,7 +1273,7 @@ QString UpdateChoice::names(const Selection &choices) const
             names << (oneVersion ? named.title + u' ' + named.packages.first().entry.value(u"version").toString() : named.title);
         }
     }
-    return shortList(names);
+    return Holds::shortList(names);
 }
 
 Qt::CheckState UpdateChoice::stateOf(const Selection &choices) const
@@ -1194,6 +1296,8 @@ QString UpdateChoice::categoryTitle(Category category) const
         return i18nc("@title a category of updates", "AUR Updates Held for Malware Risk");
     case Removal:
         return i18nc("@title a category of updates", "Updates That Remove a Package");
+    case Question:
+        return i18nc("@title a category of updates", "Updates That Need Your Choice");
     default:
         return i18nc("@title a category of updates", "Blocked");
     }
@@ -1220,8 +1324,8 @@ QString UpdateChoice::categoryDetail(Category category) const
         }
         more = days.size() == 1 ? i18nc("@info %1 is a date", "Until %1", QLocale().toString(*days.cbegin(), QLocale::ShortFormat)) : QString();
     }
-    const QString count = category == Blocked ? i18ncp("@info", "%1 update", "%1 updates", packages)
-                                              : i18nc("@info how many updates are chosen", "%1 of %2 selected", packagesIn(choices & m_selected), packages);
+    const QString count = !isSelectable(category) ? i18ncp("@info", "%1 update", "%1 updates", packages)
+                                                  : i18nc("@info how many updates are chosen", "%1 of %2 selected", packagesIn(choices & m_selected), packages);
     return more.isEmpty() ? count : i18nc("@info two notes, side by side", "%1 · %2", count, more);
 }
 

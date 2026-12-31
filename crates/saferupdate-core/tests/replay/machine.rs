@@ -417,6 +417,10 @@ impl PackageManager for Offered {
         Satisfiers::default()
     }
 
+    fn description(&self, _: &str) -> Option<String> {
+        None
+    }
+
     fn links(&self, _: &str) -> BTreeSet<String> {
         BTreeSet::new()
     }

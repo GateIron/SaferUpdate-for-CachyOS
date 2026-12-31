@@ -301,6 +301,8 @@ Kirigami.ScrollablePage {
             visible: page.idle && updates.count > 0
             updates: page.plan.updates
             scrolled: page.flickable.contentY - page.topPadding - y
+            mayInstall: !page.client.pending && page.client.settingsProblem === ""
+            onInstallRequested: picked => page.client.install(picked)
         }
         PackageRows {
             objectName: "removalRows"

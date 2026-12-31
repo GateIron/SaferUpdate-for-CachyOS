@@ -156,6 +156,9 @@ struct Checks {
 struct Install {
     /// The packages of pacman's signing keys, which install first.
     keyrings: Vec<values::PackageName>,
+    /// What a person is told is the usual choice, of several packages that
+    /// provide the same.
+    usual: Vec<values::PackageName>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -377,6 +380,10 @@ impl Rules {
             .keyrings
             .iter()
             .any(|keyring| &**keyring == name)
+    }
+
+    pub(crate) fn is_usual(&self, name: &str) -> bool {
+        self.install.usual.iter().any(|usual| &**usual == name)
     }
 
     /// How long a signed-in person has to postpone a scheduled update.

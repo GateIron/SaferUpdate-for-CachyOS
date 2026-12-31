@@ -63,4 +63,7 @@ QDate until(const QJsonObject &reason);
 QString describe(const QString &name, const QJsonObject &reason, bool awaited);
 
 QString describeRemoval();
+
+// The first few names, and how many more there are.
+QString shortList(QStringList names);
 }

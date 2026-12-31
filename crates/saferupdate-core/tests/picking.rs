@@ -24,6 +24,7 @@ fn pick(name: &str, version: &str) -> Pick {
         name: name.to_owned(),
         version: version.to_owned(),
         told_waits: true,
+        provider: None,
     }
 }
 
@@ -934,6 +935,96 @@ fn an_update_picked_as_another_build_waits_for_its_own_reason() {
     let plan = picked(&machine, &[("tool", "1.9-1")]);
 
     assert_ne!(holds(&plan, "tool"), &HoldReason::NotPicked);
+}
+
+/// A synth's new build needs a sound server, which several packages provide,
+/// and the new build of its library.
+fn synth_needs_a_server() -> Machine {
+    upgraded(
+        &[
+            pkg("synth", "1-1"),
+            pkg("libsynth", "1-1"),
+            pkg("editor", "1-1"),
+            pkg("desktop", "1-1"),
+        ],
+        [
+            pkg("synth", "2-1").depends("jack").depends("libsynth=2"),
+            pkg("libsynth", "2-1"),
+            pkg("editor", "2-1"),
+            pkg("desktop", "1-1"),
+            pkg("jack2", "1-1").provides("jack"),
+            pkg("pipewire-jack", "1-1").provides("jack"),
+            pkg("oldjack", "1-1").provides("jack").conflicts("desktop"),
+        ],
+    )
+}
+
+fn offered(plan: &Plan, name: &str) -> Vec<(String, bool)> {
+    let providers = &picking(plan, name).providers;
+    providers
+        .iter()
+        .map(|provider| (provider.name.clone(), provider.usual))
+        .collect()
+}
+
+#[test]
+fn an_update_says_which_packages_it_would_install_with() {
+    let plan = synth_needs_a_server().plan();
+
+    let providers = &picking(&plan, "synth").providers;
+    assert_eq!(
+        offered(&plan, "synth"),
+        [
+            ("pipewire-jack".to_owned(), true),
+            ("jack2".to_owned(), false)
+        ]
+    );
+    assert_eq!(
+        providers[0].needs,
+        BTreeSet::from(["libsynth".to_owned()]),
+        "{providers:?}"
+    );
+    assert!(plan.offers_provider("synth", "2-1", "jack2"));
+    assert!(!plan.offers_provider("synth", "2-1", "oldjack"));
+
+    let only_one = upgraded(
+        &[pkg("synth", "1-1"), pkg("desktop", "1-1")],
+        [
+            pkg("synth", "2-1").depends("jack"),
+            pkg("desktop", "1-1"),
+            pkg("jack2", "1-1").provides("jack"),
+            pkg("pipewire-jack", "1-1")
+                .provides("jack")
+                .conflicts("desktop"),
+        ],
+    );
+    assert_eq!(
+        offered(&only_one.plan(), "synth"),
+        [("jack2".to_owned(), true)]
+    );
+}
+
+#[test]
+fn an_update_installs_with_the_provider_chosen_and_nothing_more() {
+    let mut local = Local {
+        picks: Some(vec![
+            pick("libsynth", "2-1"),
+            Pick {
+                provider: Some("jack2".to_owned()),
+                ..pick("synth", "2-1")
+            },
+        ]),
+        ..Local::default()
+    };
+    let plan =
+        synth_needs_a_server().plan_settled(&Rules::default(), &mut Recorded::new(), &mut local);
+
+    for name in ["synth", "libsynth", "jack2"] {
+        installs(&plan, name);
+    }
+    assert_eq!(holds(&plan, "editor"), &HoldReason::NotPicked);
+    assert!(plan.package("pipewire-jack").is_none());
+    assert!(local.left_out.is_empty(), "{:?}", local.left_out);
 }
 
 #[test]

@@ -346,6 +346,12 @@ impl PackageManager for Pacman {
         satisfiers(&self.alpm, Depend::new(dependency).as_dep())
     }
 
+    fn description(&self, package: &str) -> Option<String> {
+        let mut dbs = self.alpm.syncdbs().iter();
+        let found = dbs.find_map(|db| db.pkg(package).ok())?;
+        found.desc().map(str::to_owned)
+    }
+
     fn links(&self, package: &str) -> BTreeSet<String> {
         let Ok(installed) = self.alpm.localdb().pkg(package) else {
             return BTreeSet::new();

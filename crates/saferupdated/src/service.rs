@@ -311,10 +311,7 @@ impl Service {
                 "nothing was named to install".to_owned(),
             ));
         }
-        self.install_shown(&emitter, approved.clone(), |update| {
-            update.with_approved(approved)
-        })
-        .await
+        self.install_shown(&emitter, approved, None).await
     }
 
     async fn install(
@@ -334,18 +331,17 @@ impl Service {
         }
         let approved: Vec<Held> = picked.iter().flat_map(Picked::approved).collect();
         // What waits for approval installs only for the reasons named here,
-        // so a caller that leaves one out gains nothing by it.
-        let action = if approved.is_empty() {
+        // and what waits for a provider only with the one named, so a caller
+        // that leaves one out gains nothing by it.
+        let ordinary = approved.is_empty() && picked.iter().all(|pick| pick.provider.is_none());
+        let action = if ordinary {
             Action::Update
         } else {
             Action::InstallSetAside
         };
         let _call = self.admit(connection, &header, action).await?;
         let picks = picked.into_iter().map(Pick::from).collect();
-        self.install_shown(&emitter, approved.clone(), |update| {
-            update.with_approved(approved).with_picks(picks)
-        })
-        .await
+        self.install_shown(&emitter, approved, Some(picks)).await
     }
 
     #[zbus(out_args("outcome"))]
@@ -727,26 +723,37 @@ impl Service {
         }
     }
 
-    /// Installs what a person chose, as `choosing` tells the update, unless
-    /// any of what they `approved` no longer waits as it was shown to them.
-    async fn install_shown<C>(
+    /// Installs what a person `approved`, and only their `picks` if there are
+    /// any, unless something of either is no longer as it was shown to them.
+    async fn install_shown(
         &self,
         emitter: &SignalEmitter<'_>,
         approved: Vec<Held>,
-        choosing: C,
-    ) -> Result<(), Error>
-    where
-        C: FnOnce(Update<'_>) -> Update<'_> + Send + 'static,
-    {
+        picks: Option<Vec<Pick>>,
+    ) -> Result<(), Error> {
         let rules = self.rules(emitter).await?;
         let operation = self.begin(State::Updating, emitter).await?;
         // Read once the operation is running, so that no check changes
         // what waits between this and the update.
         let target = self.settings.target.clone();
-        let changed =
-            blocking::unblock(move || changed_since_shown(&approved, &set_aside(&target)?)).await;
+        let shown = (approved.clone(), picks.clone().unwrap_or_default());
+        let changed = blocking::unblock(move || {
+            let (approved, picks) = shown;
+            changed_since_shown(&approved, &set_aside(&target)?)?;
+            still_offered(&picks, &target)
+        })
+        .await;
         let installed = match changed {
-            Ok(()) => self.run(&operation, emitter, rules, choosing).await,
+            Ok(()) => {
+                self.run(&operation, emitter, rules, move |update| {
+                    let update = update.with_approved(approved);
+                    match picks {
+                        Some(picks) => update.with_picks(picks),
+                        None => update,
+                    }
+                })
+                .await
+            }
             Err(error) => Err(error),
         };
         self.end(operation, emitter).await;
@@ -938,6 +945,8 @@ struct Picked {
     version: String,
     #[serde(default)]
     reasons: Vec<HoldReason>,
+    #[serde(default)]
+    provider: Option<String>,
 }
 
 impl Picked {
@@ -960,6 +969,7 @@ impl From<Picked> for Pick {
             told_waits: !picked.reasons.is_empty(),
             name: picked.name,
             version: picked.version,
+            provider: picked.provider,
         }
     }
 }
@@ -973,6 +983,30 @@ fn changed_since_shown(shown: &[Held], now: &[Held]) -> Result<(), Error> {
         .filter(|held| !now.contains(held))
         .map(|held| held.name.as_str())
         .collect();
+    refuse_changed(changed)
+}
+
+/// Refuses a provider that a person chose, should the plan kept not offer it
+/// for that update.
+fn still_offered(picks: &[Pick], target: &Target) -> Result<(), Error> {
+    let chosen: Vec<(&Pick, &str)> = picks
+        .iter()
+        .filter_map(|pick| Some((pick, pick.provider.as_deref()?)))
+        .collect();
+    if chosen.is_empty() {
+        return Ok(());
+    }
+    let plan = Plan::read(&target.plan())
+        .map_err(|error| Error::failed("cannot read what was offered", error))?;
+    let changed = chosen
+        .into_iter()
+        .filter(|(pick, provider)| !plan.offers_provider(&pick.name, &pick.version, provider))
+        .map(|(pick, _)| pick.name.as_str())
+        .collect();
+    refuse_changed(changed)
+}
+
+fn refuse_changed(changed: BTreeSet<&str>) -> Result<(), Error> {
     if changed.is_empty() {
         return Ok(());
     }

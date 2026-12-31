@@ -1307,8 +1307,13 @@ fn picking_asks_for_approval_only_when_something_needs_it() {
     let running = Running::idle(Policy::Deny);
     let ordinary = serde_json::json!({"name": "editor", "version": "2-1"});
     let waits = picked(&sandbox, "example-helper");
+    let provided = serde_json::json!({"name": "synth", "version": "2-1", "provider": "jack2"});
 
-    for picks in [vec![ordinary.clone()], vec![ordinary, waits]] {
+    for picks in [
+        vec![ordinary.clone()],
+        vec![ordinary, waits],
+        vec![provided],
+    ] {
         let picks = serde_json::Value::from(picks).to_string();
         assert!(running.service().install(&picks).is_err());
     }
@@ -1321,6 +1326,7 @@ fn picking_asks_for_approval_only_when_something_needs_it() {
         [
             "com.gateiron.saferupdate.update",
             "com.gateiron.saferupdate.install-set-aside",
+            "com.gateiron.saferupdate.install-set-aside",
         ]
     );
 }
@@ -1332,17 +1338,20 @@ fn a_pick_approved_as_it_no_longer_waits_installs_nothing() {
     keep_plan(&sandbox, "held.plan.json", now());
     let mut pick = picked(&sandbox, "example-helper");
     pick["version"] = "0-1".into();
+    let provided = serde_json::json!({"name": "firefox", "version": "146.0.1-1", "provider": "x"});
 
-    let installs = running
-        .service()
-        .install(&serde_json::json!([pick]).to_string());
+    for (pick, name) in [(pick, "example-helper"), (provided, "firefox")] {
+        let installs = running
+            .service()
+            .install(&serde_json::json!([pick]).to_string());
 
-    match installs {
-        Err(zbus::Error::MethodError(name, Some(message), _)) => {
-            assert_eq!(name.as_str(), "org.freedesktop.DBus.Error.InvalidArgs");
-            assert_eq!(message, "this changed since you saw it: example-helper");
+        match installs {
+            Err(zbus::Error::MethodError(error, Some(message), _)) => {
+                assert_eq!(error.as_str(), "org.freedesktop.DBus.Error.InvalidArgs");
+                assert_eq!(message, format!("this changed since you saw it: {name}"));
+            }
+            other => panic!("refused as changed, but gave {other:?}"),
         }
-        other => panic!("refused as changed, but gave {other:?}"),
     }
 }
 

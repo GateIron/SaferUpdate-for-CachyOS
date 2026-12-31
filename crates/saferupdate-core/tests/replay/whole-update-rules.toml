@@ -110,6 +110,7 @@ btrfs_unallocated_mib = 1024
 
 [install]
 keyrings = ["archlinux-keyring", "cachyos-keyring"]
+usual = []
 
 [schedule]
 countdown_seconds = 30

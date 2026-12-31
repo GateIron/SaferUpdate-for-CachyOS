@@ -2278,13 +2278,12 @@ fn what_pacman_ignores_or_news_is_about_takes_no_older_build() {
         assert_eq!(older(&plan), 0, "{ignored}");
         assert_eq!(holds(&plan, ignored), &HoldReason::Ignored);
     }
-    let title = "linux-a 7.4 requires manual intervention";
-    let plan = plan(&[], vec![news_item("linux-a", title, days_ago(1))]);
-    assert_eq!(older(&plan), 0);
-    assert!(matches!(
-        holds(&plan, "linux-a"),
-        HoldReason::UnreadNews { .. }
-    ));
+    for named in ["linux-a", "linux-a-nvidia"] {
+        let title = format!("{named} 7.4 requires manual intervention");
+        let plan = plan(&[], vec![news_item(named, &title, days_ago(1))]);
+        assert_eq!(older(&plan), 0, "{named}");
+        assert!(matches!(holds(&plan, named), HoldReason::UnreadNews { .. }));
+    }
 }
 
 /// The older driver has waited its days, and its 32-bit libraries fit it

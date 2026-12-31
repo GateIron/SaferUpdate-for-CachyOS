@@ -166,25 +166,22 @@ impl BootRules {
     }
 
     /// The boot packages that wait, each with the packages built from the
-    /// same source, unless one of them is ignored: the packages named first,
-    /// in that order, then the kernels.
+    /// same source, unless one of them is ignored or waits for news to be
+    /// read: the packages named first, in that order, then the kernels.
     fn units<'g>(
         &self,
         graph: &'g Graph<'g>,
         holds: &BTreeMap<String, HoldReason>,
     ) -> Vec<Vec<&'g Node<'g>>> {
-        // A driver that no longer supports the machine's card waits whatever
-        // its build, and what steps the news asks for may be for an older one.
+        // A driver that no longer supports the machine's card waits
+        // whatever its build.
         let mut leaders: Vec<&Node<'g>> = graph
             .nodes()
             .filter(|node| {
                 self.starts_machine(node)
-                    && holds.get(node.name()).is_some_and(|reason| {
-                        !matches!(
-                            reason,
-                            HoldReason::UnsupportedGpu { .. } | HoldReason::UnreadNews { .. }
-                        )
-                    })
+                    && holds
+                        .get(node.name())
+                        .is_some_and(|reason| !matches!(reason, HoldReason::UnsupportedGpu { .. }))
             })
             .collect();
         leaders.sort_by_key(|node| {
@@ -200,8 +197,10 @@ impl BootRules {
             .map(|leader| graph.built_together(leader))
             .filter(|members| {
                 members.iter().all(|member| {
-                    let reason = holds.get(member.name());
-                    reason.is_some_and(|reason| *reason != HoldReason::Ignored)
+                    // The steps the news asks for may be for an older build.
+                    holds.get(member.name()).is_some_and(|reason| {
+                        !matches!(reason, HoldReason::Ignored | HoldReason::UnreadNews { .. })
+                    })
                 })
             })
             .collect()

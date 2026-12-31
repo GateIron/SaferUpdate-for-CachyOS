@@ -28,6 +28,8 @@ class ServiceClient : public QObject
     Q_CLASSINFO("RegisterEnumClassesUnscoped", "false")
 
     Q_PROPERTY(State state READ state NOTIFY stateChanged)
+    // Nothing runs that a person is shown.
+    Q_PROPERTY(bool idle READ idle NOTIFY stateChanged)
     Q_PROPERTY(bool scheduleEnabled READ scheduleEnabled NOTIFY scheduleChanged)
     // Minutes after midnight, local time.
     Q_PROPERTY(int scheduleTime READ scheduleTime NOTIFY scheduleChanged)
@@ -52,6 +54,8 @@ public:
         UpdatingItself,
         RankingMirrors,
         TestingMirrors,
+        // Downloading updates that wait, which any other call cancels.
+        KeepingUpdates,
     };
     Q_ENUM(State)
 
@@ -82,6 +86,7 @@ public:
     ~ServiceClient() override;
 
     State state() const;
+    bool idle() const;
     // As JSON.
     QString plan() const;
     QString lastRun() const;

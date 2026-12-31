@@ -169,6 +169,8 @@ private Q_SLOTS:
         QTest::newRow("held") << u"many-held.plan.json"_s << u""_s << false << u"idle"_s << u"update-none"_s << u"state-pause"_s << active
                               << u"No updates ready, 123 pending validation, 12 blocked"_s;
         QTest::newRow("ready") << u"ready.plan.json"_s << u""_s << false << u"idle"_s << u"update-low"_s << u""_s << active << u"3 updates ready"_s;
+        QTest::newRow("keeping updates") << u"ready.plan.json"_s << u""_s << false << u"keeping_updates"_s << u"update-low"_s << u""_s << active
+                                         << u"3 updates ready"_s;
         QTest::newRow("checking") << u""_s << u""_s << false << u"checking"_s << u"update-busy"_s << u""_s << active << u"Checking for updates"_s;
         QTest::newRow("updating") << u"ready.plan.json"_s << u""_s << false << u"updating"_s << u"update-busy"_s << u""_s << active << u"Updating"_s;
         QTest::newRow("updating itself") << u"ready.plan.json"_s << u""_s << false << u"updating_itself"_s << u"update-busy"_s << u""_s << active
@@ -254,11 +256,30 @@ private Q_SLOTS:
 
         m_mock->setLastRun({});
         QTRY_VERIFY(m_backend->status()->kind() != Status::Kind::Problem);
+        m_backend->follow(m_window.get());
+        m_window->show();
         m_backend->opened();
-        m_backend->closed();
+        m_window->hide();
         QTRY_COMPARE(m_mock->calls().size(), 2);
         QTest::qWait(500);
         QCOMPARE(m_mock->calls(), (QStringList{u"UpdateItself"_s, u"UpdateItself"_s}));
+    }
+
+    void aDownloadOfUpdatesThatWaitIsCancelledOnlyByAPerson()
+    {
+        m_mock->setPlanJustMade(u"ready.plan.json"_s, 60 * 60);
+        m_mock->setState(u"keeping_updates"_s);
+        QTRY_COMPARE(m_backend->client()->state(), ServiceClient::State::KeepingUpdates);
+        m_backend->opened();
+        QTRY_COMPARE(m_mock->calls(), QStringList{u"UpdateItself"_s});
+        QTest::qWait(500);
+        QCOMPARE(m_mock->calls(), QStringList{u"UpdateItself"_s});
+
+        const QList<QAction *> actions = m_item->contextMenu()->actions();
+        QVERIFY(actions.value(1)->isEnabled());
+        QVERIFY(actions.value(2)->isEnabled());
+        actions.value(1)->trigger();
+        QTRY_COMPARE(m_mock->calls(), (QStringList{u"UpdateItself"_s, u"Check"_s}));
     }
 
     void theMenuOffersWhatCanBeDone()

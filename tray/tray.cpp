@@ -92,7 +92,7 @@ void Tray::refresh()
     m_item->setToolTipSubTitle(status->summary());
 
     const ServiceClient *client = m_backend->client();
-    const bool idle = client->state() == ServiceClient::State::Idle && !client->pending();
+    const bool idle = client->idle() && !client->pending();
     m_check->setEnabled(idle);
     m_update->setEnabled(idle && client->settingsProblem().isEmpty() && m_backend->plan()->updates()->readyCount() > 0);
 }

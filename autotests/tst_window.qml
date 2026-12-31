@@ -284,6 +284,17 @@ TestCase {
         compare(item("unprovenWarning").text, "2 selected AUR updates have not completed their validation period. Waiting for validation reduces the risk of malware.");
     }
 
+    function test_updatesThatWaitDownloadUnseen() {
+        waitForPlan("held.plan.json");
+        mock.setState("keeping_updates");
+        tryCompare(backend.client, "state", ServiceClient.State.KeepingUpdates);
+        verify(item("installBar").visible);
+        verify(item("installValidated").enabled);
+        verify(item("checkButton").enabled);
+        mock.setState("idle");
+        tryCompare(backend.client, "state", ServiceClient.State.Idle);
+    }
+
     function test_theButtonsSayWhatTheyDo() {
         waitForPlan("held.plan.json");
         const says = (button, text) => {

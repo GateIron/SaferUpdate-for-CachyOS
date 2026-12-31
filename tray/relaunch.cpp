@@ -113,7 +113,7 @@ void Relaunch::now(bool windowOpen, const QString &token)
 // build that showed it would hear.
 bool Relaunch::quiet() const
 {
-    return m_backend->client()->state() == ServiceClient::State::Idle && !m_notifier->waiting();
+    return m_backend->client()->idle() && !m_notifier->waiting();
 }
 
 #include "moc_relaunch.cpp"

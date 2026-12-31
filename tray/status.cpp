@@ -46,6 +46,7 @@ Status::Kind Status::kind() const
     case ServiceClient::State::Idle:
     case ServiceClient::State::RankingMirrors:
     case ServiceClient::State::TestingMirrors:
+    case ServiceClient::State::KeepingUpdates:
         break;
     }
     if (!m_client->settingsProblem().isEmpty()) {

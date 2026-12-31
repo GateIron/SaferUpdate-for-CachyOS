@@ -10,6 +10,8 @@
 #include "session.h"
 #include "status.h"
 
+#include <QWindow>
+
 #include <algorithm>
 #include <chrono>
 
@@ -64,7 +66,7 @@ void Backend::checkIfNeeded()
     if (m_plan->complete() || !m_client->settingsProblem().isEmpty()) {
         return;
     }
-    if (m_client->state() == ServiceClient::State::Idle && !m_client->pending()) {
+    if (m_client->idle() && !m_client->pending()) {
         m_client->check();
     } else {
         m_soon.start();
@@ -81,7 +83,8 @@ void Backend::renewIfOld()
         const QDateTime now = QDateTime::currentDateTime();
         const QDateTime last = m_renewed.isValid() ? std::max(m_renewed, m_plan->created()) : m_plan->created();
         left -= now - last;
-        // A failure stays in the tray only until the next check.
+        // A failure stays in the tray only until the next check, and a check
+        // would cancel the download of updates that wait.
         const bool free = m_client->state() == ServiceClient::State::Idle && !m_client->pending() && m_status->kind() != Status::Kind::Problem;
         if (left <= 0ms && free) {
             m_renewed = now;
@@ -128,9 +131,11 @@ void Backend::opened()
     m_client->updateItself();
 }
 
-void Backend::closed()
+void Backend::follow(const QWindow *window)
 {
-    m_open = false;
+    connect(window, &QWindow::visibleChanged, this, [this](bool visible) {
+        m_open = m_open && visible;
+    });
 }
 
 #include "moc_backend.cpp"

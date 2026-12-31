@@ -46,6 +46,7 @@ ServiceClient::State stateFrom(const QString &state)
         {u"updating_itself"_s, ServiceClient::State::UpdatingItself},
         {u"ranking_mirrors"_s, ServiceClient::State::RankingMirrors},
         {u"testing_mirrors"_s, ServiceClient::State::TestingMirrors},
+        {u"keeping_updates"_s, ServiceClient::State::KeepingUpdates},
     };
     return states.value(state, ServiceClient::State::Idle);
 }
@@ -147,6 +148,11 @@ ServiceClient::~ServiceClient() = default;
 ServiceClient::State ServiceClient::state() const
 {
     return m_state;
+}
+
+bool ServiceClient::idle() const
+{
+    return m_state == State::Idle || m_state == State::KeepingUpdates;
 }
 
 QString ServiceClient::plan() const

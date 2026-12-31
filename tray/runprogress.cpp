@@ -9,7 +9,7 @@ RunProgress::RunProgress(ServiceClient *client, QObject *parent)
     : QObject(parent)
 {
     connect(client, &ServiceClient::stateChanged, this, [this, client] {
-        if (client->state() == ServiceClient::State::Idle) {
+        if (client->idle()) {
             reset();
         }
     });

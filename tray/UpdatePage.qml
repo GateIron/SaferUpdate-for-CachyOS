@@ -19,7 +19,7 @@ Kirigami.ScrollablePage {
     required property var aboutData
     readonly property ServiceClient client: backend.client
     readonly property Plan plan: backend.plan
-    readonly property bool idle: client.state === ServiceClient.State.Idle || updatingItself
+    readonly property bool idle: client.idle || updatingItself
     // Shown as when idle, under the dialog that says so.
     readonly property bool updatingItself: client.state === ServiceClient.State.UpdatingItself
     readonly property bool countingDown: client.state === ServiceClient.State.Countdown

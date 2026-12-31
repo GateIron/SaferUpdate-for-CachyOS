@@ -77,11 +77,7 @@ int main(int argc, char *argv[])
         }
     };
 
-    QObject::connect(window, &QWindow::visibleChanged, &backend, [&backend](bool visible) {
-        if (!visible) {
-            backend.closed();
-        }
-    });
+    backend.follow(window);
     QObject::connect(&tray, &Tray::openRequested, window, open);
     QObject::connect(&notifier, &Notifier::openRequested, window, open);
     QObject::connect(&service, &KDBusService::activateRequested, window, [&parser, &trayOption, open](const QStringList &arguments) {

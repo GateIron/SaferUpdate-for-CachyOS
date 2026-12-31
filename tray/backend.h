@@ -11,6 +11,7 @@
 
 class LastRun;
 class Plan;
+class QWindow;
 class RunProgress;
 class ServiceClient;
 class Session;
@@ -45,7 +46,8 @@ public:
     // for updates when there is no plan to show. While it is open, they are
     // checked for again whenever the plan is half an hour old.
     void opened();
-    void closed();
+    // Ends that once window closes.
+    void follow(const QWindow *window);
 
 private:
     void checkIfNeeded();

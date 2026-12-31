@@ -164,12 +164,22 @@ impl ArchReports {
     /// Where the reports are listed, open and closed, the last opened first,
     /// one address for each label.
     pub(crate) fn addresses(&self) -> Vec<String> {
+        self.listed("order_by=created_at&sort=desc")
+    }
+
+    /// Where 0.9.1 and before listed the reports, one address for each label,
+    /// as [`Self::addresses`] has them.
+    pub(crate) fn former_addresses(&self) -> Vec<String> {
+        self.listed("state=opened")
+    }
+
+    fn listed(&self, asking: &str) -> Vec<String> {
         let group = percent_encode(&self.group);
         self.labels
             .iter()
             .map(|label| {
                 format!(
-                    "{}groups/{group}/issues?order_by=created_at&sort=desc&per_page=100&labels={}",
+                    "{}groups/{group}/issues?{asking}&per_page=100&labels={}",
                     &*self.api,
                     percent_encode(label)
                 )
@@ -568,6 +578,29 @@ fn epoch(version: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::{Bearing, bearing, names_package, project, versions};
+    use crate::rules::Rules;
+
+    /// Asked for a state, the lists would lack the reports in the other.
+    #[test]
+    fn arch_s_reports_are_listed_open_and_closed_the_last_opened_first() {
+        let rules = Rules::default();
+        let listed = |label| {
+            format!(
+                "https://gitlab.archlinux.org/api/v4/groups/archlinux%2Fpackaging%2Fpackages/issues\
+                 ?order_by=created_at&sort=desc&per_page=100&labels={label}"
+            )
+        };
+
+        assert_eq!(
+            rules.arch_reports().addresses(),
+            [
+                "scope%3A%3Aregression",
+                "severity%3A%3A1-critical",
+                "severity%3A%3A2-high"
+            ]
+            .map(listed)
+        );
+    }
 
     #[test]
     fn a_project_is_named_as_arch_s_tools_name_it() {

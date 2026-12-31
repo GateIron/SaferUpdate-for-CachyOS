@@ -9,7 +9,7 @@ use crate::sources::{KnownReports, PackageChange, Report, Reports, Unavailable};
 use jiff::Timestamp;
 use serde::Deserialize;
 use serde::de::IgnoredAny;
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -58,20 +58,29 @@ impl ProblemReports {
 
     fn read_known(&mut self) -> KnownReports {
         // Each list under its first page's address.
-        let mut lists: std::collections::BTreeMap<String, Pages<Report>> = self
+        let mut lists: BTreeMap<String, Pages<Report>> = self
             .kept
             .as_deref()
             .and_then(|path| std::fs::read(path).ok())
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or_default();
         let mut known = KnownReports::default();
-        let mut seen = BTreeSet::new();
         let addresses = self.arch.addresses();
+        let former: BTreeMap<String, String> = addresses
+            .iter()
+            .cloned()
+            .zip(self.arch.former_addresses())
+            .collect();
         let counts_for = i64::try_from(self.counts_for.as_secs()).unwrap_or(i64::MAX);
         let oldest = now().saturating_sub(counts_for);
         let is_cachyos = |address: &String| self.cachyos.as_ref() == Some(address);
-        lists.retain(|address, _| addresses.contains(address) || is_cachyos(address));
+        lists.retain(|address, _| {
+            addresses.contains(address)
+                || former.values().any(|former| former == address)
+                || is_cachyos(address)
+        });
         for address in addresses.iter().chain(&self.cachyos) {
+            let is_wanted = |report: &Report| is_cachyos(address) || report.opened > oldest;
             let pages = lists.entry(address.clone()).or_default();
             let read = if is_cachyos(address) {
                 let headers = &GITHUB_HEADERS;
@@ -81,7 +90,7 @@ impl ProblemReports {
                     &mut self.http,
                     headers,
                     self.fresh_for,
-                    |_| true,
+                    is_wanted,
                     parse_github,
                 )
             } else {
@@ -92,20 +101,33 @@ impl ProblemReports {
                     &mut self.http,
                     &[],
                     self.fresh_for,
-                    |report| report.opened > oldest,
+                    is_wanted,
                     parse_gitlab,
                 )
             };
-            let reports = read.unwrap_or_else(|missing| {
-                known.missing.push(missing);
-                pages.last(address).unwrap_or_default()
-            });
-            // One with two of the labels is on two lists.
-            known.reports.extend(
-                reports
-                    .into_iter()
-                    .filter(|report| seen.insert(report.link.clone())),
-            );
+            let former = former.get(address);
+            let reports = match read {
+                Ok(reports) => {
+                    if let Some(former) = former {
+                        lists.remove(former);
+                    }
+                    reports
+                }
+                Err(missing) => {
+                    known.missing.push(missing);
+                    let mut reports = pages.last(address, is_wanted).issues;
+                    // Kept until the list is first read at its new address.
+                    if let Some((former, pages)) =
+                        former.and_then(|former| lists.get_key_value(former))
+                    {
+                        reports.extend(pages.last(former, |_| true).issues);
+                    }
+                    reports
+                }
+            };
+            for report in reports {
+                add(&mut known.reports, report);
+            }
         }
         if let Some(path) = &self.kept {
             // Losing the pages costs only their sending again.
@@ -119,6 +141,16 @@ impl ProblemReports {
                 });
         }
         known
+    }
+}
+
+/// Adds `report` to `reports`. One with two of the labels is on two lists, and
+/// is open if either has it so: the other may be older.
+fn add(reports: &mut Vec<Report>, report: Report) {
+    match reports.iter_mut().find(|known| known.link == report.link) {
+        Some(known) if report.closed.is_none() => *known = report,
+        Some(_) => {}
+        None => reports.push(report),
     }
 }
 
@@ -261,7 +293,83 @@ fn version_lines(text: &str) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_changes, parse_github, parse_gitlab};
+    use super::{ProblemReports, now, parse_changes, parse_github, parse_gitlab};
+    use crate::rules::Rules;
+    use crate::sources::Reports as _;
+    use serde_json::{Value, json};
+    use std::fs;
+    use std::path::Path;
+
+    const LISTS: &str = "https://127.0.0.1:1/groups/archlinux%2Fpackaging%2Fpackages/issues";
+
+    /// The reports as read from the lists kept in `dir`, where nothing answers:
+    /// each by its link, with whether it is closed.
+    fn reports_offline(dir: &Path) -> Vec<(String, bool)> {
+        let settings = dir.join("saferupdate.conf");
+        let text =
+            "[reports.arch]\napi = \"https://127.0.0.1:1/\"\n[reports.cachyos]\nphrases = []\n";
+        fs::write(&settings, text).unwrap();
+        let mut reports = ProblemReports::new(&Rules::with_overrides(&settings).unwrap());
+        reports.keep_in(dir);
+        let known = reports.known_reports().reports.into_iter();
+        known
+            .map(|report| (report.link, report.closed.is_some()))
+            .collect()
+    }
+
+    /// The list at `address` with the report `link`, read at `read_at`.
+    fn list(address: &str, link: &str, closed: Option<i64>, read_at: i64) -> Value {
+        let mut report = json!({
+            "project": "linux-firmware", "number": 59, "title": "wifi fails",
+            "versions": ["20261224-1"], "text": "", "link": link, "opened": now() - 86_400
+        });
+        if let Some(closed) = closed {
+            report["closed"] = closed.into();
+        }
+        let page = json!({"etag": "W/\"a\"", "issues": [report], "next": null});
+        json!({"by_address": {address: page}, "read_at": read_at, "limited_until": null})
+    }
+
+    #[test]
+    fn what_0_9_1_kept_counts_until_the_lists_are_read_anew() {
+        let dir = tempfile::tempdir().unwrap();
+        let kept = dir.path().join("reports.json");
+        let label = "scope%3A%3Aregression";
+        let former = format!("{LISTS}?state=opened&per_page=100&labels={label}");
+        let address = format!("{LISTS}?order_by=created_at&sort=desc&per_page=100&labels={label}");
+        let mut lists = json!({&former: list(&former, "old", None, 0)});
+        fs::write(&kept, lists.to_string()).unwrap();
+
+        for _ in 0..2 {
+            assert_eq!(reports_offline(dir.path()), [("old".to_owned(), false)]);
+        }
+
+        lists[&address] = list(&address, "new", None, now());
+        fs::write(&kept, lists.to_string()).unwrap();
+        assert_eq!(reports_offline(dir.path()), [("new".to_owned(), false)]);
+        let left: Value = serde_json::from_slice(&fs::read(&kept).unwrap()).unwrap();
+        assert!(left.get(&former).is_none());
+    }
+
+    /// The list that cannot be read now has it from before it was reopened.
+    #[test]
+    fn a_report_open_on_one_list_and_closed_on_another_is_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let [first, second] = ["scope%3A%3Aregression", "severity%3A%3A2-high"].map(|label| {
+            format!("{LISTS}?order_by=created_at&sort=desc&per_page=100&labels={label}")
+        });
+        let closed = (Some(now() - 3_600), 0);
+        let open = (None, now());
+
+        for (one, other) in [(closed, open), (open, closed)] {
+            let lists = json!({
+                &first: list(&first, "report", one.0, one.1),
+                &second: list(&second, "report", other.0, other.1),
+            });
+            fs::write(dir.path().join("reports.json"), lists.to_string()).unwrap();
+            assert_eq!(reports_offline(dir.path()), [("report".to_owned(), false)]);
+        }
+    }
 
     /// An issue as Arch's GitLab gave it, its text shortened.
     #[test]

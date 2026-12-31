@@ -277,15 +277,22 @@ struct Page<T> {
     next: Option<String>,
 }
 
-impl<T> Page<T> {
-    /// The page up to the first issue that is not wanted, where its list ends.
-    fn while_wanted(mut self, is_wanted: impl Fn(&T) -> bool) -> Self {
-        if let Some(end) = self.issues.iter().position(|issue| !is_wanted(issue)) {
-            self.issues.truncate(end);
-            self.next = None;
+impl<T: Clone> Page<T> {
+    /// Its issues up to the first that is not wanted, where the list ends, and
+    /// the next page's address, if the list goes on.
+    fn wanted(&self, is_wanted: impl Fn(&T) -> bool) -> (&[T], Option<&str>) {
+        match self.issues.iter().position(|issue| !is_wanted(issue)) {
+            Some(end) => (&self.issues[..end], None),
+            None => (&self.issues, self.next.as_deref()),
         }
-        self
     }
+}
+
+/// What is kept of a list.
+struct KeptIssues<T> {
+    issues: Vec<T>,
+    /// Whether that is all of it.
+    is_whole: bool,
 }
 
 impl<T: Clone + Default + Serialize + DeserializeOwned> Pages<T> {
@@ -305,19 +312,21 @@ impl<T: Clone + Default + Serialize + DeserializeOwned> Pages<T> {
         crate::atomic::write(path, &json, 0o644)
     }
 
-    /// Every open issue, from `first` and the pages after it: as kept, when
-    /// they were read whole less than `fresh_for` before `now`, or else as
-    /// `ask` gives them. `ask` is given a page's address and the version kept
-    /// of it, if any, and returns none when it has not changed since. Once
-    /// GitHub stops answering, it is not asked until it said it would again.
+    /// Every issue from `first` and the pages after it to the first that is
+    /// not wanted: as kept, when they were read whole less than `fresh_for`
+    /// before `now`, or else as `ask` gives them. `ask` is given a page's
+    /// address and the version kept of it, if any, and returns none when it has
+    /// not changed since. Once GitHub stops answering, it is not asked until it
+    /// said it would again.
     fn open_issues(
         &mut self,
         first: &str,
         now: i64,
         fresh_for: Duration,
+        is_wanted: impl Fn(&T) -> bool,
         mut ask: impl FnMut(&str, Option<&str>) -> Result<Option<Page<T>>, Failure>,
     ) -> Result<Vec<T>, Unavailable> {
-        if let Some(issues) = self.fresh(first, now, fresh_for) {
+        if let Some(issues) = self.fresh(first, now, fresh_for, &is_wanted) {
             return Ok(issues);
         }
         if let Some(until) = self.limited_until.filter(|&until| now < until) {
@@ -345,8 +354,10 @@ impl<T: Clone + Default + Serialize + DeserializeOwned> Pages<T> {
                 }
                 Err(failure) => return Err(failure.at(&url)),
             };
-            issues.extend(page.issues.iter().cloned());
-            next.clone_from(&page.next);
+            // Kept whole: more of it may be wanted when it is next read.
+            let (wanted, after) = page.wanted(&is_wanted);
+            issues.extend_from_slice(wanted);
+            next = after.map(str::to_owned);
             read.insert(url, page);
         }
         match next {
@@ -359,26 +370,37 @@ impl<T: Clone + Default + Serialize + DeserializeOwned> Pages<T> {
         }
     }
 
-    /// Every open issue kept, from `first` on, if they were read whole less
+    /// Every wanted issue from `first` on as kept, if they were read whole less
     /// than `fresh_for` before `now`. A clock set back makes them stale.
-    fn fresh(&self, first: &str, now: i64, fresh_for: Duration) -> Option<Vec<T>> {
+    fn fresh(
+        &self,
+        first: &str,
+        now: i64,
+        fresh_for: Duration,
+        is_wanted: impl Fn(&T) -> bool,
+    ) -> Option<Vec<T>> {
         let age = u64::try_from(now - self.read_at?).ok()?;
-        (age < fresh_for.as_secs()).then(|| self.last(first))?
+        let kept = self.last(first, is_wanted);
+        (age < fresh_for.as_secs() && kept.is_whole).then_some(kept.issues)
     }
 
-    /// Every open issue kept, from `first` on, if they were read whole.
-    fn last(&self, first: &str) -> Option<Vec<T>> {
+    /// The wanted issues kept, from `first` on. They end early when more are
+    /// wanted than at the last reading.
+    fn last(&self, first: &str, is_wanted: impl Fn(&T) -> bool) -> KeptIssues<T> {
         let mut issues = Vec::new();
         let mut next = Some(first);
         for _ in 0..MAX_ISSUE_PAGES {
-            let Some(url) = next else {
-                return Some(issues);
+            let Some(page) = next.and_then(|url| self.by_address.get(url)) else {
+                break;
             };
-            let page = self.by_address.get(url)?;
-            issues.extend(page.issues.iter().cloned());
-            next = page.next.as_deref();
+            let (wanted, after) = page.wanted(&is_wanted);
+            issues.extend_from_slice(wanted);
+            next = after;
         }
-        next.is_none().then_some(issues)
+        KeptIssues {
+            issues,
+            is_whole: next.is_none(),
+        }
     }
 
     /// Every issue from `first` to the first that is not wanted, as
@@ -395,7 +417,7 @@ impl<T: Clone + Default + Serialize + DeserializeOwned> Pages<T> {
         is_wanted: impl Fn(&T) -> bool,
         parse: impl Fn(&[u8]) -> Result<Vec<T>, serde_json::Error>,
     ) -> Result<Vec<T>, Unavailable> {
-        self.open_issues(first, now(), fresh_for, |page, etag| {
+        self.open_issues(first, now(), fresh_for, is_wanted, |page, etag| {
             let changed = etag.map(|etag| format!("If-None-Match: {etag}"));
             let headers: Vec<&str> = headers.iter().copied().chain(changed.as_deref()).collect();
             let Some(response) = http.get_if_changed(page, &headers)? else {
@@ -413,12 +435,11 @@ impl<T: Clone + Default + Serialize + DeserializeOwned> Pages<T> {
                     "its next page is on another site",
                 ));
             }
-            let page = Page {
+            Ok(Some(Page {
                 etag: response.etag,
                 issues,
                 next: response.next,
-            };
-            Ok(Some(page.while_wanted(&is_wanted)))
+            }))
         })
     }
 }
@@ -1899,36 +1920,76 @@ mod tests {
     }
 
     #[test]
-    fn a_list_ends_at_the_first_issue_not_wanted() {
-        let of = |numbers: &[u64], next| page("a", numbers, next);
+    fn a_list_is_read_to_the_first_issue_not_wanted() {
+        let hour = Duration::from_secs(3_600);
+        let mut pages = Pages::default();
+        let issues = pages
+            .open_issues(
+                "p1",
+                0,
+                hour,
+                |issue: &Issue| issue.number > 8,
+                |url, _| {
+                    assert_eq!(url, "p1");
+                    Ok(Some(page("a", &[9, 8], Some("p2"))))
+                },
+            )
+            .unwrap();
+        assert_eq!(issues, [issue(9)]);
 
-        let read = of(&[9, 8, 7], Some("p2")).while_wanted(|issue| issue.number > 7);
-        assert_eq!(read, of(&[9, 8], None));
-        let read = of(&[9, 8], Some("p2")).while_wanted(|issue| issue.number > 7);
-        assert_eq!(read, of(&[9, 8], Some("p2")));
+        // More of it is wanted now than was read.
+        let kept = pages.last("p1", |_| true);
+        assert_eq!(
+            (kept.issues, kept.is_whole),
+            (vec![issue(9), issue(8)], false)
+        );
+        let issues = pages
+            .open_issues(
+                "p1",
+                1,
+                hour,
+                |issue: &Issue| issue.number > 6,
+                |url, _| Ok((url == "p2").then(|| page("b", &[7, 6], Some("p3")))),
+            )
+            .unwrap();
+        assert_eq!(issues, [issue(9), issue(8), issue(7)]);
+        let kept = pages.last("p1", |issue| issue.number > 6);
+        assert_eq!((kept.issues, kept.is_whole), (issues, true));
     }
 
     #[test]
     fn a_page_unchanged_since_it_was_kept_is_read_from_the_copy() {
         let mut pages = Pages::default();
         pages
-            .open_issues("p1", 0, Duration::ZERO, |url, _| {
-                Ok(Some(match url {
-                    "p1" => page("a", &[1], Some("p2")),
-                    _ => page("b", &[2], None),
-                }))
-            })
+            .open_issues(
+                "p1",
+                0,
+                Duration::ZERO,
+                |_| true,
+                |url, _| {
+                    Ok(Some(match url {
+                        "p1" => page("a", &[1], Some("p2")),
+                        _ => page("b", &[2], None),
+                    }))
+                },
+            )
             .unwrap();
 
         let mut asked = Vec::new();
         let issues = pages
-            .open_issues("p1", 0, Duration::ZERO, |url, etag| {
-                asked.push((url.to_owned(), etag.map(str::to_owned)));
-                Ok(match url {
-                    "p1" => None,
-                    _ => Some(page("c", &[3], None)),
-                })
-            })
+            .open_issues(
+                "p1",
+                0,
+                Duration::ZERO,
+                |_| true,
+                |url, etag| {
+                    asked.push((url.to_owned(), etag.map(str::to_owned)));
+                    Ok(match url {
+                        "p1" => None,
+                        _ => Some(page("c", &[3], None)),
+                    })
+                },
+            )
             .unwrap();
 
         assert_eq!(issues, [issue(1), issue(3)]);
@@ -1946,17 +2007,29 @@ mod tests {
         let hour = Duration::from_secs(3_600);
         let mut pages = Pages::default();
         pages
-            .open_issues("p1", 1_000, hour, |url, _| {
-                Ok(Some(match url {
-                    "p1" => page("a", &[1], Some("p2")),
-                    _ => page("b", &[2], None),
-                }))
-            })
+            .open_issues(
+                "p1",
+                1_000,
+                hour,
+                |_| true,
+                |url, _| {
+                    Ok(Some(match url {
+                        "p1" => page("a", &[1], Some("p2")),
+                        _ => page("b", &[2], None),
+                    }))
+                },
+            )
             .unwrap();
 
         for now in [1_000, 4_599] {
             let issues = pages
-                .open_issues("p1", now, hour, |_, _| panic!("asked while fresh"))
+                .open_issues(
+                    "p1",
+                    now,
+                    hour,
+                    |_| true,
+                    |_, _| panic!("asked while fresh"),
+                )
                 .unwrap();
             assert_eq!(issues, [issue(1), issue(2)]);
         }
@@ -1964,10 +2037,16 @@ mod tests {
         for now in [4_600, 999] {
             let mut asked = 0;
             pages
-                .open_issues("p1", now, hour, |_, _| {
-                    asked += 1;
-                    Ok(None)
-                })
+                .open_issues(
+                    "p1",
+                    now,
+                    hour,
+                    |_| true,
+                    |_, _| {
+                        asked += 1;
+                        Ok(None)
+                    },
+                )
                 .unwrap();
             assert_eq!(asked, 2, "at {now}");
         }
@@ -1977,23 +2056,35 @@ mod tests {
     fn once_limited_the_tracker_is_not_asked_until_it_said() {
         let mut pages = Pages::default();
         let refused = pages
-            .open_issues("p1", 100, Duration::ZERO, |_, _| {
-                Err(Failure::Limited { until: 500 })
-            })
+            .open_issues(
+                "p1",
+                100,
+                Duration::ZERO,
+                |_| true,
+                |_, _| Err(Failure::Limited { until: 500 }),
+            )
             .unwrap_err();
         assert_eq!(refused.readable_from, Some(500));
 
         let waiting = pages
-            .open_issues("p1", 499, Duration::ZERO, |_, _| {
-                panic!("asked while limited")
-            })
+            .open_issues(
+                "p1",
+                499,
+                Duration::ZERO,
+                |_| true,
+                |_, _| panic!("asked while limited"),
+            )
             .unwrap_err();
         assert_eq!(waiting.readable_from, Some(500));
 
         let issues = pages
-            .open_issues("p1", 500, Duration::ZERO, |_, _| {
-                Ok(Some(page("a", &[1], None)))
-            })
+            .open_issues(
+                "p1",
+                500,
+                Duration::ZERO,
+                |_| true,
+                |_, _| Ok(Some(page("a", &[1], None))),
+            )
             .unwrap();
         assert_eq!(issues, [issue(1)]);
         assert_eq!(pages.limited_until, None);
@@ -2051,9 +2142,13 @@ mod tests {
         let path = dir.path().join("cache").join("tracker.json");
         let mut pages = Pages::default();
         pages
-            .open_issues("p1", 0, Duration::ZERO, |_, _| {
-                Ok(Some(page("a", &[1], None)))
-            })
+            .open_issues(
+                "p1",
+                0,
+                Duration::ZERO,
+                |_| true,
+                |_, _| Ok(Some(page("a", &[1], None))),
+            )
             .unwrap();
         pages.save(&path).unwrap();
 

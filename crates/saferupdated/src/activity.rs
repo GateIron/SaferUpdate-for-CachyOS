@@ -103,6 +103,13 @@ impl Activity {
         self.begin(state)
     }
 
+    /// Returns once no check is running.
+    pub async fn check_over(&self) {
+        while self.state() == State::Checking {
+            Timer::after(Duration::from_millis(50)).await;
+        }
+    }
+
     /// Stops the operation running: a countdown ends at once, anything
     /// else when it next can.
     pub fn cancel(&self) -> Result<(), Error> {

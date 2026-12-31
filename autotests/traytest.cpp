@@ -6,8 +6,10 @@
 #include "lastrun.h"
 #include "mockservice.h"
 #include "notifier.h"
+#include "plan.h"
 #include "privatebus.h"
 #include "relaunch.h"
+#include "status.h"
 
 #include <KStatusNotifierItem>
 
@@ -212,6 +214,51 @@ private Q_SLOTS:
         m_mock->finish();
 
         QTRY_COMPARE(m_mock->calls(), (QStringList{u"UpdateItself"_s, u"Check"_s}));
+    }
+
+    void anOpenWindowChecksAgainOnceItsPlanIsHalfAnHourOld()
+    {
+        const QStringList opened{u"UpdateItself"_s};
+        const QStringList checked{u"UpdateItself"_s, u"Check"_s};
+        m_mock->setPlanJustMade(u"ready.plan.json"_s, 30 * 60 - 2);
+        QTRY_VERIFY(m_backend->plan()->valid());
+        QTest::qWait(2500);
+        QCOMPARE(m_mock->calls(), QStringList());
+
+        m_mock->setPlanJustMade(u"ready.plan.json"_s, 30 * 60 - 3);
+        QTRY_VERIFY(m_backend->plan()->created().secsTo(QDateTime::currentDateTime()) < 30 * 60 - 1);
+        m_backend->opened();
+        QTRY_COMPARE(m_mock->calls(), opened);
+        QTest::qWait(500);
+        QCOMPARE(m_mock->calls(), opened);
+        QTRY_COMPARE(m_mock->calls(), checked);
+
+        // Failed, as with no network: nobody asked, so nobody is told, and
+        // it is not tried again at once.
+        m_mock->finish(u"Failed"_s);
+        QTest::qWait(1500);
+        QCOMPARE(m_mock->calls(), checked);
+        QCOMPARE(m_backend->client()->error(), QString());
+        QVERIFY(m_notifications->shown.isEmpty());
+    }
+
+    void aWindowClosedOrShowingAFailureDoesNotCheckAgain()
+    {
+        m_mock->setPlanJustMade(u"ready.plan.json"_s, 60 * 60);
+        m_mock->setLastRunJustFinished(u"failed.last-run.json"_s, 60 * 60);
+        QTRY_COMPARE(m_backend->status()->kind(), Status::Kind::Problem);
+        m_backend->opened();
+        QTRY_COMPARE(m_mock->calls(), QStringList{u"UpdateItself"_s});
+        QTest::qWait(500);
+        QCOMPARE(m_mock->calls(), QStringList{u"UpdateItself"_s});
+
+        m_mock->setLastRun({});
+        QTRY_VERIFY(m_backend->status()->kind() != Status::Kind::Problem);
+        m_backend->opened();
+        m_backend->closed();
+        QTRY_COMPARE(m_mock->calls().size(), 2);
+        QTest::qWait(500);
+        QCOMPARE(m_mock->calls(), (QStringList{u"UpdateItself"_s, u"UpdateItself"_s}));
     }
 
     void theMenuOffersWhatCanBeDone()

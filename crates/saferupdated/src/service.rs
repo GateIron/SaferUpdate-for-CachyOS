@@ -177,6 +177,8 @@ impl Service {
         if !due {
             return Ok("not_due".to_owned());
         }
+        // An open window checks at any time, and would cost the night's update.
+        self.activity.check_over().await;
         if self.itself_first(&emitter, rules.clone()).await? {
             return Ok("updated_itself".to_owned());
         }

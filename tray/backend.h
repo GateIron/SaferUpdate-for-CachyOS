@@ -42,13 +42,21 @@ public:
     Session *session() const;
 
     // For the window as it opens: SaferUpdate updates itself, or else checks
-    // for updates when there is no plan to show.
+    // for updates when there is no plan to show. While it is open, they are
+    // checked for again whenever the plan is half an hour old.
     void opened();
+    void closed();
 
 private:
     void checkIfNeeded();
+    void renewIfOld();
 
     QTimer m_soon;
+    bool m_open = false;
+    // To check again once the plan is old.
+    QTimer m_old;
+    // When that last was.
+    QDateTime m_renewed;
     ServiceClient *m_client;
     Plan *m_plan;
     LastRun *m_lastRun;

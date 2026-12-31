@@ -627,6 +627,14 @@ impl OwnRelease {
     fn arrive(&self) {
         fs::write(self.signature(), "no signature").unwrap();
     }
+
+    /// The same, and whoever reads the signature next is not blocked.
+    fn arrive_for_good(&self) {
+        let held = self.dir.path().join("held");
+        fs::rename(self.signature(), &held).unwrap();
+        self.arrive();
+        fs::write(held, "no signature").unwrap();
+    }
 }
 
 fn older_saferupdate() -> Sandbox {
@@ -670,6 +678,30 @@ fn a_cancel_while_it_updates_itself_stops_the_scheduled_update() {
         let built = pkg("saferupdate", "9.9-1").build();
         fs::write(release.dir.path().join(OwnRelease::FILE), built).unwrap();
     }
+}
+
+#[test]
+fn the_scheduled_update_waits_for_a_check_to_end() {
+    let sandbox = Machine::new()
+        .installed([pkg("editor", "2-1"), pkg("saferupdate", "0.1-1")])
+        .mirror("core", [pkg("editor", "2-1")])
+        .sandbox(&[None], &["LocalFileSigLevel = Optional"]);
+    let release = OwnRelease::new(&pkg("saferupdate", "9.9-1"));
+    release.hold_signature();
+    let service = env!("CARGO_BIN_EXE_saferupdated").into();
+    let running = Running::updating_itself(&sandbox, service, &release);
+    let service = running.service();
+    let checked = thread::spawn(move || service.check());
+    running.wait_for_state("checking");
+
+    let service = running.service();
+    let scheduled = thread::spawn(move || service.run_schedule());
+    // The scheduled update must find the check running.
+    thread::sleep(Duration::from_millis(500));
+    release.arrive_for_good();
+
+    checked.join().unwrap().unwrap();
+    assert_eq!(scheduled.join().unwrap().unwrap(), "nothing_to_install");
 }
 
 #[test]

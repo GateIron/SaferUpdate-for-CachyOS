@@ -95,6 +95,9 @@ public:
     QString error() const;
 
     Q_INVOKABLE void check();
+    // The same when nobody asked for it, so that it asks for no password, and
+    // a failure is only logged.
+    void recheck();
     Q_INVOKABLE void update(bool skipWait);
     Q_INVOKABLE void cancel();
     Q_INVOKABLE void postpone();
@@ -139,6 +142,9 @@ private Q_SLOTS:
 private:
     void read(const QString &property);
     void apply(const QVariantMap &properties);
+    // A call that asks for no password.
+    QDBusPendingCall callUnasked(const QString &method);
+    void clearWarnings();
     void call(Operation operation, const QDBusPendingCall &pending, const std::function<void()> &succeeded = {});
     void onReply(const QDBusPendingCall &pending, const std::function<void(QDBusPendingCallWatcher *)> &done);
     void setState(State state);

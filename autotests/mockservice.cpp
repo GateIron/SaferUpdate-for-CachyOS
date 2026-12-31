@@ -125,6 +125,14 @@ void MockService::setPlan(const QString &file)
     propertiesChanged({}, {u"Plan"_s});
 }
 
+void MockService::setPlanJustMade(const QString &file, int secondsAgo)
+{
+    QJsonObject plan = QJsonDocument::fromJson(read(file).toUtf8()).object();
+    plan[u"created"_s] = QDateTime::currentSecsSinceEpoch() - secondsAgo;
+    m_plan = QString::fromUtf8(QJsonDocument(plan).toJson(QJsonDocument::Compact));
+    propertiesChanged({}, {u"Plan"_s});
+}
+
 void MockService::setLastRun(const QString &file)
 {
     m_lastRun = read(file);

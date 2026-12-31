@@ -10,6 +10,7 @@
 #include "session.h"
 #include "status.h"
 
+#include <algorithm>
 #include <chrono>
 
 using namespace std::chrono_literals;
@@ -17,6 +18,7 @@ using namespace std::chrono_literals;
 namespace
 {
 constexpr auto quietFor = 2s;
+constexpr std::chrono::milliseconds oldAfter = 30min;
 }
 
 Backend::Backend(const QDBusConnection &system, const QDBusConnection &session, QObject *parent)
@@ -39,13 +41,19 @@ Backend::Backend(const QDBusConnection &system, const QDBusConnection &session, 
             return;
         }
         // What the service last said may be from before it was called.
-        connect(m_client, &ServiceClient::refreshed, this, &Backend::checkIfNeeded, Qt::SingleShotConnection);
+        const auto check = [this] {
+            checkIfNeeded();
+            renewIfOld();
+        };
+        connect(m_client, &ServiceClient::refreshed, this, check, Qt::SingleShotConnection);
         m_client->refresh();
     });
 
     m_soon.setSingleShot(true);
     m_soon.setInterval(quietFor);
     connect(&m_soon, &QTimer::timeout, this, &Backend::checkIfNeeded);
+    m_old.setSingleShot(true);
+    connect(&m_old, &QTimer::timeout, this, &Backend::renewIfOld);
 }
 
 // What runs may leave a plan, or go on with another step, as the scheduled
@@ -61,6 +69,27 @@ void Backend::checkIfNeeded()
     } else {
         m_soon.start();
     }
+}
+
+void Backend::renewIfOld()
+{
+    if (!m_open) {
+        return;
+    }
+    std::chrono::milliseconds left = oldAfter;
+    if (m_plan->complete()) {
+        const QDateTime now = QDateTime::currentDateTime();
+        const QDateTime last = m_renewed.isValid() ? std::max(m_renewed, m_plan->created()) : m_plan->created();
+        left -= now - last;
+        // A failure stays in the tray only until the next check.
+        const bool free = m_client->state() == ServiceClient::State::Idle && !m_client->pending() && m_status->kind() != Status::Kind::Problem;
+        if (left <= 0ms && free) {
+            m_renewed = now;
+            m_client->recheck();
+        }
+    }
+    // Often, as a timer does not count the time the computer is suspended.
+    m_old.start(left > 0ms ? std::min<std::chrono::milliseconds>(left, 1min) : 1min);
 }
 
 ServiceClient *Backend::client() const
@@ -95,7 +124,13 @@ Session *Backend::session() const
 
 void Backend::opened()
 {
+    m_open = true;
     m_client->updateItself();
+}
+
+void Backend::closed()
+{
+    m_open = false;
 }
 
 #include "moc_backend.cpp"

@@ -50,6 +50,8 @@ public:
     Q_INVOKABLE void setState(const QString &state);
     // A file in the data folder, or empty for none.
     Q_INVOKABLE void setPlan(const QString &file);
+    // The plan in file, as if made secondsAgo.
+    Q_INVOKABLE void setPlanJustMade(const QString &file, int secondsAgo = 0);
     Q_INVOKABLE void setLastRun(const QString &file);
     // The record in file, as of a run that finished secondsAgo.
     Q_INVOKABLE void setLastRunJustFinished(const QString &file, int secondsAgo = 0);

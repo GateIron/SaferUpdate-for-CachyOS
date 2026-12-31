@@ -204,6 +204,16 @@ void ServiceClient::check()
     call(Operation::Check, m_service->Check());
 }
 
+void ServiceClient::recheck()
+{
+    clearWarnings();
+    onReply(callUnasked(u"Check"_s), [](QDBusPendingCallWatcher *watcher) {
+        if (watcher->isError()) {
+            qCInfo(SERVICE) << "cannot check again:" << watcher->error().message();
+        }
+    });
+}
+
 void ServiceClient::update(bool skipWait)
 {
     call(Operation::Update, m_service->Update(skipWait));
@@ -245,8 +255,7 @@ void ServiceClient::install(const QString &picked)
 
 void ServiceClient::updateItself()
 {
-    const QDBusMessage message = QDBusMessage::createMethodCall(serviceName, objectPath, serviceName, u"UpdateItself"_s);
-    onReply(m_bus.asyncCall(message, noTimeout), [this](QDBusPendingCallWatcher *watcher) {
+    onReply(callUnasked(u"UpdateItself"_s), [this](QDBusPendingCallWatcher *watcher) {
         const QDBusPendingReply<bool> reply = *watcher;
         if (reply.isError()) {
             qCInfo(SERVICE) << "SaferUpdate did not update itself:" << reply.error().message();
@@ -339,12 +348,24 @@ void ServiceClient::apply(const QVariantMap &properties)
     }
 }
 
+QDBusPendingCall ServiceClient::callUnasked(const QString &method)
+{
+    return m_bus.asyncCall(QDBusMessage::createMethodCall(serviceName, objectPath, serviceName, method), noTimeout);
+}
+
+void ServiceClient::clearWarnings()
+{
+    if (!m_warnings.isEmpty()) {
+        m_warnings.clear();
+        Q_EMIT warningsChanged();
+    }
+}
+
 void ServiceClient::call(Operation operation, const QDBusPendingCall &pending, const std::function<void()> &succeeded)
 {
     setError({});
-    if (!m_warnings.isEmpty() && (operation == Operation::Check || runsUpdate(operation))) {
-        m_warnings.clear();
-        Q_EMIT warningsChanged();
+    if (operation == Operation::Check || runsUpdate(operation)) {
+        clearWarnings();
     }
     if (m_pending++ == 0) {
         Q_EMIT pendingChanged();

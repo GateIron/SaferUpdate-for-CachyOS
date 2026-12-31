@@ -11,7 +11,8 @@ use super::links;
 use super::verify::Expected;
 use super::{BuildError, Builds, Made, Run};
 use crate::Error;
-use crate::pacman::{kernel_release, module_release};
+use crate::modules::{lacking, served};
+use crate::pacman::{installed_kernels, kernel_release};
 use crate::plan::{ForeignUpdate, HoldReason, Plan, Rebuild, Status};
 use crate::record::Held;
 use crate::sources::{Aur, FailedBuild, Maintainers};
@@ -63,9 +64,10 @@ impl Parts {
         let mut after: BTreeSet<&str> = installing(&self.kernels).map(|(name, _)| name).collect();
         for update in order {
             let needs_these = || {
-                update
-                    .needs()
-                    .any(|need| after.contains(Depend::new(need.as_str()).name()))
+                missing_for(update).is_some_and(|kernel| after.contains(kernel))
+                    || update
+                        .needs()
+                        .any(|need| after.contains(Depend::new(need.as_str()).name()))
             };
             let phase = if modules.contains(update.base.as_str()) {
                 1
@@ -85,6 +87,10 @@ impl Parts {
 
 fn kernel_of(update: &ForeignUpdate) -> Option<&str> {
     update.rebuild.as_ref().and_then(Rebuild::kernel)
+}
+
+fn missing_for(update: &ForeignUpdate) -> Option<&str> {
+    update.rebuild.as_ref().and_then(Rebuild::missing_for)
 }
 
 fn installing(plan: &Plan) -> impl Iterator<Item = (&str, &str)> {
@@ -308,24 +314,63 @@ impl Run<'_> {
             .iter()
             .flat_map(|update| handle.installed_files(&update.name))
             .collect();
-        let mut files = Vec::new();
-        for package in &built.packages {
-            files.extend(handle.files_in(package).map_err(Error::Install)?);
-        }
+        let files = handle.files_in_all(&built.packages)?;
         match tree.lacks(&files, &installed) {
             None => Ok(()),
-            Some(release) => Err(Error::Build {
-                log: builds.log.clone(),
-                source: io::Error::other(format!(
-                    "{} was built with no module for the kernel {release}",
-                    base[0].name
-                )),
-            }),
+            Some(release) => Err(builds.no_module(&base[0].name, release)),
         }
     }
 
-    /// Has the next plans hold the kernel, rather than fail the same way each
-    /// time, until it is worth trying again.
+    /// Refuses what was `built` again for `base` only to have a module for the
+    /// kernel installed, unless it has it, and all it has for other kernels.
+    pub(super) fn has_missing_module(
+        &self,
+        builds: &Builds<'_>,
+        base: &[&ForeignUpdate],
+        built: &Made,
+    ) -> Result<(), Error> {
+        // A new version installs all the same: it may have no modules now.
+        let again: Vec<&ForeignUpdate> = base
+            .iter()
+            .copied()
+            .filter(|update| missing_for(update).is_some())
+            .filter(|update| update.installed() == Some(update.version.as_str()))
+            .collect();
+        if again.is_empty() {
+            return Ok(());
+        }
+        let handle = Handle::open(
+            builds.config,
+            Path::new(&builds.config.db_path),
+            &self.shared,
+        )?;
+        let kernels = installed_kernels(handle.alpm().localdb());
+        let files = handle.files_in_all(&built.packages)?;
+        let has = served(&files);
+        for update in again {
+            let installed = handle.installed_files(&update.name);
+            let mut needs = lacking(&installed, &kernels);
+            needs.extend(
+                served(&installed)
+                    .into_iter()
+                    .filter(|release| kernels.contains_key(*release)),
+            );
+            if let Some(release) = needs.into_iter().find(|release| !has.contains(release)) {
+                return Err(builds.no_module(&update.name, release));
+            }
+        }
+        Ok(())
+    }
+
+    /// Remembers that building `base` again for a missing module failed.
+    pub(super) fn remember_missing(&self, base: &[&ForeignUpdate]) {
+        for update in base.iter().filter(|update| missing_for(update).is_some()) {
+            self.remember_failure(update);
+        }
+    }
+
+    /// Has the next plans hold the kernel or the build, rather than fail the
+    /// same way each time, until it is worth trying again.
     fn remember_failure(&self, update: &ForeignUpdate) {
         let path = self.target.maintainers();
         let mut maintainers = Maintainers::load(&path);
@@ -443,15 +488,16 @@ impl KernelTree {
     /// for, though it should: each new one, and each other one that the
     /// package's `installed` files have a module for.
     pub(super) fn lacks(&self, built: &[String], installed: &[String]) -> Option<&str> {
-        let has = |files: &[String], release: &str| {
-            let mut releases = files.iter().filter_map(|file| module_release(file));
-            releases.any(|other| other == release)
-        };
-        let others = self.others.iter().filter(|other| has(installed, other));
+        let (built, installed) = (served(built), served(installed));
+        let others = &self.others;
         self.new
             .iter()
-            .chain(others)
-            .find(|release| !has(built, release))
+            .chain(
+                others
+                    .iter()
+                    .filter(|other| installed.contains(other.as_str())),
+            )
+            .find(|release| !built.contains(release.as_str()))
             .map(String::as_str)
     }
 }

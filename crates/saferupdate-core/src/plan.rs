@@ -1499,6 +1499,14 @@ pub enum Rebuild {
         /// The version that installs.
         version: String,
     },
+    /// It has no modules for the installed build of a kernel, only for one
+    /// replaced before, as when the kernel was updated by hand.
+    MissingModule {
+        /// The kernel's package, such as `linux`.
+        package: String,
+        /// The version installed, or installing.
+        version: String,
+    },
 }
 
 impl Rebuild {
@@ -1510,7 +1518,7 @@ impl Rebuild {
         match self {
             Self::Dropped { library, .. } => Some(library),
             Self::Language { package, .. } | Self::Kernel { package, .. } => Some(package),
-            Self::Unresolved { .. } => None,
+            Self::Unresolved { .. } | Self::MissingModule { .. } => None,
         }
     }
 
@@ -1521,7 +1529,9 @@ impl Rebuild {
         match self {
             Self::Dropped { soname, .. } | Self::Unresolved { soname } => soname.clone(),
             Self::Language { package, from, .. } => format!("{package} {from}"),
-            Self::Kernel { package, version } => format!("{package} {version}"),
+            Self::Kernel { package, version } | Self::MissingModule { package, version } => {
+                format!("{package} {version}")
+            }
         }
     }
 
@@ -1530,6 +1540,16 @@ impl Rebuild {
     pub fn kernel(&self) -> Option<&str> {
         match self {
             Self::Kernel { package, .. } => Some(package),
+            _ => None,
+        }
+    }
+
+    /// The kernel installed that it has no modules for, when it is built
+    /// again for that.
+    #[must_use]
+    pub fn missing_for(&self) -> Option<&str> {
+        match self {
+            Self::MissingModule { package, .. } => Some(package),
             _ => None,
         }
     }
@@ -1558,6 +1578,9 @@ impl fmt::Display for Rebuild {
             Self::Language { package, from, to } => write!(f, "{package} {to} replaces {from}"),
             Self::Kernel { package, version } => {
                 write!(f, "it has a module for {package}, and {version} installs")
+            }
+            Self::MissingModule { package, .. } => {
+                write!(f, "it has no module for the {package} installed")
             }
         }
     }

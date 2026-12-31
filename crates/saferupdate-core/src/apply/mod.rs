@@ -1096,7 +1096,10 @@ impl<'u> Run<'u> {
                 None => self
                     .build_base(builds, &base, None, &mut *aur)
                     .and_then(|made| {
-                        self.install_built(builds.config, plan, &base, &made.packages)
+                        self.has_missing_module(builds, &base, &made)
+                            .and_then(|()| {
+                                self.install_built(builds.config, plan, &base, &made.packages)
+                            })
                             .and_then(|()| self.note_built(&base, &made))
                             .map_err(BuildError::Failed)
                     }),
@@ -1110,7 +1113,12 @@ impl<'u> Run<'u> {
                         reason: reason.clone(),
                     }));
                 }
-                Err(BuildError::Failed(error)) => builds.errors.push(error),
+                Err(BuildError::Failed(error)) => {
+                    if !self.cancel.is_requested() {
+                        self.remember_missing(&base);
+                    }
+                    builds.errors.push(error);
+                }
             }
             builds.undone.extend(base);
         }
@@ -2039,6 +2047,15 @@ struct Builds<'u> {
 }
 
 impl Builds<'_> {
+    fn no_module(&self, name: &str, release: &str) -> Error {
+        Error::Build {
+            log: self.log.clone(),
+            source: io::Error::other(format!(
+                "{name} was built with no module for the kernel {release}"
+            )),
+        }
+    }
+
     /// Why the updates of `base` wait, when they need one that did not
     /// install.
     fn needs_undone(&self, base: &[&ForeignUpdate]) -> Option<HoldReason> {

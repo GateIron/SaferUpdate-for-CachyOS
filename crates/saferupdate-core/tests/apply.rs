@@ -1788,9 +1788,10 @@ fn a_new_package_only_building_needed_is_removed_after() {
     assert_eq!(sandbox.installed("helper"), None);
 }
 
-/// A kernel with an update, and `r8168` from the AUR, which has a module for
-/// it, needs its headers to build, and packages a module for `release`.
-fn kernel_sandbox(release: &str) -> (Sandbox, Recorded, tempfile::TempDir) {
+/// Kernel 2-1 offered with `installed` there, and `r8168` from the AUR, which
+/// has a module for kernel 1-1, needs headers to build, and packages a module
+/// for `release`.
+fn kernel_sandbox(installed: &str, release: &str) -> (Sandbox, Recorded, tempfile::TempDir) {
     let kernel = |version: &str| pkg("linux", version).kernel().built(days_ago(60));
     let headers = pkg("linux-headers", "2-1")
         .base("linux")
@@ -1798,7 +1799,7 @@ fn kernel_sandbox(release: &str) -> (Sandbox, Recorded, tempfile::TempDir) {
         .built(days_ago(60));
     let mut sandbox = Machine::new()
         .installed([
-            kernel("1-1"),
+            kernel(installed),
             pkg("r8168", "1-1").module("1-1-linux"),
             pkg("editor", "1-1"),
         ])
@@ -1807,8 +1808,15 @@ fn kernel_sandbox(release: &str) -> (Sandbox, Recorded, tempfile::TempDir) {
         .sandbox(&[None], &[]);
     build_account(&sandbox);
     let aur = empty_aur(&mut sandbox);
+    // makepkg looks for what it names on the machine that tests, not in the
+    // sandbox, but for a build with files of a kernel not installed yet.
+    let headers = if installed == "2-1" {
+        ""
+    } else {
+        "linux-headers"
+    };
     let rest = format!(
-        "makedepends=(linux-headers)\npackage() {{\n  \
+        "makedepends=({headers})\npackage() {{\n  \
          install -Dm0644 /dev/null \"$pkgdir/usr/lib/modules/{release}/r8168.ko\"\n}}\n"
     );
     in_local_aur_with(aur.path(), "r8168", "1-1", "1-1", &rest);
@@ -1822,7 +1830,7 @@ fn a_kernel_installs_only_with_the_module_built_for_it() {
     let _serial = installing();
     let rules = Rules::default();
 
-    let (sandbox, mut recorded, _aur) = kernel_sandbox("2-1-linux");
+    let (sandbox, mut recorded, _aur) = kernel_sandbox("1-1", "2-1-linux");
     let record = update(&sandbox, &rules).run(recorded.sources());
 
     assert_eq!(record.outcome, Outcome::Installed, "{record:#?}");
@@ -1843,7 +1851,7 @@ fn a_kernel_installs_only_with_the_module_built_for_it() {
     assert_eq!(sandbox.installed("linux-headers"), None);
 
     // A build that finds no other kernel than the one that runs.
-    let (sandbox, mut recorded, _aur) = kernel_sandbox("1-1-linux");
+    let (sandbox, mut recorded, _aur) = kernel_sandbox("1-1", "1-1-linux");
     let record = update(&sandbox, &rules).run(recorded.sources());
 
     assert_eq!(record.outcome, Outcome::Failed, "{record:#?}");
@@ -1856,6 +1864,27 @@ fn a_kernel_installs_only_with_the_module_built_for_it() {
     assert_eq!(held.unwrap().reason, waits);
     let next = update(&sandbox, &rules).plan(recorded.sources()).unwrap();
     assert_eq!(support::holds(&next, "linux"), &waits, "not tried again");
+}
+
+#[test]
+#[ignore = "installs packages: root in a throwaway container only"]
+fn a_module_an_installed_kernel_lacks_installs_only_if_it_is_for_it() {
+    let _serial = installing();
+    let rules = Rules::default();
+    for (release, outcome) in [
+        ("2-1-linux", Outcome::Installed),
+        ("1-1-linux", Outcome::Failed),
+    ] {
+        let (sandbox, mut recorded, _aur) = kernel_sandbox("2-1", release);
+
+        let record = update(&sandbox, &rules).run(recorded.sources());
+
+        assert_eq!(record.outcome, outcome, "{record:#?}");
+        let module = sandbox.root().join("usr/lib/modules/2-1-linux/r8168.ko");
+        assert_eq!(module.exists(), outcome == Outcome::Installed);
+        let next = update(&sandbox, &rules).plan(recorded.sources()).unwrap();
+        assert_eq!(next.foreign_installs().count(), 0, "not tried again");
+    }
 }
 
 #[test]

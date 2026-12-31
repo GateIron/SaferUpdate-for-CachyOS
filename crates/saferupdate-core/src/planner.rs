@@ -87,6 +87,9 @@ pub trait PackageManager {
     /// The files an installed package has, relative to the root.
     fn files(&self, package: &str) -> Vec<String>;
 
+    /// The kernels installed: each one's package, by its release.
+    fn kernels(&self) -> BTreeMap<String, String>;
+
     /// The file names of the libraries installed packages have.
     fn libraries(&self) -> BTreeSet<String>;
 
@@ -2136,6 +2139,10 @@ mod tests {
 
         fn files(&self, _: &str) -> Vec<String> {
             Vec::new()
+        }
+
+        fn kernels(&self) -> BTreeMap<String, String> {
+            BTreeMap::new()
         }
 
         fn libraries(&self) -> BTreeSet<String> {

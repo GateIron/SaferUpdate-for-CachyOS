@@ -5,7 +5,8 @@
 //! newer version there, or a build again. A package is built again when a
 //! library that installs drops the soname it needs, when a library it links is
 //! gone already, when it installs into a directory of a language's version
-//! no longer installed, or when it has modules for a kernel that is replaced.
+//! no longer installed, when it has modules for a kernel that is replaced, or
+//! when it had them for one replaced before.
 //! What is gone already is found afresh at every check,
 //! so a rebuild that failed or was cancelled is tried again. What they need
 //! that no repository has comes from the AUR too, and in turn what that needs.
@@ -15,7 +16,7 @@
 //! a person installs it sooner.
 
 use crate::language::{self, LANGUAGES, Language};
-use crate::pacman::{kernel_release, module_release};
+use crate::modules::{Kernels, lacking, served};
 use crate::plan::{
     Built, ForeignChange, ForeignUpdate, HoldReason, Need, Origin, PendingUpgrade, Rebuild,
 };
@@ -143,7 +144,12 @@ pub(crate) fn updates(
                 .to_owned(),
         );
     }
-    for (kept, Rebuilds { cure, kernels }) in rebuilds {
+    for (kept, rebuilds) in rebuilds {
+        let Rebuilds {
+            cure,
+            kernels,
+            missing,
+        } = rebuilds;
         let Some(answer) = answers.iter().find(|answer| answer.name == kept.name) else {
             if let Some(Rebuild::Dropped {
                 library,
@@ -166,35 +172,17 @@ pub(crate) fn updates(
             found.hold_kernels(&kernels, kept);
             continue;
         }
-        let tried = local
-            .maintainers
-            .packages
-            .get(&kept.name)
-            .is_some_and(|seen| {
-                seen.version == kept.build.version
-                    && cure
-                        .as_ref()
-                        .is_some_and(|rebuild| seen.rebuilt.as_ref() == Some(&rebuild.cause()))
-            });
-        let cure = if tried {
-            if let Some(rebuild) = &cure {
-                found.warnings.push(format!(
-                    "{} was built again because {rebuild}, and that did not cure it: \
-                     build it by hand",
-                    kept.name
-                ));
-            }
-            None
-        } else {
-            cure
-        };
+        let seen = local.maintainers.packages.get(&kept.name);
+        let cure = cure.filter(|rebuild| untried(kept, rebuild, seen, &mut found.warnings));
         // One build answers for one kernel, with all else as it is once that
         // has installed: any other kernel it has modules for waits its turn.
         let mut kernels = kernels.into_iter();
-        let rebuild = cure.or_else(|| kernels.next());
+        let order = vercmp(answer.version.as_str(), kept.build.version.as_str());
+        let missing = missing.filter(|_| order != Ordering::Less);
+        // What a kernel lacks already comes last, as nothing waits for it.
+        let rebuild = cure.or_else(|| kernels.next()).or(missing);
         found.hold_kernels(kernels.as_slice(), kept);
-        let newer =
-            vercmp(answer.version.as_str(), kept.build.version.as_str()) == Ordering::Greater;
+        let newer = order == Ordering::Greater;
         let vetting = vetting(kept, answer, &mut local.maintainers, &trust)
             .filter(|reason| !local.approves(&kept.name, &answer.version, reason));
         if newer || rebuild.is_some() {
@@ -233,6 +221,27 @@ impl Found {
             self.kernels.entry(kernel.to_owned()).or_insert(reason);
         }
     }
+}
+
+/// Whether `rebuild` may cure `kept`: not when the build installed, `seen`
+/// before, was made for the same, which goes among the `warnings`.
+fn untried(
+    kept: &Kept,
+    rebuild: &Rebuild,
+    seen: Option<&Seen>,
+    warnings: &mut Vec<String>,
+) -> bool {
+    let tried = seen.is_some_and(|seen| {
+        seen.version == kept.build.version && seen.rebuilt.as_ref() == Some(&rebuild.cause())
+    });
+    if tried {
+        warnings.push(format!(
+            "{} was built again because {rebuild}, and that did not cure it: \
+             build it by hand",
+            kept.name
+        ));
+    }
+    !tried
 }
 
 /// Why the AUR's `answer` is not built again for `rebuild` `now`, when the
@@ -275,7 +284,7 @@ fn unread(rebuilds: &[(&Kept, Rebuilds)], unavailable: &Unavailable) -> Found {
         "the AUR could not be read, so packages from it were not checked: {unavailable}: {}",
         unavailable.source
     ));
-    for (kept, Rebuilds { cure, kernels }) in rebuilds {
+    for (kept, Rebuilds { cure, kernels, .. }) in rebuilds {
         found.hold_kernels(kernels, kept);
         if let Some(Rebuild::Dropped {
             library,
@@ -665,6 +674,8 @@ struct Rebuilds {
     cure: Option<Rebuild>,
     /// Each kernel that installs in place of one it has modules for.
     kernels: Vec<Rebuild>,
+    /// A kernel installed that it had modules for, and has not for this build.
+    missing: Option<Rebuild>,
 }
 
 /// What tells whether an installed foreign package needs building again,
@@ -676,9 +687,11 @@ struct Checks<'p, M> {
     libraries: BTreeSet<String>,
     /// Each language's version installed, or installing.
     languages: Vec<(&'static Language, String)>,
-    /// The release of each kernel installed that is replaced, and what
-    /// installs.
-    kernels: Vec<(String, &'p PendingUpgrade)>,
+    kernels: Kernels,
+    /// What installs in place of a kernel installed, by its release.
+    replaced: BTreeMap<String, &'p PendingUpgrade>,
+    /// The version of each kernel's package installed, or installing.
+    versions: BTreeMap<String, String>,
 }
 
 impl<'p, M: PackageManager> Checks<'p, M> {
@@ -707,15 +720,18 @@ impl<'p, M: PackageManager> Checks<'p, M> {
             .iter()
             .filter_map(|language| Some((language, language::series(&version(language.package)?)?)))
             .collect();
-        let kernels = pending
-            .offers
+        let kernels = manager.kernels();
+        let replaced = kernels
             .iter()
-            .filter(|offer| offer.kernel)
-            .map(|offer| &offer.package)
-            .flat_map(|package| {
-                let files = manager.files(&package.name).into_iter();
-                files.filter_map(move |file| Some((kernel_release(&file)?.to_owned(), package)))
+            .filter_map(|(release, name)| {
+                let mut offers = pending.offers.iter();
+                let offer = offers.find(|offer| offer.package.name == *name)?;
+                Some((release.clone(), &offer.package))
             })
+            .collect();
+        let versions = kernels
+            .values()
+            .filter_map(|name| Some((name.clone(), version(name)?)))
             .collect();
         Self {
             manager,
@@ -723,6 +739,8 @@ impl<'p, M: PackageManager> Checks<'p, M> {
             libraries,
             languages,
             kernels,
+            replaced,
+            versions,
         }
     }
 
@@ -732,6 +750,7 @@ impl<'p, M: PackageManager> Checks<'p, M> {
                 .or_else(|| self.unresolved(kept))
                 .or_else(|| self.language(kept)),
             kernels: self.modules(kept),
+            missing: self.missing(kept),
         }
     }
 
@@ -740,18 +759,23 @@ impl<'p, M: PackageManager> Checks<'p, M> {
             return Vec::new();
         }
         let files = self.manager.files(&kept.name);
-        let releases: BTreeSet<&str> = files
+        let served = served(&files);
+        self.replaced
             .iter()
-            .filter_map(|file| module_release(file))
-            .collect();
-        self.kernels
-            .iter()
-            .filter(|(release, _)| releases.contains(release.as_str()))
+            .filter(|(release, _)| served.contains(release.as_str()))
             .map(|(_, kernel)| Rebuild::Kernel {
                 package: kernel.name.clone(),
                 version: kernel.version.clone(),
             })
             .collect()
+    }
+
+    fn missing(&self, kept: &Kept) -> Option<Rebuild> {
+        let files = self.manager.files(&kept.name);
+        let release = lacking(&files, &self.kernels).into_iter().next()?;
+        let package = self.kernels[release].clone();
+        let version = self.versions.get(&package)?.clone();
+        Some(Rebuild::MissingModule { package, version })
     }
 
     fn unresolved(&self, kept: &Kept) -> Option<Rebuild> {

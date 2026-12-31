@@ -4,6 +4,7 @@
 //! pacman's databases, read through libalpm.
 
 use crate::entries::Entries;
+use crate::modules::Kernels;
 use crate::passive::is_passive;
 use crate::plan::{Change, KeptFor, Need, PendingUpgrade};
 use crate::planner::{
@@ -204,7 +205,7 @@ impl PackageManager for Pacman {
         transaction.sysupgrade()?;
         let no_additions = BTreeMap::new();
         let localdb = transaction.localdb();
-        let releases = kernel_releases(localdb);
+        let kernels = installed_kernels(localdb);
         let sync = Path::new(transaction.dbpath()).join("sync");
         let mut entries = Entries::new(sync, transaction.dbext());
         let offers = transaction
@@ -223,7 +224,7 @@ impl PackageManager for Pacman {
                     relations: relations(package),
                     installed: installed.map(installed_build),
                     kernel: installed.is_some_and(installs_kernel),
-                    modules: installed.is_some_and(|package| installs_modules(package, &releases)),
+                    modules: installed.is_some_and(|package| installs_modules(package, &kernels)),
                     firmware: installed.map(firmware).unwrap_or_default(),
                 })
             })
@@ -240,7 +241,7 @@ impl PackageManager for Pacman {
                 name: package.name().to_owned(),
                 build: installed_build(package),
                 foreign: is_foreign(&transaction, package),
-                modules: installs_modules(package, &releases),
+                modules: installs_modules(package, &kernels),
             })
             .collect();
         Ok(Pending { offers, kept })
@@ -374,6 +375,10 @@ impl PackageManager for Pacman {
             .iter()
             .map(|file| String::from_utf8_lossy(file.name()).into_owned())
             .collect()
+    }
+
+    fn kernels(&self) -> BTreeMap<String, String> {
+        installed_kernels(self.alpm.localdb())
     }
 
     /// Besides those of every package, those in the loader's own directories,
@@ -763,14 +768,14 @@ pub(crate) fn installs_kernel(package: &Package) -> bool {
         .any(|file| kernel_release(file).is_some())
 }
 
-/// Whether an installed package installs modules of a kernel of `releases`.
-fn installs_modules(package: &Package, releases: &BTreeSet<String>) -> bool {
+/// Whether an installed package installs modules of one of `kernels`.
+fn installs_modules(package: &Package, kernels: &Kernels) -> bool {
     let files = package.files();
     files.files().iter().any(|file| {
         str::from_utf8(file.name())
             .ok()
             .and_then(module_release)
-            .is_some_and(|release| releases.contains(release))
+            .is_some_and(|release| kernels.contains_key(release))
     })
 }
 
@@ -795,17 +800,17 @@ fn firmware(package: &Package) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn kernel_releases(localdb: &Db) -> BTreeSet<String> {
-    let mut releases = BTreeSet::new();
+pub(crate) fn installed_kernels(localdb: &Db) -> Kernels {
+    let mut kernels = Kernels::new();
     for package in localdb.pkgs() {
         let files = package.files();
         let found = files
             .files()
             .iter()
             .filter_map(|file| kernel_release(str::from_utf8(file.name()).ok()?));
-        releases.extend(found.map(str::to_owned));
+        kernels.extend(found.map(|release| (release.to_owned(), package.name().to_owned())));
     }
-    releases
+    kernels
 }
 
 /// By its name or by what it provides.

@@ -230,6 +230,15 @@ impl Handle {
         Ok(file_names(package.pkg()))
     }
 
+    /// The files all of `packages` install.
+    pub(super) fn files_in_all(&self, packages: &[PathBuf]) -> Result<Vec<String>, Error> {
+        let mut files = Vec::new();
+        for package in packages {
+            files.extend(self.files_in(package).map_err(Error::Install)?);
+        }
+        Ok(files)
+    }
+
     pub(super) fn alpm(&self) -> &Alpm {
         &self.alpm
     }

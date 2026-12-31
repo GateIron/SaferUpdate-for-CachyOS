@@ -431,6 +431,10 @@ impl PackageManager for Offered {
         Vec::new()
     }
 
+    fn kernels(&self) -> BTreeMap<String, String> {
+        BTreeMap::new()
+    }
+
     fn libraries(&self) -> BTreeSet<String> {
         BTreeSet::new()
     }

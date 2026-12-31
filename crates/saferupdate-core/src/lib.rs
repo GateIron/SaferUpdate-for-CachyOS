@@ -17,6 +17,7 @@ pub mod hardware;
 pub mod kept;
 mod language;
 pub mod learned;
+mod modules;
 pub mod offered;
 pub mod pacman;
 mod passive;

@@ -468,6 +468,19 @@ fn network_module() -> Pkg {
     pkg("r8168", "8.055-1").module("7.3-1-linux")
 }
 
+/// `network_module` as seen once its build for `cause` failed.
+fn failed_for(cause: &str, hours_ago: i64) -> Seen {
+    let recorded = Recorded::new().in_aur("r8168", "8.055-1", &[], &[]);
+    Seen {
+        failed: Some(FailedBuild {
+            version: "8.055-1".to_owned(),
+            cause: cause.to_owned(),
+            at: CREATED - hours_ago * 3_600,
+        }),
+        ..Seen::of(&recorded.aur.packages[0], "8.055-1")
+    }
+}
+
 #[test]
 fn a_module_is_built_again_with_the_kernel_it_is_for() {
     let mut recorded = Recorded::new().in_aur("r8168", "8.055-1", &["linux"], &[]);
@@ -493,15 +506,7 @@ fn a_kernel_waits_for_a_module_not_built_again_unless_picked() {
     let in_aur = |needs| Recorded::new().in_aur("r8168", "8.055-1", needs, &[]);
     let failed = |hours_ago: i64| {
         let mut local = Local::default();
-        let answer = &in_aur(&[]).aur.packages[0];
-        let seen = Seen {
-            failed: Some(FailedBuild {
-                version: "8.055-1".to_owned(),
-                cause: "linux 7.4-1".to_owned(),
-                at: CREATED - hours_ago * 3_600,
-            }),
-            ..Seen::of(answer, "8.055-1")
-        };
+        let seen = failed_for("linux 7.4-1", hours_ago);
         local.maintainers.packages.insert("r8168".to_owned(), seen);
         local
     };
@@ -554,6 +559,55 @@ fn a_kernel_waits_for_a_module_not_built_again_unless_picked() {
         installs(&plan, "linux");
         assert_eq!(plan.foreign_installs().count(), 0);
     }
+}
+
+#[test]
+fn a_module_an_installed_kernel_lacks_is_built_and_holds_no_kernel() {
+    let rules = Rules::default();
+    let machine = |kernel: &str, offered: &str| {
+        let new = pkg("linux", offered).without_files().built(days_ago(60));
+        Machine::new()
+            .installed([pkg("linux", kernel).kernel(), network_module()])
+            .repo("core", [new])
+    };
+    for (kernel, offered, in_aur, hours_ago, builds) in [
+        ("7.3-1", "7.3-1", "8.055-1", 24, false),
+        ("7.4-1", "7.4-1", "8.055-1", 24, true),
+        ("7.4-1", "7.4-1", "8.055-1", 3, false),
+        ("7.4-1", "7.4-1", "8.054-1", 24, false),
+        ("7.4-1", "7.5-1", "8.055-1", 24, true),
+        ("7.4-1", "7.5-1", "8.055-1", 3, false),
+    ] {
+        let mut recorded = Recorded::new().in_aur("r8168", in_aur, &[], &[]);
+        let mut local = Local::default();
+        let seen = failed_for(&format!("linux {offered}"), hours_ago);
+        local.maintainers.packages.insert("r8168".to_owned(), seen);
+
+        let plan = machine(kernel, offered).plan_settled(&rules, &mut recorded, &mut local);
+
+        let built: Vec<&str> = plan
+            .foreign_installs()
+            .map(|update| update.name.as_str())
+            .collect();
+        assert_eq!(
+            built == ["r8168"],
+            builds,
+            "{offered}, {in_aur}, {hours_ago} hours"
+        );
+        if builds {
+            let missing = Rebuild::MissingModule {
+                package: "linux".to_owned(),
+                version: offered.to_owned(),
+            };
+            assert_eq!(foreign(&plan, "r8168").update.rebuild, Some(missing));
+        }
+        if kernel != offered {
+            installs(&plan, "linux");
+        }
+    }
+
+    let plan = machine("7.4-1", "7.5-1").plan_with(&rules, &mut Recorded::new());
+    installs(&plan, "linux");
 }
 
 /// libfoo 2 installed, with nothing offered, and `app` from the AUR still

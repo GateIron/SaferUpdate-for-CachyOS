@@ -1679,6 +1679,29 @@
             "package",
             "version"
           ]
+        },
+        {
+          "description": "It has no modules for the installed build of a kernel, only for one replaced before, as when the kernel was updated by hand.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "missing_module"
+            },
+            "package": {
+              "description": "The kernel's package, such as `linux`.",
+              "type": "string"
+            },
+            "version": {
+              "description": "The version installed, or installing.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "package",
+            "version"
+          ]
         }
       ]
     },

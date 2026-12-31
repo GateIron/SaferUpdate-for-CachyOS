@@ -13,8 +13,8 @@ use crate::Error;
 use crate::pacman::{configured_alpm, installs_kernel, requires_signed_files};
 use crate::plan::{self, Change, Plan, Status};
 use alpm::{
-    Alpm, Depend, LogLevel, Package, PackageFrom, PackageReason, PrepareData,
-    Progress as AlpmProgress, TransFlag,
+    Alpm, Depend, LogLevel, Package, PackageFrom, PackageReason, Pkg, PrepareData,
+    Progress as AlpmProgress, SigLevel, TransFlag,
 };
 use pacmanconf::Config;
 use std::collections::HashSet;
@@ -216,6 +216,20 @@ impl Handle {
             .collect())
     }
 
+    /// The files an installed package has, relative to the root.
+    pub(super) fn installed_files(&self, package: &str) -> Vec<String> {
+        let installed = self.alpm.localdb().pkg(package);
+        installed.map_or_else(|_| Vec::new(), |package| file_names(package))
+    }
+
+    /// The files the package at `path` installs, relative to the root.
+    pub(super) fn files_in(&self, path: &Path) -> Result<Vec<String>, alpm::Error> {
+        let package = self
+            .alpm
+            .pkg_load(path.to_string_lossy().as_ref(), true, SigLevel::NONE)?;
+        Ok(file_names(package.pkg()))
+    }
+
     pub(super) fn alpm(&self) -> &Alpm {
         &self.alpm
     }
@@ -223,6 +237,15 @@ impl Handle {
     pub(super) fn alpm_mut(&mut self) -> &mut Alpm {
         &mut self.alpm
     }
+}
+
+fn file_names(package: &Pkg) -> Vec<String> {
+    let files = package.files();
+    files
+        .files()
+        .iter()
+        .map(|file| String::from_utf8_lossy(file.name()).into_owned())
+        .collect()
 }
 
 /// Released however it ends, which also gives up the lock.

@@ -328,6 +328,9 @@ pub struct Seen {
     /// build that did not cure it is not tried again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rebuilt: Option<String>,
+    /// The last build of it for a kernel, if that failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failed: Option<FailedBuild>,
     /// Who maintains it since they changed from these, and since when.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub changed: Option<Waiting>,
@@ -352,11 +355,24 @@ impl Seen {
             comaintainers: answer.comaintainers.clone(),
             version: version.to_owned(),
             rebuilt: None,
+            failed: None,
             changed: None,
             probation: None,
             record_lost: None,
         }
     }
+}
+
+/// A build that failed, which holds the kernel it was for.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FailedBuild {
+    /// The version the AUR had.
+    pub version: String,
+    /// What it was for, as [`Rebuild::cause`](crate::plan::Rebuild::cause)
+    /// gives it.
+    pub cause: String,
+    /// When, in seconds since the Unix epoch.
+    pub at: i64,
 }
 
 /// Who maintains a package that waits, as first seen, and since when it

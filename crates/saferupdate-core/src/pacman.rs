@@ -758,34 +758,37 @@ pub(crate) fn installs_kernel(package: &Package) -> bool {
         .files()
         .files()
         .iter()
-        .any(|file| kernel_release(file.name()).is_some())
+        .filter_map(|file| str::from_utf8(file.name()).ok())
+        .any(|file| kernel_release(file).is_some())
 }
 
 /// Whether an installed package installs modules of a kernel of `releases`.
-fn installs_modules(package: &Package, releases: &BTreeSet<Vec<u8>>) -> bool {
+fn installs_modules(package: &Package, releases: &BTreeSet<String>) -> bool {
     let files = package.files();
     files.files().iter().any(|file| {
-        let Some(path) = file.name().strip_prefix(b"usr/lib/modules/") else {
-            return false;
-        };
-        let mut parts = path.split(|&byte| byte == b'/');
-        let is_module = |name: &[u8]| name.windows(3).any(|part| part == b".ko");
-        parts
-            .next()
+        str::from_utf8(file.name())
+            .ok()
+            .and_then(module_release)
             .is_some_and(|release| releases.contains(release))
-            && parts.next_back().is_some_and(is_module)
     })
 }
 
-fn kernel_releases(localdb: &Db) -> BTreeSet<Vec<u8>> {
+/// The release of the kernel that `path` is a module for, if it is one.
+pub(crate) fn module_release(path: &str) -> Option<&str> {
+    let (release, module) = path.strip_prefix("usr/lib/modules/")?.split_once('/')?;
+    let name = module.rsplit('/').next()?;
+    name.contains(".ko").then_some(release)
+}
+
+fn kernel_releases(localdb: &Db) -> BTreeSet<String> {
     let mut releases = BTreeSet::new();
     for package in localdb.pkgs() {
         let files = package.files();
         let found = files
             .files()
             .iter()
-            .filter_map(|file| kernel_release(file.name()));
-        releases.extend(found.map(<[u8]>::to_vec));
+            .filter_map(|file| kernel_release(str::from_utf8(file.name()).ok()?));
+        releases.extend(found.map(str::to_owned));
     }
     releases
 }
@@ -807,10 +810,10 @@ fn strings(list: AlpmList<&Dep>) -> Vec<String> {
 /// The release of the kernel that installs `path`, if that is the file in
 /// which a kernel names the package it came from,
 /// `usr/lib/modules/<release>/pkgbase`, which no other package has.
-fn kernel_release(path: &[u8]) -> Option<&[u8]> {
-    path.strip_prefix(b"usr/lib/modules/")
-        .and_then(|rest| rest.strip_suffix(b"/pkgbase"))
-        .filter(|release| !release.is_empty() && !release.contains(&b'/'))
+pub(crate) fn kernel_release(path: &str) -> Option<&str> {
+    path.strip_prefix("usr/lib/modules/")
+        .and_then(|rest| rest.strip_suffix("/pkgbase"))
+        .filter(|release| !release.is_empty() && !release.contains('/'))
 }
 
 /// Fails if the transaction removes a package that the plan would not name:
@@ -1113,18 +1116,18 @@ mod tests {
     #[test]
     fn a_kernel_is_known_by_the_file_naming_its_package() {
         assert_eq!(
-            kernel_release(b"usr/lib/modules/7.3.8-1-cachyos/pkgbase"),
-            Some(b"7.3.8-1-cachyos".as_slice())
+            kernel_release("usr/lib/modules/7.3.8-1-cachyos/pkgbase"),
+            Some("7.3.8-1-cachyos")
         );
         assert_eq!(
-            kernel_release(b"usr/lib/modules/7.3.8-1-cachyos/vmlinuz"),
+            kernel_release("usr/lib/modules/7.3.8-1-cachyos/vmlinuz"),
             None
         );
         assert_eq!(
-            kernel_release(b"usr/lib/modules/7.3.8-1-cachyos/extra/pkgbase"),
+            kernel_release("usr/lib/modules/7.3.8-1-cachyos/extra/pkgbase"),
             None
         );
-        assert_eq!(kernel_release(b"usr/lib/modules//pkgbase"), None);
-        assert_eq!(kernel_release(b"usr/share/doc/pkgbase"), None);
+        assert_eq!(kernel_release("usr/lib/modules//pkgbase"), None);
+        assert_eq!(kernel_release("usr/share/doc/pkgbase"), None);
     }
 }

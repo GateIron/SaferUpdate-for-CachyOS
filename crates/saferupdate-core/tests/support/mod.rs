@@ -985,7 +985,7 @@ impl RecordedReleases {
 
 #[derive(Default)]
 pub struct RecordedAur {
-    packages: Vec<AurPackage>,
+    pub packages: Vec<AurPackage>,
     down: bool,
     answers_left: Option<usize>,
 }

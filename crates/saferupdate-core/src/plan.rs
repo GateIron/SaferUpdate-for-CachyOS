@@ -67,6 +67,10 @@ pub struct Plan {
     /// read.
     #[serde(default)]
     warnings: Vec<String>,
+    /// The kernels that install with a module built here, and what needs
+    /// them, by name.
+    #[serde(skip)]
+    needing_kernels: BTreeSet<String>,
 }
 
 fn format_version_schema(_: &mut SchemaGenerator) -> Schema {
@@ -104,7 +108,47 @@ impl Plan {
             sets: Vec::new(),
             news,
             warnings: Vec::new(),
+            needing_kernels: BTreeSet::new(),
         }
+    }
+
+    pub(crate) fn with_needing_kernels(mut self, names: BTreeSet<String>) -> Self {
+        self.needing_kernels = names;
+        self
+    }
+
+    pub(crate) fn needing_kernels(&self) -> &BTreeSet<String> {
+        &self.needing_kernels
+    }
+
+    /// This plan in two: all but the packages in `later`, which wait for
+    /// `module`, and then those, with what goes for them. What builds here is
+    /// in both.
+    pub(crate) fn split(&self, later: &BTreeSet<String>, module: &str) -> (Self, Self) {
+        let is_later = |name: &String| later.contains(name);
+        let mut first = self.clone();
+        for entry in &mut first.packages {
+            if entry.status == Status::Install && is_later(&entry.package.name) {
+                let waits_for = module.to_owned();
+                entry.status = Status::Hold {
+                    reason: HoldReason::NeedsModule { waits_for },
+                };
+            }
+        }
+        let goes_later = |removal: &Removal| match &removal.because {
+            InTheWay::Conflict { with } => is_later(with),
+            InTheWay::Obsolete { .. } => false,
+        };
+        first.archived.retain(|entry| !is_later(&entry.build.name));
+        first.removals.retain(|removal| !goes_later(removal));
+        let mut last = self.clone();
+        last.packages
+            .retain(|entry| entry.status != Status::Install || is_later(&entry.package.name));
+        last.archived.retain(|entry| is_later(&entry.build.name));
+        last.removals.retain(goes_later);
+        last.foreign
+            .retain(|entry| entry.update.origin == Origin::Aur);
+        (first, last)
     }
 
     pub(crate) fn with_upcoming(mut self, upcoming: Vec<Upcoming>) -> Self {
@@ -742,6 +786,17 @@ pub enum HoldReason {
         /// The dependency, as the build it keeps states it.
         dependency: String,
     },
+    /// It is a kernel, and an installed package that no repository has gives
+    /// it a module, of which there is no build for the new kernel yet.
+    NeedsModule {
+        /// The package with the module.
+        waits_for: String,
+    },
+    /// It could not be built for the kernel it has a module for.
+    BuildFailed {
+        /// When it is tried again, in seconds since the Unix epoch.
+        again: i64,
+    },
     /// Every other package is built on one that waits.
     EverythingWaits {
         /// The package it waits for.
@@ -899,6 +954,7 @@ impl HoldReason {
             | Self::SameGroup { waits_for, .. }
             | Self::DependsOnHeld { waits_for, .. }
             | Self::NeededByHeld { waits_for, .. }
+            | Self::NeedsModule { waits_for }
             | Self::EverythingWaits { waits_for }
             | Self::BuildNeedsHeld { waits_for, .. } => Some(waits_for),
             _ => None,
@@ -1107,6 +1163,17 @@ impl fmt::Display for HoldReason {
             } => write!(
                 f,
                 "{waits_for} waits, and the build it keeps needs {dependency}"
+            ),
+            Self::NeedsModule { waits_for } => {
+                write!(
+                    f,
+                    "{waits_for} has a module for it that is not built for this version"
+                )
+            }
+            Self::BuildFailed { again } => write!(
+                f,
+                "it could not be built; it is tried again from {}",
+                Moment(*again)
             ),
             Self::EverythingWaits { waits_for } => {
                 write!(f, "everything is built on {waits_for}, which waits")
@@ -1392,27 +1459,46 @@ pub enum Rebuild {
         /// The version installed, or installing.
         to: String,
     },
+    /// It has modules built for the installed build of a kernel that is
+    /// replaced.
+    Kernel {
+        /// The kernel's package, such as `linux`.
+        package: String,
+        /// The version that installs.
+        version: String,
+    },
 }
 
 impl Rebuild {
     /// The package whose new build it is built again for, when one is: the
-    /// library that drops what it links, or the language's new version.
+    /// library that drops what it links, the language's new version, or the
+    /// kernel.
     #[must_use]
     pub fn built_for(&self) -> Option<&str> {
         match self {
             Self::Dropped { library, .. } => Some(library),
-            Self::Language { package, .. } => Some(package),
+            Self::Language { package, .. } | Self::Kernel { package, .. } => Some(package),
             Self::Unresolved { .. } => None,
         }
     }
 
-    /// What it is built again to cure, as a key: the soname, or the
-    /// language's directory.
+    /// What it is built again to cure, as a key: the soname, the language's
+    /// directory, or the kernel.
     #[must_use]
     pub fn cause(&self) -> String {
         match self {
             Self::Dropped { soname, .. } | Self::Unresolved { soname } => soname.clone(),
             Self::Language { package, from, .. } => format!("{package} {from}"),
+            Self::Kernel { package, version } => format!("{package} {version}"),
+        }
+    }
+
+    /// The kernel it has modules for, when it is built again for that.
+    #[must_use]
+    pub fn kernel(&self) -> Option<&str> {
+        match self {
+            Self::Kernel { package, .. } => Some(package),
+            _ => None,
         }
     }
 
@@ -1438,6 +1524,9 @@ impl fmt::Display for Rebuild {
             } => write!(f, "the new {library} drops {soname}"),
             Self::Unresolved { soname } => write!(f, "nothing installed provides {soname}"),
             Self::Language { package, from, to } => write!(f, "{package} {to} replaces {from}"),
+            Self::Kernel { package, version } => {
+                write!(f, "it has a module for {package}, and {version} installs")
+            }
         }
     }
 }

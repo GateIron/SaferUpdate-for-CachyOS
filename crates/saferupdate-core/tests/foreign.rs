@@ -11,14 +11,16 @@ mod support;
 use saferupdate_core::plan::{
     Built, Change, ForeignChange, HoldReason, KeptFor, Missing, Need, Plan, Rebuild, Status,
 };
-use saferupdate_core::planner::Local;
+use saferupdate_core::planner::{Local, Pick};
 use saferupdate_core::record::Held;
 use saferupdate_core::rules::Rules;
-use saferupdate_core::sources::{Seen, Waiting};
+use saferupdate_core::sources::{FailedBuild, Seen, Waiting};
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::process::Command;
-use support::{CREATED, MAINTAINER, Machine, Recorded, days_ago, foreign, holds, installs, pkg};
+use support::{
+    CREATED, MAINTAINER, Machine, Pkg, Recorded, days_ago, foreign, holds, installs, pkg,
+};
 
 const AUR_INFO: &str = include_str!("fixtures/aur-info.json");
 
@@ -454,6 +456,106 @@ fn a_package_declaring_a_dropped_soname_holds_the_library_while_the_aur_is_down(
     );
 }
 
+/// A kernel with an update, and `module`, which no repository has.
+fn kernel_with(module: Pkg) -> Machine {
+    let new = pkg("linux", "7.4-1").without_files().built(days_ago(60));
+    Machine::new()
+        .installed([pkg("linux", "7.3-1").kernel(), module])
+        .repo("core", [new])
+}
+
+fn network_module() -> Pkg {
+    pkg("r8168", "8.055-1").module("7.3-1-linux")
+}
+
+#[test]
+fn a_module_is_built_again_with_the_kernel_it_is_for() {
+    let mut recorded = Recorded::new().in_aur("r8168", "8.055-1", &["linux"], &[]);
+
+    let plan = kernel_with(network_module()).plan_with(&Rules::default(), &mut recorded);
+
+    installs(&plan, "linux");
+    let module = foreign(&plan, "r8168");
+    assert_eq!(module.status, Status::Install);
+    assert_eq!(
+        module.update.rebuild,
+        Some(Rebuild::Kernel {
+            package: "linux".to_owned(),
+            version: "7.4-1".to_owned(),
+        })
+    );
+    assert_eq!(plan.sets()[0].packages, ["linux", "r8168"]);
+}
+
+#[test]
+fn a_kernel_waits_for_a_module_not_built_again_unless_picked() {
+    let rules = Rules::default();
+    let in_aur = |needs| Recorded::new().in_aur("r8168", "8.055-1", needs, &[]);
+    let failed = |hours_ago: i64| {
+        let mut local = Local::default();
+        let answer = &in_aur(&[]).aur.packages[0];
+        let seen = Seen {
+            failed: Some(FailedBuild {
+                version: "8.055-1".to_owned(),
+                cause: "linux 7.4-1".to_owned(),
+                at: CREATED - hours_ago * 3_600,
+            }),
+            ..Seen::of(answer, "8.055-1")
+        };
+        local.maintainers.packages.insert("r8168".to_owned(), seen);
+        local
+    };
+    let with_dkms = pkg("r8168", "8.055-1");
+    for (waits, module, mut recorded, local) in [
+        (true, network_module(), Recorded::new(), Local::default()),
+        (
+            true,
+            network_module(),
+            Recorded::new().aur_down(),
+            Local::default(),
+        ),
+        (
+            true,
+            network_module(),
+            in_aur(&["libnowhere"]),
+            Local::default(),
+        ),
+        (true, network_module(), in_aur(&[]), failed(3)),
+        (false, network_module(), in_aur(&[]), failed(24)),
+        (false, with_dkms, Recorded::new(), Local::default()),
+    ] {
+        let machine = kernel_with(module);
+        let plan = machine.plan_settled(&rules, &mut recorded, &mut local.clone());
+        if !waits {
+            installs(&plan, "linux");
+            continue;
+        }
+        let waits_for = "r8168".to_owned();
+        assert_eq!(
+            holds(&plan, "linux"),
+            &HoldReason::NeedsModule { waits_for }
+        );
+        let picking = &plan.package("linux").unwrap().picking;
+        assert!(
+            picking.may_be_picked && picking.needs.is_empty(),
+            "{picking:?}"
+        );
+
+        let mut picked = Local {
+            picks: Some(vec![Pick {
+                name: "linux".to_owned(),
+                version: "7.4-1".to_owned(),
+                told_waits: true,
+                provider: None,
+            }]),
+            ..local
+        };
+        let plan = machine.plan_settled(&rules, &mut recorded, &mut picked);
+        installs(&plan, "linux");
+        assert_eq!(plan.foreign_installs().count(), 0);
+    }
+}
+
 /// libfoo 2 installed, with nothing offered, and `app` from the AUR still
 /// linking libfoo 1: the state a rebuild that failed leaves.
 fn libfoo_gone_already() -> Machine {
@@ -496,6 +598,7 @@ fn a_rebuild_that_did_not_cure_it_is_not_tried_again() {
             comaintainers: BTreeSet::new(),
             version: "1.0-1".to_owned(),
             rebuilt: Some("libfoo.so.1".to_owned()),
+            failed: None,
             changed: None,
             probation: None,
             record_lost: None,
@@ -1025,6 +1128,7 @@ fn seen(maintainer: Option<&str>, version: &str) -> Local {
             comaintainers: BTreeSet::new(),
             version: version.to_owned(),
             rebuilt: None,
+            failed: None,
             changed: None,
             probation: None,
             record_lost: None,
@@ -1484,6 +1588,7 @@ fn a_package_no_longer_installed_leaves_the_record() {
             comaintainers: BTreeSet::new(),
             version: "1-1".to_owned(),
             rebuilt: None,
+            failed: None,
             changed: None,
             probation: None,
             record_lost: None,

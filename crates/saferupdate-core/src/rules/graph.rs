@@ -111,8 +111,9 @@ impl<'a> Graph<'a> {
     }
 
     /// Holds each kernel with an installed module built for the build of it
-    /// installed now, until the module has a new build too. A module from the
-    /// AUR holds none, as it is built again here.
+    /// installed now, until the module has a new build too. One no repository
+    /// has holds none here: what is to be built again is found with the
+    /// updates from the AUR.
     fn hold_for_modules(&self, holds: &mut BTreeMap<String, HoldReason>) {
         for (module, build) in &self.kept_modules {
             if module.foreign {
@@ -129,6 +130,12 @@ impl<'a> Graph<'a> {
                 }
             }
         }
+    }
+
+    /// Whether an installed package that no repository has gives a kernel a
+    /// module. It need not say which kernel it needs.
+    pub(super) fn has_foreign_module(&self) -> bool {
+        self.kept_modules.iter().any(|(module, _)| module.foreign)
     }
 
     /// The installed builds with modules of an installed kernel.

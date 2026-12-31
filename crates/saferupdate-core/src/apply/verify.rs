@@ -120,6 +120,13 @@ impl Expected {
         Self { installs, removes }
     }
 
+    /// This and `other`, in one transaction.
+    pub(super) fn with(mut self, other: Self) -> Self {
+        self.installs.extend(other.installs);
+        self.removes.extend(other.removes);
+        self
+    }
+
     pub(super) fn is_empty(&self) -> bool {
         self.installs.is_empty() && self.removes.is_empty()
     }

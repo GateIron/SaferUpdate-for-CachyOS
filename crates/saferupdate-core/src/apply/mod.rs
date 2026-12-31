@@ -24,6 +24,7 @@ mod inhibit;
 mod interrupted;
 mod itself;
 mod keep;
+mod kernel;
 mod links;
 mod mirrors;
 mod preflight;
@@ -61,6 +62,7 @@ use cancel::{Stopped, watch};
 use handle::{Handle, Shared, Transaction, lock};
 use inhibit::Inhibitor;
 use interrupted::{Boot, FileId, Found, Installing, Lock};
+use kernel::{KernelTree, Parted, Parts};
 use mirrors::{Candidate, Pace};
 use pacmanconf::Config;
 use preflight::Room;
@@ -68,7 +70,7 @@ use progress::Reporter;
 use rustix::fs::{FlockOperation, flock};
 use rustix::process::{Pid, Signal, kill_process_group};
 use sizes::Sizes;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs::{self, File};
 use std::io::{self, BufRead, Read, Seek, SeekFrom};
@@ -184,6 +186,12 @@ impl Target {
 
     fn build_root(&self) -> PathBuf {
         self.state_dir.join("build")
+    }
+
+    /// Where the files of a kernel are while modules are built for it before
+    /// it installs.
+    fn kernel_files(&self) -> PathBuf {
+        self.state_dir.join("kernel")
     }
 
     /// Where what changed in each source package's build is kept, by its
@@ -670,6 +678,9 @@ struct Run<'u> {
     running_kernel: Option<String>,
     /// What builds the updates from the AUR, or what is missing for it.
     builder: Result<Builder, Missing>,
+    /// The kernels that cannot install with the modules they need, by name,
+    /// and why.
+    stopped: BTreeMap<String, HoldReason>,
     /// The updates from the AUR that waited once the run found them changed
     /// there, or one they need not built.
     late_holds: Vec<Held>,
@@ -697,6 +708,7 @@ impl<'u> Run<'u> {
             log: None,
             running_kernel: None,
             builder: Err(Missing::Account),
+            stopped: BTreeMap::new(),
             late_holds: Vec::new(),
             reviews: Vec::new(),
             removed_before: Vec::new(),
@@ -783,6 +795,7 @@ impl<'u> Run<'u> {
             maintainers: Maintainers::load(&target.maintainers()),
             first_offered: FirstOffered::load(&target.first_offered()),
             acknowledged: Acknowledged::load(&target.acknowledged()).ids(),
+            stopped: self.stopped.clone(),
             unbuildable: self
                 .builder
                 .as_ref()
@@ -910,25 +923,27 @@ impl<'u> Run<'u> {
             return Ok(outcome);
         }
         self.preflight(&config).map_err(Error::Refused)?;
-        let (plan, expected) = self.plan_what_starts(&config, &mut sources)?;
+        let (plan, parts) = self.plan_what_starts(&config, &mut sources)?;
         for why in &self.left_out {
             self.report(Progress::Warning(why.clone()));
         }
         lock(&self.shared).errors.append(&mut self.left_out);
-        let builds: Vec<String> = plan.builds().map(|update| update.name.clone()).collect();
-        if expected.is_empty() && builds.is_empty() {
+        let builds = plan.builds().next().is_some();
+        let first = parts.as_ref().map_or(&plan, |parts| &parts.first);
+        let expected = Expected::of(first);
+        if expected.is_empty() && !builds {
             return Ok(Outcome::NothingToInstall);
         }
         if !expected.is_empty() {
-            self.install(&config, &plan, expected)?;
+            self.install(&config, first, expected, (&[], &[]))?;
             if let Err(error) = self.prune_kept(&config) {
                 self.report(Progress::Warning(chain(&error)));
             }
         }
         // A cancel is not checked for here: `build_all` heeds it before each
         // build. A rebuild left undone is found again at the next check.
-        if !builds.is_empty() {
-            self.build_all(&config, &plan, sources.aur)?;
+        if builds {
+            self.build_all(&config, &plan, parts.as_deref(), sources.aur)?;
         }
         Ok(Outcome::Installed)
     }
@@ -936,19 +951,20 @@ impl<'u> Run<'u> {
     /// Plans, and downloads what the plan installs, until all of it, and
     /// what it leaves, would find its libraries once installed: what a
     /// package needs and does not say is found from its files, and the next
-    /// plan knows.
+    /// plan knows. With the plan come the parts it installs in, if it does not
+    /// install as one.
     fn plan_what_starts(
         &mut self,
         config: &Config,
         sources: &mut Sources<'_>,
-    ) -> Result<(Plan, Expected), Error> {
+    ) -> Result<(Plan, Option<Box<Parts>>), Error> {
         let path = self.target.learned();
         let mut lacked = Vec::new();
         for _ in 0..MAX_PLANS {
             let plan = self.plan(config, sources.reborrow())?;
             let expected = Expected::of(&plan);
             if expected.is_empty() {
-                return Ok((plan, expected));
+                return Ok((plan, None));
             }
             let downloads = self.download(config, &plan, &expected)?;
             self.stop_if_asked()?;
@@ -956,7 +972,12 @@ impl<'u> Run<'u> {
             lacked = self.lacked(config, &plan, &downloads)?;
             self.stop_if_asked()?;
             if lacked.is_empty() {
-                return Ok((plan, expected));
+                match self.part(config, &plan, &downloads)? {
+                    Parted::Whole => return Ok((plan, None)),
+                    Parted::InTwo(parts) => return Ok((plan, Some(parts))),
+                    Parted::Never(waits) => self.stopped.extend(waits),
+                }
+                continue;
             }
             let mut learned = Learned::load(&path);
             if !learned.add(lacked.iter().map(|lacked| lacked.learned.clone())) {
@@ -1007,7 +1028,13 @@ impl<'u> Run<'u> {
     /// it needs, then removes what only building them needed. One whose
     /// build in the AUR is not the one planned, or that needs one not
     /// built, waits.
-    fn build_all(&mut self, config: &Config, plan: &Plan, aur: &mut dyn Aur) -> Result<(), Error> {
+    fn build_all(
+        &mut self,
+        config: &Config,
+        plan: &Plan,
+        parts: Option<&Parts>,
+        aur: &mut dyn Aur,
+    ) -> Result<(), Error> {
         let Ok(builder) = self.builder.clone() else {
             return Ok(());
         };
@@ -1017,66 +1044,28 @@ impl<'u> Run<'u> {
             log: log.clone(),
             source,
         })?;
+        let mut builds = Builds {
+            config,
+            builder,
+            log,
+            errors: Vec::new(),
+            undone: Vec::new(),
+        };
         let order = build_order(plan.builds().collect());
-        let mut errors = Vec::new();
-        let mut undone: Vec<&ForeignUpdate> = Vec::new();
-        let mut built: BTreeSet<&str> = BTreeSet::new();
-        for update in &order {
-            if self.cancel.is_requested() {
-                undone.push(update);
-                continue;
-            }
-            if built.contains(update.base.as_str()) {
-                continue;
-            }
-            let base: Vec<&ForeignUpdate> = order
-                .iter()
-                .copied()
-                .filter(|other| other.base == update.base)
-                .collect();
-            let needs_undone = base
-                .iter()
-                .flat_map(|update| update.needs())
-                .find_map(|need| {
-                    let name = Depend::new(need.as_str()).name().to_owned();
-                    undone
-                        .iter()
-                        .find(|undone| undone.name == name)
-                        .map(|undone| HoldReason::BuildNeedsHeld {
-                            waits_for: undone.name.clone(),
-                            dependency: need.clone(),
-                        })
-                });
-            let reason = needs_undone;
-            let result = match reason {
-                Some(reason) => Err(Some(reason)),
-                None => self
-                    .build_base(config, plan, &builder, &base, &log, &mut *aur)
-                    .map_err(|error| match error {
-                        BuildError::Held(reason) => Some(reason),
-                        BuildError::Failed(error) => {
-                            errors.push(error);
-                            None
-                        }
-                    }),
-            };
-            built.insert(&update.base);
-            if let Err(reason) = result {
-                undone.extend(base.iter().copied());
-                if let Some(reason) = reason {
-                    self.late_holds.extend(base.iter().map(|update| Held {
-                        name: update.name.clone(),
-                        version: update.version.clone(),
-                        reason: reason.clone(),
-                    }));
-                }
+        match parts {
+            None => self.build_each(&mut builds, plan, &order, aur),
+            Some(parts) => {
+                let [first, modules, last] = parts.phases(order);
+                self.build_each(&mut builds, plan, &first, aur);
+                self.build_modules(&mut builds, parts, &modules, aur);
+                self.build_each(&mut builds, plan, &last, aur);
             }
         }
-        self.remove_build_only(config, plan, &undone);
+        self.remove_build_only(config, plan, &builds.undone);
         if self.cancel.is_requested() {
             return Err(Error::Cancelled);
         }
-        let mut errors = errors.into_iter();
+        let mut errors = builds.errors.into_iter();
         match errors.next() {
             Some(first) => {
                 lock(&self.shared)
@@ -1088,24 +1077,62 @@ impl<'u> Run<'u> {
         }
     }
 
-    fn build_base(
+    /// Builds and installs the updates in `order`, each as soon as it is
+    /// built.
+    fn build_each<'p>(
         &mut self,
-        config: &Config,
+        builds: &mut Builds<'p>,
         plan: &Plan,
-        builder: &Builder,
-        base: &[&ForeignUpdate],
-        log: &Path,
+        order: &[&'p ForeignUpdate],
         aur: &mut dyn Aur,
-    ) -> Result<(), BuildError> {
+    ) {
+        for base in kernel::bases(order) {
+            if self.cancel.is_requested() {
+                builds.undone.extend(base);
+                continue;
+            }
+            let result = match builds.needs_undone(&base) {
+                Some(reason) => Err(BuildError::Held(reason)),
+                None => self
+                    .build_base(builds, &base, None, &mut *aur)
+                    .and_then(|made| {
+                        self.install_built(builds.config, plan, &base, &made.packages)
+                            .and_then(|()| self.note_built(&base, &made))
+                            .map_err(BuildError::Failed)
+                    }),
+            };
+            match result {
+                Ok(()) => continue,
+                Err(BuildError::Held(reason)) => {
+                    self.late_holds.extend(base.iter().map(|update| Held {
+                        name: update.name.clone(),
+                        version: update.version.clone(),
+                        reason: reason.clone(),
+                    }));
+                }
+                Err(BuildError::Failed(error)) => builds.errors.push(error),
+            }
+            builds.undone.extend(base);
+        }
+    }
+
+    /// Builds the packages of `base`, against a kernel not installed yet if
+    /// `tree` has its files.
+    fn build_base(
+        &self,
+        builds: &Builds<'_>,
+        base: &[&ForeignUpdate],
+        tree: Option<&KernelTree>,
+        aur: &mut dyn Aur,
+    ) -> Result<Made, BuildError> {
         let first = base[0];
         let changes_dir = self.target.changes(&first.base);
-        let state = |source| {
+        fs::create_dir_all(&changes_dir).map_err(|source| {
             BuildError::Failed(Error::State {
                 path: changes_dir.clone(),
                 source,
             })
-        };
-        fs::create_dir_all(&changes_dir).map_err(state)?;
+        })?;
         let last = fs::read_to_string(changes_dir.join("built")).ok();
         let changes = changes_dir.join(format!("{}.diff", first.version));
         let planned: Vec<(&str, &str)> = base
@@ -1119,23 +1146,39 @@ impl<'u> Run<'u> {
                 now: format!("the AUR could not be read again before building: {unavailable}"),
             }),
         };
-        let made = builder
+        let made = builds
+            .builder
             .build(
                 first,
                 &planned,
                 last.as_deref().map(str::trim),
                 &changes,
-                log,
+                &builds.log,
+                tree,
                 &mut recheck,
             )
             .map_err(BuildError::Failed)?;
-        let (packages, commit) = match made {
-            aur::Build::Made { packages, commit } => (packages, commit),
-            aur::Build::Held(reason) => return Err(BuildError::Held(reason)),
-        };
-        self.install_built(config, plan, base, &packages)
-            .map_err(BuildError::Failed)?;
-        fs::write(changes_dir.join("built"), format!("{commit}\n")).map_err(state)?;
+        match made {
+            aur::Build::Made { packages, commit } => Ok(Made {
+                packages,
+                commit,
+                changes,
+            }),
+            aur::Build::Held(reason) => Err(BuildError::Held(reason)),
+        }
+    }
+
+    /// Notes what was built for `base`, once it has installed: for the next
+    /// build to be shown against, for the next plan, and for a person to
+    /// review.
+    fn note_built(&mut self, base: &[&ForeignUpdate], made: &Made) -> Result<(), Error> {
+        let changes_dir = self.target.changes(&base[0].base);
+        fs::write(changes_dir.join("built"), format!("{}\n", made.commit)).map_err(|source| {
+            Error::State {
+                path: changes_dir,
+                source,
+            }
+        })?;
         let path = self.target.maintainers();
         let mut maintainers = Maintainers::load(&path);
         for update in base {
@@ -1153,6 +1196,7 @@ impl<'u> Run<'u> {
                     comaintainers: update.comaintainers.clone(),
                     version: update.version.clone(),
                     rebuilt: update.rebuild.as_ref().map(Rebuild::cause),
+                    failed: None,
                     changed: None,
                     probation,
                     record_lost: None,
@@ -1161,7 +1205,7 @@ impl<'u> Run<'u> {
             self.reviews.push(Review {
                 name: update.name.clone(),
                 version: update.version.clone(),
-                changes: changes.clone(),
+                changes: made.changes.clone(),
             });
         }
         // Unkept, each is seen afresh at the next check, in its new version.
@@ -1466,12 +1510,20 @@ impl<'u> Run<'u> {
     /// Installs the plan with libalpm on the system's databases, after
     /// making the private copy's sync databases the system's. Keyrings go
     /// first, on their own, so that packages signed with a new key check.
-    fn install(&self, config: &Config, plan: &Plan, mut expected: Expected) -> Result<(), Error> {
+    /// The updates `built`, from the files with them, install in the same
+    /// transaction as the rest.
+    fn install(
+        &self,
+        config: &Config,
+        plan: &Plan,
+        mut expected: Expected,
+        built: (&[&ForeignUpdate], &[PathBuf]),
+    ) -> Result<(), Error> {
         let mut swap = Swap {
             seeded: self.seed_databases(config)?,
             replaced: None,
         };
-        let result = self.install_seeded(config, plan, &mut expected, &mut swap);
+        let result = self.install_seeded(config, plan, &mut expected, built, &mut swap);
         // What a transaction did not put back under its lock was seeded
         // before any transaction held one.
         if result.is_err() && swap.is_pending() && !lock(&self.shared).installing {
@@ -1528,6 +1580,7 @@ impl<'u> Run<'u> {
         config: &Config,
         plan: &Plan,
         expected: &mut Expected,
+        (updates, files): (&[&ForeignUpdate], &[PathBuf]),
         swap: &mut Swap,
     ) -> Result<(), Error> {
         let mut handle = Handle::open(config, Path::new(&config.db_path), &self.shared)?;
@@ -1571,7 +1624,10 @@ impl<'u> Run<'u> {
             &mut transaction,
             swap,
             (expected, &added),
-            |transaction| transaction.add_plan(plan, &archived),
+            |transaction| {
+                transaction.add_plan(plan, &archived)?;
+                transaction.add_built(updates.iter().map(|update| update.name.as_str()), files)
+            },
         )?;
         if let Err(error) = transaction.mark_dependencies(&added) {
             self.report(Progress::Warning(format!(
@@ -1969,6 +2025,42 @@ impl<'u> Run<'u> {
             reviews: self.reviews.clone(),
         }
     }
+}
+
+/// The building of a plan's updates from the AUR.
+struct Builds<'u> {
+    config: &'u Config,
+    builder: Builder,
+    /// Where what the builds say is kept.
+    log: PathBuf,
+    errors: Vec<Error>,
+    /// The updates that did not install.
+    undone: Vec<&'u ForeignUpdate>,
+}
+
+impl Builds<'_> {
+    /// Why the updates of `base` wait, when they need one that did not
+    /// install.
+    fn needs_undone(&self, base: &[&ForeignUpdate]) -> Option<HoldReason> {
+        base.iter()
+            .flat_map(|update| update.needs())
+            .find_map(|need| {
+                let need_name = Depend::new(need.as_str()).name().to_owned();
+                let undone = self.undone.iter().find(|undone| undone.name == need_name)?;
+                Some(HoldReason::BuildNeedsHeld {
+                    waits_for: undone.name.clone(),
+                    dependency: need.clone(),
+                })
+            })
+    }
+}
+
+/// What a build made: its packages, the commit built, and where its changes
+/// are kept.
+struct Made {
+    packages: Vec<PathBuf>,
+    commit: String,
+    changes: PathBuf,
 }
 
 enum BuildError {

@@ -934,8 +934,8 @@ impl<'w, E: Fn(&mut BTreeMap<String, HoldReason>, &Keeps<'_>)> Walk<'w, E> {
 /// Whether an older build of `members`, built from the same source, might leave
 /// a module that does not load, with nothing to say so. Arch's modules, such as
 /// `nvidia-open`, are each built for one build of its kernel and need it at no
-/// version. So it is for a kernel with such a module installed, and for such a
-/// module.
+/// version. So it is for a kernel with such a module installed, for such a
+/// module, and for any kernel while a package from no repository has a module.
 fn parts_a_module(graph: &Graph<'_>, members: &[&Node<'_>]) -> bool {
     let mut kernels = members
         .iter()
@@ -943,6 +943,9 @@ fn parts_a_module(graph: &Graph<'_>, members: &[&Node<'_>]) -> bool {
         .peekable();
     if kernels.peek().is_none() {
         return members.iter().any(|member| member.offer().modules);
+    }
+    if graph.has_foreign_module() {
+        return true;
     }
     kernels.any(|kernel| {
         let mut modules = graph.installed_modules();

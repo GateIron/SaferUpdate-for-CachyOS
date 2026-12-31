@@ -253,6 +253,9 @@ pub struct Satisfiers {
 pub struct Local {
     /// The news items acknowledged, which hold nothing.
     pub acknowledged: BTreeSet<String>,
+    /// The kernels this run found it cannot install, by name, and why: they
+    /// wait whatever a person picked.
+    pub stopped: BTreeMap<String, HoldReason>,
     /// Why foreign updates cannot be built here, when they cannot.
     pub unbuildable: Option<HoldReason>,
     /// Who maintains each foreign package, which planning brings up to date.
@@ -375,7 +378,15 @@ pub fn plan(
     };
     local.left_out = left_out;
     local.worth_keeping = worth_keeping;
+    let kernels: BTreeSet<&str> = settled
+        .foreign
+        .iter()
+        .filter(|entry| entry.status == Status::Install)
+        .filter_map(|entry| entry.update.rebuild.as_ref()?.kernel())
+        .collect();
+    let needing_kernels = rules::needing(&graph, &found.updates, &kernels);
     let (mut plan, more) = settled.into_plan(&offers, &news, created)?;
+    plan = plan.with_needing_kernels(needing_kernels);
     if let Some((picking, sets)) = picking {
         plan = plan.with_picking(picking, sets);
     }
@@ -419,6 +430,19 @@ impl Choice {
         match self {
             Self::Recommended | Self::Everything => BTreeSet::new(),
             Self::Trying(providers) | Self::Picked { providers, .. } => providers.clone(),
+        }
+    }
+
+    /// Whether a kernel installs without the module `package` has for it. Only
+    /// a person has one do so, by picking the kernel while the package waits:
+    /// nobody may ever build that again.
+    fn leaves_module(&self, package: &str) -> bool {
+        match self {
+            Self::Recommended | Self::Trying(_) => false,
+            Self::Everything => true,
+            Self::Picked { rest, .. } => rest
+                .get(package)
+                .is_some_and(|reason| *reason != HoldReason::NotPicked),
         }
     }
 }
@@ -517,6 +541,14 @@ impl<M: PackageManager> Planning<'_, '_, M> {
         let updates = &self.found.updates;
         let mut held = self.found.held.clone();
         held.extend(ignored(self.offers, self.manager));
+        for (kernel, reason) in &self.local.stopped {
+            held.entry(kernel.clone()).or_insert_with(|| reason.clone());
+        }
+        if let Choice::Recommended | Choice::Trying(_) = choice {
+            for (kernel, reason) in &self.found.kernels {
+                held.entry(kernel.clone()).or_insert_with(|| reason.clone());
+            }
+        }
         if let Choice::Picked { rest, .. } = choice {
             for (name, reason) in rest {
                 held.entry(name.clone()).or_insert_with(|| reason.clone());
@@ -555,7 +587,7 @@ impl<M: PackageManager> Planning<'_, '_, M> {
                         self.news,
                         choice.deciding().ties(),
                     );
-                    let unbuilt = unbuilt(&foreign, &resolution.holds);
+                    let unbuilt = unbuilt(&foreign, &resolution.holds, choice);
                     if unmet.is_empty() && unbuilt.is_none() && !resolution.may_unfit(&decisions) {
                         // What only a foreign update that waits needed is not
                         // added.
@@ -573,15 +605,11 @@ impl<M: PackageManager> Planning<'_, '_, M> {
                     }
                     held.clone_from(&resolution.holds);
                     held.extend(unmet);
-                    if let Some((library, soname, waits_for)) = unbuilt {
-                        assumed.remove(soname);
-                        held.insert(
-                            library.to_owned(),
-                            HoldReason::NeededByHeld {
-                                waits_for: waits_for.to_owned(),
-                                dependency: soname.to_owned(),
-                            },
-                        );
+                    if let Some((package, reason)) = unbuilt {
+                        if let HoldReason::NeededByHeld { dependency, .. } = &reason {
+                            assumed.remove(dependency);
+                        }
+                        held.insert(package, reason);
                     }
                 }
                 Attempt::Refused(problems) => {
@@ -1151,27 +1179,39 @@ fn with_sets(waits: &BTreeMap<String, HoldReason>, sets: &[Set]) -> BTreeMap<Str
     all
 }
 
-/// A library that installs and drops a soname of its own, the soname, and the
-/// foreign package that needs it and cannot be built again.
-fn unbuilt<'e>(
-    foreign: &'e [ForeignEntry],
+/// A package that installs and would leave a foreign one that cannot be built
+/// again without what it needs, by name, and why it waits: a library that drops
+/// a soname, or a kernel.
+fn unbuilt(
+    foreign: &[ForeignEntry],
     holds: &BTreeMap<String, HoldReason>,
-) -> Option<(&'e str, &'e str, &'e str)> {
-    foreign.iter().find_map(|entry| {
-        let (Status::Hold { .. }, Some(rebuild)) = (&entry.status, &entry.update.rebuild) else {
-            return None;
-        };
-        match rebuild {
-            Rebuild::Dropped {
-                library, soname, ..
-            } if !holds.contains_key(library) => Some((
-                library.as_str(),
-                soname.as_str(),
-                entry.update.name.as_str(),
-            )),
-            _ => None,
-        }
-    })
+    choice: &Choice,
+) -> Option<(String, HoldReason)> {
+    foreign
+        .iter()
+        .find_map(|ForeignEntry { update, status, .. }| {
+            if *status == Status::Install {
+                return None;
+            }
+            let waits_for = update.name.clone();
+            let (package, reason) = match update.rebuild.as_ref()? {
+                Rebuild::Dropped {
+                    library, soname, ..
+                } => {
+                    let dependency = soname.clone();
+                    let reason = HoldReason::NeededByHeld {
+                        waits_for,
+                        dependency,
+                    };
+                    (library, reason)
+                }
+                Rebuild::Kernel { package, .. } if !choice.leaves_module(&waits_for) => {
+                    (package, HoldReason::NeedsModule { waits_for })
+                }
+                _ => return None,
+            };
+            (!holds.contains_key(package)).then(|| (package.clone(), reason))
+        })
 }
 
 /// The unread news that asks for manual steps, and a warning if it could not
@@ -1196,8 +1236,9 @@ fn unread_news(
     rules.unread_news(sources.news, now, &local.acknowledged, &packages)
 }
 
-/// The foreign updates, without the rebuilds for libraries that wait. One the
-/// AUR has newer stays as an update.
+/// The foreign updates, without the rebuilds for what waits. One the AUR has
+/// newer stays as an update, and one a kernel waits for stays to say why it
+/// waits itself.
 fn without_needless_rebuilds(
     entries: Vec<ForeignEntry>,
     holds: &BTreeMap<String, HoldReason>,
@@ -1205,13 +1246,15 @@ fn without_needless_rebuilds(
     entries
         .into_iter()
         .filter_map(|mut entry| {
-            let library_waits = entry
-                .update
-                .rebuild
-                .as_ref()
-                .and_then(Rebuild::built_for)
-                .is_some_and(|package| holds.contains_key(package));
-            if library_waits {
+            let waits = |package: &str| holds.contains_key(package);
+            let rebuild = entry.update.rebuild.as_ref();
+            let kernel_waits_for_it = rebuild.and_then(Rebuild::kernel).is_some_and(|kernel| {
+                holds.get(kernel).and_then(HoldReason::waits_for) == Some(&entry.update.name)
+            });
+            if kernel_waits_for_it && entry.status != Status::Install {
+                return Some(entry);
+            }
+            if rebuild.and_then(Rebuild::built_for).is_some_and(waits) {
                 entry.update.rebuild = None;
                 let newer = entry.update.installed().is_some_and(|from| {
                     alpm::vercmp(entry.update.version.as_str(), from) == std::cmp::Ordering::Greater

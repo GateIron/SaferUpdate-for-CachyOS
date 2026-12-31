@@ -2319,7 +2319,7 @@ fn arch_machine(module: Pkg) -> (Machine, Kept) {
     let machine = Machine::new()
         .installed([
             pkg("linux", "7.3.8-1").kernel(),
-            module.module("7.3.8-1-linux"),
+            module,
             pkg("nvidia-utils", "620-1"),
         ])
         .repo(
@@ -2374,7 +2374,8 @@ fn no_older_build_leaves_a_module_that_may_not_load() {
     let (machine, kept) = arch_machine(
         pkg("nvidia-open", "620-1")
             .depends("linux")
-            .depends("nvidia-utils=620"),
+            .depends("nvidia-utils=620")
+            .module("7.3.8-1-linux"),
     );
     let (without_module, _) = arch_machine(pkg("firmware", "1-1"));
 

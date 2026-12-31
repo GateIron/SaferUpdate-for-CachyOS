@@ -151,6 +151,25 @@ pub(crate) fn needs(graph: &Graph<'_>, updates: &[ForeignUpdate]) -> Needs {
     needs
 }
 
+/// The updates `names`, and those that need any of them.
+pub(crate) fn needing(
+    graph: &Graph<'_>,
+    updates: &[ForeignUpdate],
+    names: &BTreeSet<&str>,
+) -> BTreeSet<String> {
+    if names.is_empty() {
+        return BTreeSet::new();
+    }
+    let needs = needs(graph, updates);
+    let needing = needs
+        .keys()
+        .filter(|name| !reached_from(name, &needs).is_disjoint(names));
+    needing
+        .cloned()
+        .chain(names.iter().map(|&name| name.to_owned()))
+        .collect()
+}
+
 /// The updates each is built on, by name, but for those that wait in `waits`:
 /// one of those would install before its time, so the programs downloaded are
 /// checked against the build kept instead.

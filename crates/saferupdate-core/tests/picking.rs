@@ -723,6 +723,7 @@ fn tool_waiting_twice() -> (Machine, Recorded, Local) {
         comaintainers: BTreeSet::new(),
         version: "1-1".to_owned(),
         rebuilt: None,
+        failed: None,
         changed: None,
         probation: Some(CREATED - 30 * DAY),
         record_lost: None,

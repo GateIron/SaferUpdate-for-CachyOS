@@ -1566,6 +1566,15 @@ fn empty_aur(sandbox: &mut Sandbox) -> tempfile::TempDir {
 /// Adds to the AUR at `aur` the git repository `name`, whose .SRCINFO says
 /// `listed` and whose PKGBUILD builds `version` running `build`.
 fn in_local_aur(aur: &Path, name: &str, listed: &str, version: &str, build: &str) {
+    let functions = format!(
+        "build() {{\n  {build}\n}}\n\
+         package() {{\n  install -Dm0644 /dev/null \"$pkgdir/usr/share/{name}/$pkgver\"\n}}\n"
+    );
+    in_local_aur_with(aur, name, listed, version, &functions);
+}
+
+/// The same, with `rest` as all of the PKGBUILD but what every one has.
+fn in_local_aur_with(aur: &Path, name: &str, listed: &str, version: &str, rest: &str) {
     let repo = aur.join(format!("{name}.git"));
     fs::create_dir(&repo).unwrap();
     let split = |version: &str| {
@@ -1577,9 +1586,7 @@ fn in_local_aur(aur: &Path, name: &str, listed: &str, version: &str, build: &str
     fs::write(
         repo.join("PKGBUILD"),
         format!(
-            "pkgname={name}\npkgver={pkgver}\npkgrel={pkgrel}\narch=(any)\nlicense=(MIT)\n\
-             build() {{\n  {build}\n}}\n\
-             package() {{\n  install -Dm0644 /dev/null \"$pkgdir/usr/share/{name}/{pkgver}\"\n}}\n"
+            "pkgname={name}\npkgver={pkgver}\npkgrel={pkgrel}\narch=(any)\nlicense=(MIT)\n{rest}"
         ),
     )
     .unwrap();
@@ -1779,6 +1786,76 @@ fn a_new_package_only_building_needed_is_removed_after() {
     assert!(at("installed helper") < at("upgraded app"), "{log:#?}");
     assert!(at("upgraded app") < at("removed helper"), "{log:#?}");
     assert_eq!(sandbox.installed("helper"), None);
+}
+
+/// A kernel with an update, and `r8168` from the AUR, which has a module for
+/// it, needs its headers to build, and packages a module for `release`.
+fn kernel_sandbox(release: &str) -> (Sandbox, Recorded, tempfile::TempDir) {
+    let kernel = |version: &str| pkg("linux", version).kernel().built(days_ago(60));
+    let headers = pkg("linux-headers", "2-1")
+        .base("linux")
+        .file("usr/lib/modules/2-1-linux/build/version", Vec::new())
+        .built(days_ago(60));
+    let mut sandbox = Machine::new()
+        .installed([
+            kernel("1-1"),
+            pkg("r8168", "1-1").module("1-1-linux"),
+            pkg("editor", "1-1"),
+        ])
+        .repo("core", [kernel("1-1"), pkg("editor", "1-1")])
+        .mirror("core", [kernel("2-1"), headers, pkg("editor", "2-1")])
+        .sandbox(&[None], &[]);
+    build_account(&sandbox);
+    let aur = empty_aur(&mut sandbox);
+    let rest = format!(
+        "makedepends=(linux-headers)\npackage() {{\n  \
+         install -Dm0644 /dev/null \"$pkgdir/usr/lib/modules/{release}/r8168.ko\"\n}}\n"
+    );
+    in_local_aur_with(aur.path(), "r8168", "1-1", "1-1", &rest);
+    let recorded = Recorded::new().in_aur("r8168", "1-1", &[], &["linux-headers"]);
+    (sandbox, recorded, aur)
+}
+
+#[test]
+#[ignore = "installs packages: root in a throwaway container only"]
+fn a_kernel_installs_only_with_the_module_built_for_it() {
+    let _serial = installing();
+    let rules = Rules::default();
+
+    let (sandbox, mut recorded, _aur) = kernel_sandbox("2-1-linux");
+    let record = update(&sandbox, &rules).run(recorded.sources());
+
+    assert_eq!(record.outcome, Outcome::Installed, "{record:#?}");
+    let log = sandbox.alpm_log();
+    let at = |event: &str| log.iter().position(|line| line.starts_with(event));
+    assert!(at("upgraded editor") < at("upgraded linux"), "{log:#?}");
+    let transaction = |event: &str| {
+        let started = |line: &&String| line.starts_with("transaction started");
+        log[..at(event).unwrap()].iter().filter(started).count()
+    };
+    assert_eq!(
+        transaction("upgraded linux"),
+        transaction("reinstalled r8168"),
+        "{log:#?}"
+    );
+    let module = sandbox.root().join("usr/lib/modules/2-1-linux/r8168.ko");
+    assert!(module.exists());
+    assert_eq!(sandbox.installed("linux-headers"), None);
+
+    // A build that finds no other kernel than the one that runs.
+    let (sandbox, mut recorded, _aur) = kernel_sandbox("1-1-linux");
+    let record = update(&sandbox, &rules).run(recorded.sources());
+
+    assert_eq!(record.outcome, Outcome::Failed, "{record:#?}");
+    assert_eq!(sandbox.installed("editor").as_deref(), Some("2-1"));
+    assert_eq!(sandbox.installed("linux").as_deref(), Some("1-1"));
+    let waits = HoldReason::NeedsModule {
+        waits_for: "r8168".to_owned(),
+    };
+    let held = record.held.iter().find(|held| held.name == "linux");
+    assert_eq!(held.unwrap().reason, waits);
+    let next = update(&sandbox, &rules).plan(recorded.sources()).unwrap();
+    assert_eq!(support::holds(&next, "linux"), &waits, "not tried again");
 }
 
 #[test]

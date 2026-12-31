@@ -159,6 +159,11 @@ planned.
 - **Rebuilds:** a package is built again when a library it needs changes its
   soname or is gone, or when it is for a Python, Perl or Ruby version no longer
   installed.
+- **Kernel modules:** a package with a ready-built module is built again for a
+  new kernel, and the two install together, after the rest. If it cannot be
+  built, the kernel waits, and a build that failed is tried again after 20
+  hours. To install the kernel without it, check the kernel in the window. A
+  build that reads the kernel's version from `uname -r` finds the old one.
 - **Dependencies:** what no repository has comes from the AUR, at most 50 new
   packages in one update. When several packages provide what is needed, the one
   most voted for is taken; to have another, install it first.

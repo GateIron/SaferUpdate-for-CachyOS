@@ -4,8 +4,9 @@
 //! The updates from the AUR to installed packages that no repository has: a
 //! newer version there, or a build again. A package is built again when a
 //! library that installs drops the soname it needs, when a library it links is
-//! gone already, or when it installs into a directory of a language's version
-//! no longer installed. What is gone already is found afresh at every check,
+//! gone already, when it installs into a directory of a language's version
+//! no longer installed, or when it has modules for a kernel that is replaced.
+//! What is gone already is found afresh at every check,
 //! so a rebuild that failed or was cancelled is tried again. What they need
 //! that no repository has comes from the AUR too, and in turn what that needs.
 //!
@@ -14,7 +15,10 @@
 //! a person installs it sooner.
 
 use crate::language::{self, LANGUAGES, Language};
-use crate::plan::{Built, ForeignChange, ForeignUpdate, HoldReason, Need, Origin, Rebuild};
+use crate::pacman::{kernel_release, module_release};
+use crate::plan::{
+    Built, ForeignChange, ForeignUpdate, HoldReason, Need, Origin, PendingUpgrade, Rebuild,
+};
 use crate::planner::{Kept, Local, Offer, PackageManager, Pending};
 use crate::rules::Rules;
 use crate::sources::{Aur, AurPackage, Maintainers, Seen, Unavailable, Waiting};
@@ -32,6 +36,11 @@ struct Dropped<'o> {
     /// As a program names it: `libicuuc.so.76`.
     file: String,
 }
+
+/// How long a build for a kernel that failed is not tried again, in seconds:
+/// what it could not download may be there the next day, when a daily update
+/// may start a little sooner than this one did.
+const RETRY: i64 = 20 * 3_600;
 
 /// How long a package from the AUR waits after it changes hands, or as new to
 /// the machine, and how long after that each new build of it waits too.
@@ -85,6 +94,10 @@ pub(crate) struct Found {
     /// Repository packages that wait for a foreign package that cannot be
     /// built again, by name, and why.
     pub held: BTreeMap<String, HoldReason>,
+    /// The kernels that wait, unless a person picks them, for a foreign
+    /// package with modules for them that is not built again now, by name,
+    /// and why.
+    pub kernels: BTreeMap<String, HoldReason>,
     pub warnings: Vec<String>,
     /// The installed packages that no repository has and the AUR, which was
     /// read, does not have either.
@@ -110,9 +123,9 @@ pub(crate) fn updates(
     }
     let mut found = Found::default();
     let checks = Checks::new(pending, manager);
-    let rebuilds: Vec<(&Kept, Option<Rebuild>)> = foreign
+    let rebuilds: Vec<(&Kept, Rebuilds)> = foreign
         .iter()
-        .map(|kept| (*kept, checks.rebuild(kept)))
+        .map(|kept| (*kept, checks.rebuilds(kept)))
         .collect();
     let names: Vec<String> = foreign.iter().map(|kept| kept.name.clone()).collect();
     let answers = match aur.info(&names) {
@@ -130,13 +143,13 @@ pub(crate) fn updates(
                 .to_owned(),
         );
     }
-    for (kept, rebuild) in rebuilds {
+    for (kept, Rebuilds { cure, kernels }) in rebuilds {
         let Some(answer) = answers.iter().find(|answer| answer.name == kept.name) else {
             if let Some(Rebuild::Dropped {
                 library,
                 soname,
                 declared: false,
-            }) = &rebuild
+            }) = &cure
             {
                 found.warnings.push(format!(
                     "{} needs {soname}, which the new {library} no longer provides, and the \
@@ -145,10 +158,12 @@ pub(crate) fn updates(
                     kept.name
                 ));
             }
+            found.hold_kernels(&kernels, kept);
             found.delisted.insert(kept.name.clone());
             continue;
         };
         if !builds_safely(answer, &mut found.warnings) {
+            found.hold_kernels(&kernels, kept);
             continue;
         }
         let tried = local
@@ -157,12 +172,12 @@ pub(crate) fn updates(
             .get(&kept.name)
             .is_some_and(|seen| {
                 seen.version == kept.build.version
-                    && rebuild
+                    && cure
                         .as_ref()
                         .is_some_and(|rebuild| seen.rebuilt.as_ref() == Some(&rebuild.cause()))
             });
-        let rebuild = if tried {
-            if let Some(rebuild) = &rebuild {
+        let cure = if tried {
+            if let Some(rebuild) = &cure {
                 found.warnings.push(format!(
                     "{} was built again because {rebuild}, and that did not cure it: \
                      build it by hand",
@@ -171,14 +186,27 @@ pub(crate) fn updates(
             }
             None
         } else {
-            rebuild
+            cure
         };
+        // One build answers for one kernel, with all else as it is once that
+        // has installed: any other kernel it has modules for waits its turn.
+        let mut kernels = kernels.into_iter();
+        let rebuild = cure.or_else(|| kernels.next());
+        found.hold_kernels(kernels.as_slice(), kept);
         let newer =
             vercmp(answer.version.as_str(), kept.build.version.as_str()) == Ordering::Greater;
         let vetting = vetting(kept, answer, &mut local.maintainers, &trust)
             .filter(|reason| !local.approves(&kept.name, &answer.version, reason));
         if newer || rebuild.is_some() {
-            if let Some(reason) = local.unbuildable.clone().or(vetting) {
+            let failed = rebuild.as_ref().and_then(|rebuild| {
+                failed(
+                    &local.maintainers.packages[&kept.name],
+                    answer,
+                    rebuild,
+                    now,
+                )
+            });
+            if let Some(reason) = local.unbuildable.clone().or(vetting).or(failed) {
                 found.barred.insert(kept.name.clone(), reason);
             }
             let change = ForeignChange::Upgrade {
@@ -192,6 +220,28 @@ pub(crate) fn updates(
     local.maintainers.lost = false;
     add_new_dependencies(&mut found, pending, manager, rules, aur, local, &trust);
     found
+}
+
+impl Found {
+    /// Has the kernels `rebuilds` are for wait for `kept`, which is not built
+    /// for them now.
+    fn hold_kernels(&mut self, rebuilds: &[Rebuild], kept: &Kept) {
+        for kernel in rebuilds.iter().filter_map(Rebuild::kernel) {
+            let reason = HoldReason::NeedsModule {
+                waits_for: kept.name.clone(),
+            };
+            self.kernels.entry(kernel.to_owned()).or_insert(reason);
+        }
+    }
+}
+
+/// Why the AUR's `answer` is not built again for `rebuild` `now`, when the
+/// last build of the same for the same kernel, as `seen`, failed.
+fn failed(seen: &Seen, answer: &AurPackage, rebuild: &Rebuild, now: i64) -> Option<HoldReason> {
+    let failed = seen.failed.as_ref()?;
+    let again = failed.at.min(now).saturating_add(RETRY);
+    let same = failed.version == answer.version && failed.cause == rebuild.cause();
+    (same && now < again).then_some(HoldReason::BuildFailed { again })
 }
 
 /// The foreign packages `pending` keeps that update from the AUR: all but
@@ -215,21 +265,23 @@ pub(crate) fn is_component(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || "@._+:~-".contains(c))
 }
 
-/// What is found when the AUR cannot be read: a warning, and the
-/// libraries held whose new builds drop what a foreign package among
-/// `rebuilds` declares, which would break it with no way to build it again.
-fn unread(rebuilds: &[(&Kept, Option<Rebuild>)], unavailable: &Unavailable) -> Found {
+/// What is found when the AUR cannot be read: a warning, and what waits
+/// because a foreign package among `rebuilds` cannot be built again: the
+/// libraries whose new builds drop what it declares, and the kernels it has
+/// modules for.
+fn unread(rebuilds: &[(&Kept, Rebuilds)], unavailable: &Unavailable) -> Found {
     let mut found = Found::default();
     found.warnings.push(format!(
         "the AUR could not be read, so packages from it were not checked: {unavailable}: {}",
         unavailable.source
     ));
-    for (kept, rebuild) in rebuilds {
+    for (kept, Rebuilds { cure, kernels }) in rebuilds {
+        found.hold_kernels(kernels, kept);
         if let Some(Rebuild::Dropped {
             library,
             soname,
             declared: true,
-        }) = rebuild
+        }) = cure
         {
             found.held.insert(
                 library.clone(),
@@ -607,6 +659,14 @@ fn changed(seen: &Seen, answer: &AurPackage, qualifies: i64) -> Option<HoldReaso
     })
 }
 
+/// What an installed foreign package needs building again for.
+struct Rebuilds {
+    /// What is missing, or will be, whatever kernel runs.
+    cure: Option<Rebuild>,
+    /// Each kernel that installs in place of one it has modules for.
+    kernels: Vec<Rebuild>,
+}
+
 /// What tells whether an installed foreign package needs building again,
 /// read once for all of them.
 struct Checks<'p, M> {
@@ -616,6 +676,9 @@ struct Checks<'p, M> {
     libraries: BTreeSet<String>,
     /// Each language's version installed, or installing.
     languages: Vec<(&'static Language, String)>,
+    /// The release of each kernel installed that is replaced, and what
+    /// installs.
+    kernels: Vec<(String, &'p PendingUpgrade)>,
 }
 
 impl<'p, M: PackageManager> Checks<'p, M> {
@@ -644,18 +707,51 @@ impl<'p, M: PackageManager> Checks<'p, M> {
             .iter()
             .filter_map(|language| Some((language, language::series(&version(language.package)?)?)))
             .collect();
+        let kernels = pending
+            .offers
+            .iter()
+            .filter(|offer| offer.kernel)
+            .map(|offer| &offer.package)
+            .flat_map(|package| {
+                let files = manager.files(&package.name).into_iter();
+                files.filter_map(move |file| Some((kernel_release(&file)?.to_owned(), package)))
+            })
+            .collect();
         Self {
             manager,
             dropped: dropped(&pending.offers),
             libraries,
             languages,
+            kernels,
         }
     }
 
-    fn rebuild(&self, kept: &Kept) -> Option<Rebuild> {
-        broken(kept, &self.dropped, self.manager)
-            .or_else(|| self.unresolved(kept))
-            .or_else(|| self.language(kept))
+    fn rebuilds(&self, kept: &Kept) -> Rebuilds {
+        Rebuilds {
+            cure: broken(kept, &self.dropped, self.manager)
+                .or_else(|| self.unresolved(kept))
+                .or_else(|| self.language(kept)),
+            kernels: self.modules(kept),
+        }
+    }
+
+    fn modules(&self, kept: &Kept) -> Vec<Rebuild> {
+        if !kept.modules {
+            return Vec::new();
+        }
+        let files = self.manager.files(&kept.name);
+        let releases: BTreeSet<&str> = files
+            .iter()
+            .filter_map(|file| module_release(file))
+            .collect();
+        self.kernels
+            .iter()
+            .filter(|(release, _)| releases.contains(release.as_str()))
+            .map(|(_, kernel)| Rebuild::Kernel {
+                package: kernel.name.clone(),
+                version: kernel.version.clone(),
+            })
+            .collect()
     }
 
     fn unresolved(&self, kept: &Kept) -> Option<Rebuild> {

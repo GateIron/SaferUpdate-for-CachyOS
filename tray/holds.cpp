@@ -329,6 +329,13 @@ QString Holds::describe(const QString &name, const QJsonObject &reason, bool awa
     if (kind == u"needed_by_held") {
         return i18nc("@info why a package waits; %1 is a package", "Held as a dependency of %1.", text(reason, u"waits_for"));
     }
+    if (kind == u"needs_module") {
+        return i18nc("@info why a kernel waits; %1 is a package", "Held until %1 can be built for this kernel.", text(reason, u"waits_for"));
+    }
+    if (kind == u"build_failed") {
+        return note(i18nc("@info why a package waits", "Held because it could not be built for the new kernel."),
+                    i18nc("@info %1 is a date", "Trying again %1.", when(reason.value(u"again"))));
+    }
     if (kind == u"unread_news") {
         return i18nc("@info why a package waits; %1 is the title of a news item", "Held pending handling of manual steps from %1.", titled(reason));
     }

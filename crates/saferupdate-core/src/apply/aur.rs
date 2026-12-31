@@ -16,6 +16,7 @@
 
 use crate::Error;
 use crate::apply::Cancel;
+use crate::apply::kernel::KernelTree;
 use crate::foreign::is_component;
 use crate::plan::{ForeignUpdate, HoldReason, Missing};
 use crate::rules::BuildLimits;
@@ -58,7 +59,9 @@ const POLL: Duration = Duration::from_millis(200);
 
 /// What the sandbox keeps from a build: /home, devices, writing to the system,
 /// the system bus, other processes, the kernel's settings, namespaces, unusual
-/// system calls and every capability.
+/// system calls and every capability. `ProtectKernelModules` is not among them:
+/// it hides /usr/lib/modules, where a module finds what it is built with, and
+/// loading one is among the system calls and capabilities taken away.
 const SANDBOX: &[&str] = &[
     "ProtectHome=yes",
     "PrivateTmp=yes",
@@ -69,7 +72,6 @@ const SANDBOX: &[&str] = &[
     "ProtectProc=invisible",
     "ProtectKernelTunables=yes",
     "ProtectKernelLogs=yes",
-    "ProtectKernelModules=yes",
     "ProtectClock=yes",
     "ProtectControlGroups=yes",
     "RestrictNamespaces=yes",
@@ -110,6 +112,9 @@ struct Place {
     home: PathBuf,
     out: PathBuf,
     deadline: Instant,
+    /// What the sandbox shows in place of the system's, as systemd's
+    /// properties.
+    mounts: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -154,8 +159,10 @@ impl Builder {
     /// `planned`, by name and version, keeping what was said in `log`. What
     /// changed since the commit `last`, or the whole build without one, goes
     /// to `changes`, read from the clone before any of the build's own code
-    /// runs. Just after the clone, `recheck` says why it must wait, if the AUR
-    /// has changed since the plan.
+    /// runs. With a `tree`, the build finds a kernel not installed yet. Just
+    /// after the clone, `recheck` says why it must wait, if the AUR has changed
+    /// since the plan.
+    #[expect(clippy::too_many_arguments, reason = "each is one thing a build needs")]
     pub(super) fn build(
         &self,
         update: &ForeignUpdate,
@@ -163,6 +170,7 @@ impl Builder {
         last: Option<&str>,
         changes: &Path,
         log: &Path,
+        tree: Option<&KernelTree>,
         recheck: &mut dyn FnMut() -> Option<HoldReason>,
     ) -> Result<Build, Error> {
         let failed = |source| Error::Build {
@@ -180,7 +188,10 @@ impl Builder {
             .append(true)
             .open(log)
             .map_err(failed)?;
-        let place = self.prepare(&update.base).map_err(failed)?;
+        let place = Place {
+            mounts: tree.map(KernelTree::mounts).unwrap_or_default(),
+            ..self.prepare(&update.base).map_err(failed)?
+        };
         let url = format!("{}/{}.git", self.git, update.base);
         self.run(
             &place,
@@ -237,14 +248,13 @@ impl Builder {
         for key in &info.keys {
             self.fetch_key(&place, key, &output).map_err(failed)?;
         }
-        self.run(
-            &place,
-            &place.repo,
-            MAKEPKG,
-            &["--noconfirm", "--nocolor", "--noprogressbar"],
-            &output,
-        )
-        .map_err(failed)?;
+        let mut args = vec!["--noconfirm", "--nocolor", "--noprogressbar"];
+        if tree.is_some() {
+            // pacman does not know of the kernel's headers yet.
+            args.push("--nodeps");
+        }
+        self.run(&place, &place.repo, MAKEPKG, &args, &output)
+            .map_err(failed)?;
         let mut packages = Vec::new();
         for entry in fs::read_dir(&place.out).map_err(failed)? {
             let entry = entry.map_err(failed)?;
@@ -331,6 +341,7 @@ impl Builder {
             out: dir.join("out"),
             dir,
             deadline: (Instant::now() + self.limits.build).min(self.deadline),
+            mounts: Vec::new(),
         };
         for dir in [&place.dir, &place.home, &place.out] {
             self.owned(dir)?;
@@ -440,6 +451,7 @@ impl Builder {
                 .iter()
                 .map(|&property| property.to_owned())
                 .chain(limits)
+                .chain(place.mounts.iter().cloned())
             {
                 command.arg("-p").arg(property);
             }

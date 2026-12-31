@@ -736,6 +736,43 @@
           ]
         },
         {
+          "description": "It is a kernel, and an installed package that no repository has gives it a module, of which there is no build for the new kernel yet.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "needs_module"
+            },
+            "waits_for": {
+              "description": "The package with the module.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "waits_for"
+          ]
+        },
+        {
+          "description": "It could not be built for the kernel it has a module for.",
+          "type": "object",
+          "properties": {
+            "again": {
+              "description": "When it is tried again, in seconds since the Unix epoch.",
+              "type": "integer",
+              "format": "int64"
+            },
+            "kind": {
+              "type": "string",
+              "const": "build_failed"
+            }
+          },
+          "required": [
+            "kind",
+            "again"
+          ]
+        },
+        {
           "description": "Every other package is built on one that waits.",
           "type": "object",
           "properties": {
@@ -1604,6 +1641,29 @@
             "package",
             "from",
             "to"
+          ]
+        },
+        {
+          "description": "It has modules built for the installed build of a kernel that is replaced.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "kernel"
+            },
+            "package": {
+              "description": "The kernel's package, such as `linux`.",
+              "type": "string"
+            },
+            "version": {
+              "description": "The version that installs.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "package",
+            "version"
           ]
         }
       ]

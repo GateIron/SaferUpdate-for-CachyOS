@@ -7,7 +7,7 @@
 use super::graph::Node;
 use super::pkgver;
 use super::release::is_prerelease;
-use super::values::{FreshMinutes, HttpsUrl};
+use super::values::{DirectoryUrl, FreshMinutes, HttpsUrl};
 use crate::sources::{Flaws, KnownFlaws};
 use alpm::vercmp;
 use serde::Deserialize;
@@ -25,7 +25,7 @@ pub(crate) struct FlawRules {
     /// added.
     pub(crate) exploited_days: u32,
     /// Where a flaw's record is, once its CVE number is added.
-    pub(crate) records: HttpsUrl,
+    pub(crate) records: DirectoryUrl,
     pub(crate) fresh_minutes: FreshMinutes,
 }
 

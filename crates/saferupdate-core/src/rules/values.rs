@@ -11,7 +11,7 @@ use std::ops::Deref;
 /// one.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(try_from = "String")]
-pub(super) struct DirectoryUrl(String);
+pub(crate) struct DirectoryUrl(String);
 
 impl TryFrom<String> for DirectoryUrl {
     type Error = String;

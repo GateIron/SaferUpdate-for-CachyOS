@@ -1056,11 +1056,13 @@ mod tests {
     #[test]
     fn a_directory_address_gets_its_trailing_slash() {
         let rules = rules_from(Some(
-            "[boot.archive]\nurl = \"https://archive.example/archive\"\n",
+            "[boot.archive]\nurl = \"https://archive.example/archive\"\n\
+             [flaws]\nrecords = \"https://example.org/cve\"\n",
         ))
         .unwrap();
 
         assert_eq!(rules.archive_url(), "https://archive.example/archive/");
+        assert_eq!(&*rules.flaw_lists().records, "https://example.org/cve/");
     }
 
     #[test]

@@ -200,7 +200,8 @@ pub enum Attempt {
 /// A reason the package manager refused an upgrade.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Problem {
-    /// Nothing the upgrade leaves installed satisfies a dependency.
+    /// Nothing the upgrade leaves installed satisfies a dependency, or only
+    /// one of several packages that the package manager would choose from.
     Unmet {
         /// The dependency.
         need: Need,

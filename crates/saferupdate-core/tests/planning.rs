@@ -188,6 +188,31 @@ fn an_ambiguous_provider_holds_the_upgrade_that_needs_it() {
     assert_eq!(plan.packages().len(), 2);
 }
 
+/// libalpm would install the first of them without asking.
+#[test]
+fn an_upgrade_that_newly_needs_one_of_several_packages_waits() {
+    let plan = Machine::new()
+        .installed([pkg("synth", "1.0-1")])
+        .repo(
+            "extra",
+            [
+                pkg("synth", "1.1-1").depends("synth-data"),
+                pkg("synth-data", "1.1-1").depends("jack"),
+                pkg("jack2", "1.9-1").provides("jack"),
+                pkg("pipewire-jack", "1.7-1").provides("jack"),
+            ],
+        )
+        .plan();
+
+    assert_eq!(
+        holds(&plan, "synth"),
+        &HoldReason::AmbiguousDependency {
+            need: need("jack", "synth-data"),
+            providers: names(&["jack2", "pipewire-jack"]),
+        }
+    );
+}
+
 /// A rebuilt repository lags another: the new build needs an exact version of
 /// a library that is not published yet.
 #[test]

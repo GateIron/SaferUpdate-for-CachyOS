@@ -275,6 +275,10 @@ impl PackageManager for Pacman {
             .map(|package| package.name().to_owned())
             .collect();
         let Some(refusals) = transaction.prepare()? else {
+            let chosen = chosen_unasked(&transaction, &targets);
+            if !chosen.is_empty() {
+                return Ok(Attempt::Refused(chosen));
+            }
             let installs = transaction
                 .trans_add()
                 .iter()
@@ -339,35 +343,7 @@ impl PackageManager for Pacman {
     }
 
     fn satisfiers(&self, dependency: &str) -> Satisfiers {
-        let wanted = Depend::new(dependency);
-        let wanted = wanted.as_dep();
-        let dbs: Vec<&Db> = self
-            .alpm
-            .syncdbs()
-            .iter()
-            .filter(|db| {
-                db.usage()
-                    .is_ok_and(|usage| usage.intersects(Usage::INSTALL | Usage::UPGRADE))
-            })
-            .collect();
-        let exact = dbs
-            .iter()
-            .find_map(|db| literal_satisfier(db, wanted))
-            .map(|package| package.name().to_owned());
-        let mut providers: Vec<String> = Vec::new();
-        for package in dbs.iter().flat_map(|db| db.pkgs()) {
-            let name = package.name();
-            if name != wanted.name()
-                && !providers.iter().any(|provider| provider == name)
-                && package
-                    .provides()
-                    .iter()
-                    .any(|provided| alpm_utils::depends::satisfies_provide(wanted, provided))
-            {
-                providers.push(name.to_owned());
-            }
-        }
-        Satisfiers { exact, providers }
+        satisfiers(&self.alpm, Depend::new(dependency).as_dep())
     }
 
     fn links(&self, package: &str) -> BTreeSet<String> {
@@ -883,6 +859,55 @@ fn literal_satisfier<'a>(db: &'a Db, dependency: &Dep) -> Option<&'a Package> {
     db.pkg(dependency.name()).ok().filter(|package| {
         alpm_utils::depends::satisfies_dep(dependency, package.name(), package.version())
     })
+}
+
+/// The repository packages that satisfy a dependency.
+fn satisfiers(alpm: &Alpm, wanted: &Dep) -> Satisfiers {
+    let dbs: Vec<&Db> = alpm
+        .syncdbs()
+        .iter()
+        .filter(|db| {
+            db.usage()
+                .is_ok_and(|usage| usage.intersects(Usage::INSTALL | Usage::UPGRADE))
+        })
+        .collect();
+    let exact = dbs
+        .iter()
+        .find_map(|db| literal_satisfier(db, wanted))
+        .map(|package| package.name().to_owned());
+    let mut providers: Vec<String> = Vec::new();
+    for package in dbs.iter().flat_map(|db| db.pkgs()) {
+        let name = package.name();
+        if name != wanted.name()
+            && !providers.iter().any(|provider| provider == name)
+            && package
+                .provides()
+                .iter()
+                .any(|provided| alpm_utils::depends::satisfies_provide(wanted, provided))
+        {
+            providers.push(name.to_owned());
+        }
+    }
+    Satisfiers { exact, providers }
+}
+
+/// What libalpm would install without asking, having taken it as the first of
+/// several packages that provide what an upgrade needs.
+fn chosen_unasked(alpm: &Alpm, targets: &BTreeSet<String>) -> Vec<Problem> {
+    alpm.trans_add()
+        .iter()
+        .filter(|package| !targets.contains(package.name()))
+        .filter_map(|package| {
+            let need = needed_in_transaction(alpm, package)?;
+            let Satisfiers { exact, providers } =
+                satisfiers(alpm, Depend::new(need.dependency.as_str()).as_dep());
+            let named = exact.is_some_and(|exact| exact == package.name());
+            (!named && providers.len() > 1).then(|| Problem::Unmet {
+                responsible: responsible(alpm, package.name(), targets),
+                need,
+            })
+        })
+        .collect()
 }
 
 /// The dependency of another package in the transaction that `package`

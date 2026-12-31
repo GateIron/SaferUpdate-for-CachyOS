@@ -30,6 +30,7 @@ use zbus::blocking::fdo::{IntrospectableProxy, PropertiesProxy};
 use zbus::proxy::CacheProperties;
 
 const CONTRACT: &str = include_str!("../../../dbus/com.gateiron.SaferUpdate1.xml");
+const UNIT: &str = include_str!("../../../systemd/saferupdated.service");
 
 struct Running {
     system: System,
@@ -245,6 +246,13 @@ fn members(xml: &str) -> Vec<String> {
         .collect();
     members.sort();
     members
+}
+
+/// The hooks of lib32-fontconfig and others run 32-bit programs, which systemd
+/// has the kernel kill where only native system calls are allowed.
+#[test]
+fn a_package_can_run_32_bit_programs_as_it_installs() {
+    assert!(!UNIT.contains("\nSystemCallArchitectures="));
 }
 
 #[test]

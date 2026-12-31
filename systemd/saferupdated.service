@@ -24,10 +24,9 @@ KillMode=mixed
 TimeoutStopSec=infinity
 # Package scriptlets and hooks run inside this sandbox: they rebuild the
 # initramfs and the boot loader, load kernel modules, set kernel parameters,
-# install setuid programs and mount the ESP. Builds from the AUR start
-# sandboxes of their own through systemd. So only what no install step needs is
-# taken away.
+# install setuid programs, run 32-bit programs and mount the ESP. Builds from
+# the AUR start sandboxes of their own through systemd. So only what no install
+# step needs is taken away.
 LockPersonality=yes
 RestrictRealtime=yes
-SystemCallArchitectures=native
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK

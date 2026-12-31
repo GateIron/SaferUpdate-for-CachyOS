@@ -4,7 +4,7 @@
 Type=Application
 Name=SaferUpdate
 GenericName=Software Updates
-Comment=Install the updates CachyOS offers, holding back those likely to stop it starting
+Comment=Install updates, holding back those likely to stop the computer starting
 Exec=saferupdate-tray
 Icon=system-software-update
 Categories=Qt;KDE;Settings;PackageManager;

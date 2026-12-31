@@ -22,8 +22,8 @@ use std::time::{Duration, Instant};
 use zbus::blocking::Connection;
 use zbus::proxy::CacheProperties;
 
-/// Updates CachyOS, holding back what is known or likely to stop the
-/// machine starting.
+/// Installs updates, holding back what is known or likely to stop the
+/// computer starting.
 #[derive(Parser)]
 #[command(version)]
 struct Cli {

@@ -6,7 +6,7 @@
 pkgname=saferupdate
 pkgver=0.9.3
 pkgrel=1
-pkgdesc='Installs the updates CachyOS offers, holding back those known or likely to stop it starting'
+pkgdesc='Installs updates, holding back those known or likely to stop the computer starting'
 arch=(x86_64)
 url='https://github.com/GateIron/SaferUpdate-for-CachyOS'
 license=(GPL-3.0-or-later)

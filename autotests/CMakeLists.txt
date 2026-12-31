@@ -30,6 +30,11 @@ ecm_add_test(choicetest.cpp
 )
 target_compile_definitions(choicetest PRIVATE TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data")
 
+ecm_add_test(distributiontest.cpp
+    TEST_NAME distributiontest
+    LINK_LIBRARIES SaferUpdateTray Qt::Test
+)
+
 ecm_add_test(outdatedtest.cpp
     TEST_NAME outdatedtest
     LINK_LIBRARIES mockservice SaferUpdateTray Qt::Test

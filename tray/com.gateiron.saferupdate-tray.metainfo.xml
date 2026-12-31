@@ -9,7 +9,7 @@ SPDX-License-Identifier: CC0-1.0
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>GPL-3.0-or-later</project_license>
   <name>SaferUpdate</name>
-  <summary>Install CachyOS updates, holding back those likely to stop it starting</summary>
+  <summary>Install updates, holding back those likely to stop the computer starting</summary>
   <description>
     <p>
       An update manager for Arch-based Linux distros, including CachyOS,

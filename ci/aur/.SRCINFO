@@ -1,5 +1,5 @@
 pkgbase = saferupdate
-	pkgdesc = Installs the updates CachyOS offers, holding back those known or likely to stop it starting
+	pkgdesc = Installs updates, holding back those known or likely to stop the computer starting
 	pkgver = 0.9.3
 	pkgrel = 1
 	url = https://github.com/GateIron/SaferUpdate-for-CachyOS

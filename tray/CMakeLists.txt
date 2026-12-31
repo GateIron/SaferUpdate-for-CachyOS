@@ -31,6 +31,7 @@ target_sources(SaferUpdateTray PRIVATE
     about.cpp
     backend.cpp
     clipboard.cpp
+    distribution.cpp
     holds.cpp
     lastrun.cpp
     outdated.cpp

@@ -117,6 +117,39 @@ private Q_SLOTS:
         delete m_plan;
     }
 
+    void anUpdateThatRemovesAPackageSaysWhatEitherChoiceMeans()
+    {
+        QJsonObject plan = QJsonDocument::fromJson(testData(u"removals.plan.json"_s).toUtf8()).object();
+        QJsonArray packages = plan[u"packages"].toArray();
+        QJsonObject player = packages[1].toObject();
+        const QJsonObject optional{{u"kind"_s, u"optional"_s}, {u"package"_s, u"firefox"_s}};
+        player[u"reason"_s] = QJsonObject{
+            {u"kind"_s, u"in_the_way"_s},
+            {u"removes"_s,
+             QJsonArray{QJsonObject{{u"name"_s, u"example-codec"_s}, {u"kept_for"_s, optional}},
+                        QJsonObject{{u"name"_s, u"example-skin"_s}, {u"kept_for"_s, QJsonObject{{u"kind"_s, u"itself"_s}}}}}},
+        };
+        packages[1] = player;
+        plan[u"packages"_s] = packages;
+        load(plan);
+        const QString what =
+            u"example-player can't be updated until example-codec and example-skin are removed. They look unused, but that can't be confirmed, and "
+            u"something you use could stop working. They may be used by firefox. If you leave it, everything else still updates and only example-player "_s;
+        QCOMPARE(value(u"example-player"_s, UpdateChoice::DetailRole).toString(), what + u"waits."_s);
+
+        QJsonObject addon = player;
+        addon[u"name"_s] = u"example-player-addon"_s;
+        addon[u"reason"_s] = QJsonObject{
+            {u"kind"_s, u"depends_on_held"_s},
+            {u"waits_for"_s, u"example-player"_s},
+            {u"dependency"_s, u"example-player"_s},
+        };
+        packages << addon;
+        plan[u"packages"_s] = packages;
+        load(plan);
+        QCOMPARE(value(u"example-player"_s, UpdateChoice::DetailRole).toString(), what + u"and what needs it wait."_s);
+    }
+
     void whatInstallsByItselfIsChosenFirst()
     {
         load(u"held.plan.json"_s);

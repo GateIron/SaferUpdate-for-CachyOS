@@ -59,8 +59,8 @@ QStringList waitsFor(const QJsonObject &reason);
 // The day a wait ends on, or none when it is over or is for no time.
 QDate until(const QJsonObject &reason);
 
-// As rich text.
-QString describe(const QString &name, const QJsonObject &reason);
+// As rich text. awaited is whether another update waits for this one.
+QString describe(const QString &name, const QJsonObject &reason, bool awaited);
 
 QString describeRemoval();
 }

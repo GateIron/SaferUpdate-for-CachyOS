@@ -526,12 +526,16 @@ void UpdateChoice::setUpdates(const QList<Update> &updates, const QList<Combinat
     // waits does.
     QHash<QString, QSet<int>> places;
     QHash<QString, QJsonObject> why;
+    QSet<QString> awaited;
     for (int place = 0; place < choices.size(); ++place) {
         for (const Update &package : choices.at(place).packages) {
             if (!package.older) {
                 places[name(package)] << place;
                 if (const QList<QJsonObject> found = reasons(package); !found.isEmpty()) {
                     why.insert(name(package), found.first());
+                    for (const QString &other : Holds::waitsFor(found.first())) {
+                        awaited << other;
+                    }
                 }
             }
         }
@@ -575,7 +579,7 @@ void UpdateChoice::setUpdates(const QList<Update> &updates, const QList<Combinat
                     continue;
                 }
                 const Holds::Concern concern = Holds::concern(reason, why);
-                lines << qMakePair(concern, Holds::describe(name(package), reason));
+                lines << qMakePair(concern, Holds::describe(name(package), reason, awaited.contains(name(package))));
                 const QDate until = Holds::until(reason);
                 if (until.isValid()) {
                     choice.until << until;

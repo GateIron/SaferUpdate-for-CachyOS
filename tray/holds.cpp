@@ -143,7 +143,7 @@ QString untrusted(const QJsonObject &reason)
 }
 
 // Empty when it waits for anything but what it would remove.
-QString removing(const QJsonObject &reason)
+QString removing(const QString &name, const QJsonObject &reason, bool awaited)
 {
     if (kind(reason) != u"in_the_way") {
         return {};
@@ -158,11 +158,24 @@ QString removing(const QJsonObject &reason)
             users << user;
         }
     }
-    const QString what = i18nc("@info %1 is one package or a list",
-                               "Requires removal of %1, which appears to have nothing depending on it. But we cannot confirm it is unused.",
-                               QLocale().createSeparatedList(names));
+    QString what = i18ncp("@info %2 is the package that waits, %3 what it removes: one package or a list",
+                          "%2 can't be updated until %3 is removed. %3 looks unused, but that can't be confirmed, and something you use could stop working.",
+                          "%2 can't be updated until %3 are removed. They look unused, but that can't be confirmed, and something you use could stop working.",
+                          names.size(),
+                          name,
+                          QLocale().createSeparatedList(names));
     users.removeDuplicates();
-    return users.isEmpty() ? what : note(what, i18nc("@info %1 is one package or a list", "It may be used by %1.", QLocale().createSeparatedList(users)));
+    if (!users.isEmpty()) {
+        what = note(what,
+                    i18ncp("@info %2 is one package or a list",
+                           "It may be used by %2.",
+                           "They may be used by %2.",
+                           names.size(),
+                           QLocale().createSeparatedList(users)));
+    }
+    return note(what,
+                awaited ? i18nc("@info %1 is a package", "If you leave it, everything else still updates and only %1 and what needs it wait.", name)
+                        : i18nc("@info %1 is a package", "If you leave it, everything else still updates and only %1 waits.", name));
 }
 
 // The waits a person may skip but for those of the AUR: for time to pass, or
@@ -176,8 +189,14 @@ bool isDelay(const QString &kind)
 Holds::Breakdown Holds::breakDown(const QList<Held> &held)
 {
     Breakdown breakdown;
+    QSet<QString> awaited;
     for (const Held &package : held) {
-        const PackageList::Package row{package.name, package.version, describe(package.name, package.reason)};
+        for (const QString &other : waitsFor(package.reason)) {
+            awaited << other;
+        }
+    }
+    for (const Held &package : held) {
+        const PackageList::Package row{package.name, package.version, describe(package.name, package.reason, awaited.contains(package.name))};
         breakdown.all << row;
         const QString kind = ::kind(package.reason);
         if (kind == u"reported_boot_build" || kind == u"reported_problem") {
@@ -233,7 +252,7 @@ QDate Holds::until(const QJsonObject &reason)
     return reason.contains(u"qualifies") && !waited(reason) ? endDay(reason) : QDate();
 }
 
-QString Holds::describe(const QString &name, const QJsonObject &reason)
+QString Holds::describe(const QString &name, const QJsonObject &reason, bool awaited)
 {
     const QString kind = ::kind(reason);
     if (kind == u"ignored") {
@@ -321,7 +340,7 @@ QString Holds::describe(const QString &name, const QJsonObject &reason)
     if (const QString why = untrusted(reason); !why.isEmpty()) {
         return why;
     }
-    if (const QString why = removing(reason); !why.isEmpty()) {
+    if (const QString why = removing(name, reason, awaited); !why.isEmpty()) {
         return why;
     }
     if (kind == u"not_picked") {

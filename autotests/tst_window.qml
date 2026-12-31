@@ -544,7 +544,7 @@ TestCase {
         const updates = backend.plan.updates;
         compare(choice("example-player"), choice("Updates That Remove a Package") + 1);
         compare(updates.data(updates.index(choice("example-player"), 0), UpdateChoice.DetailRole),
-                "Requires removal of example-codec, which appears to have nothing depending on it. But we cannot confirm it is unused.");
+                "example-player can't be updated until example-codec is removed. example-codec looks unused, but that can't be confirmed, and something you use could stop working. If you leave it, everything else still updates and only example-player waits.");
         mouseClick(box("example-player"));
         verify(!item("skipWarning").visible, "it skips no wait");
         verify(item("removalRows").visible);

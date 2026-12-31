@@ -13,7 +13,9 @@ use saferupdate_core::plan::{
 };
 use saferupdate_core::planner::Local;
 use saferupdate_core::rules::Rules;
-use support::{BUILD_DATE, CREATED, DOWNLOAD_SIZE, Machine, Recorded, holds, installs, names, pkg};
+use support::{
+    BUILD_DATE, CREATED, DOWNLOAD_SIZE, Machine, Pkg, Recorded, holds, installs, names, pkg,
+};
 
 fn need(dependency: &str, needed_by: &str) -> Need {
     Need {
@@ -431,6 +433,44 @@ fn viewer_and_library() -> Machine {
     Machine::new()
         .installed([pkg("library", "1-1"), pkg("viewer", "1-1")])
         .repo("extra", [pkg("library", "2-1"), pkg("viewer", "2-1")])
+}
+
+/// Nobody may ever answer, or the package manager ever find a way.
+#[test]
+fn what_cannot_install_keeps_what_was_made_for_it_and_not_its_whole_release() {
+    let machine = |library: Pkg| {
+        let of_release = |name: &str, version: &str| pkg(name, version).group("plasma");
+        Machine::new()
+            .installed([
+                pkg("legacy", "1-1"),
+                of_release("library", "1-1"),
+                of_release("applet", "1-1"),
+                of_release("panel", "1-1"),
+            ])
+            .repo(
+                "extra",
+                [
+                    pkg("legacy", "1-1"),
+                    library.group("plasma"),
+                    of_release("applet", "2-1").depends("library"),
+                    of_release("panel", "2-1"),
+                ],
+            )
+    };
+    let refused = pkg("library", "2-1").depends("nowhere");
+    let asking = pkg("library", "2-1").conflicts("legacy");
+    for library in [refused, asking] {
+        let (plan, _) = plan_having_learned(&machine(library), &[["applet", "2-1", "library>1-1"]]);
+
+        assert_eq!(
+            holds(&plan, "applet"),
+            &HoldReason::DependsOnHeld {
+                waits_for: "library".to_owned(),
+                dependency: "library>1-1".to_owned(),
+            }
+        );
+        installs(&plan, "panel");
+    }
 }
 
 #[test]

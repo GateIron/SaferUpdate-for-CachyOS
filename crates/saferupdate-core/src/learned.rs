@@ -99,8 +99,8 @@ impl Learned {
     }
 
     /// Has each build in `pending` and `updates` depend on what was learned
-    /// of it, but for what any of several has, and forgets what was learned of builds that are neither
-    /// installed nor may install any more.
+    /// of it, but for what any of several has, and forgets what was learned of
+    /// builds that are neither installed nor may install any more.
     pub(crate) fn apply(&mut self, pending: &mut Pending, updates: &mut [ForeignUpdate]) {
         self.needs.retain(|need| {
             let is_of = |name: &str, version: &str| name == need.package && version == need.version;

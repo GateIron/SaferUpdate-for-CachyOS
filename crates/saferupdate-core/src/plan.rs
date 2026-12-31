@@ -140,6 +140,22 @@ impl Plan {
         &self.packages
     }
 
+    /// The names of the packages that wait because the package manager cannot
+    /// install them, or one that they wait for.
+    pub(crate) fn refused(&self) -> BTreeSet<&str> {
+        let reason = |name: &str| match &self.package(name)?.status {
+            Status::Hold { reason } => Some(reason),
+            Status::Install => None,
+        };
+        let names = self
+            .packages
+            .iter()
+            .map(|entry| entry.package.name.as_str());
+        names
+            .filter(|name| HoldReason::comes_of_refusal(name, reason))
+            .collect()
+    }
+
     /// The entry for a package, if the upgrade would change it.
     #[must_use]
     pub fn package(&self, name: &str) -> Option<&PlanEntry> {
@@ -851,6 +867,36 @@ impl HoldReason {
             | Self::BuildNeedsHeld { waits_for, .. } => Some(waits_for),
             _ => None,
         }
+    }
+
+    /// Whether the package manager cannot install it, or not without what a
+    /// person has to approve.
+    fn is_refusal(&self) -> bool {
+        matches!(
+            self,
+            Self::MissingDependency(_)
+                | Self::AmbiguousDependency { .. }
+                | Self::HeldDependency { .. }
+                | Self::Conflict { .. }
+                | Self::InTheWay { .. }
+        )
+    }
+
+    /// Whether `package` waits because the package manager cannot install it,
+    /// or one that it waits for in turn. `reason` gives why each waits.
+    pub(crate) fn comes_of_refusal<'r>(
+        package: &str,
+        reason: impl Fn(&str) -> Option<&'r Self>,
+    ) -> bool {
+        let mut seen = BTreeSet::new();
+        let mut next = reason(package);
+        while let Some(why) = next {
+            let Some(other) = why.waits_for() else {
+                return why.is_refusal();
+            };
+            next = seen.insert(other).then(|| reason(other)).flatten();
+        }
+        false
     }
 
     /// Whether a person may install it though it waits: what the AUR has

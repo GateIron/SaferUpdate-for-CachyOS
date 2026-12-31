@@ -19,7 +19,7 @@ use crate::Error;
 use crate::elf::Object;
 use crate::language::{LANGUAGES, series};
 use crate::learned::LearnedNeed;
-use alpm::{Alpm, vercmp};
+use alpm::{Alpm, DepModVer, Depend, vercmp};
 use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -65,7 +65,7 @@ pub(super) struct Installing {
     pub(super) name: String,
     pub(super) version: String,
     pub(super) path: PathBuf,
-    /// The names of what it says it needs.
+    /// What it says it needs.
     pub(super) depends: Vec<String>,
     /// Whether it was built elsewhere than the repositories, against
     /// libraries that may be newer than any they have.
@@ -76,6 +76,11 @@ pub(super) struct Installing {
 }
 
 impl Installing {
+    fn depends(&self) -> impl Iterator<Item = Depend> {
+        let depends = self.depends.iter();
+        depends.map(|needed| Depend::new(needed.as_str()))
+    }
+
     /// Whether it is no part of what the repositories offer together.
     fn stands_apart(&self) -> bool {
         self.built_elsewhere || self.archived
@@ -96,12 +101,16 @@ pub(super) struct Installed {
     private: HashMap<(String, String), Vec<String>>,
     /// The files of each package that is held back.
     held: BTreeMap<String, Vec<String>>,
+    /// Those of them that the package manager cannot install. The rules held
+    /// what is built on the others.
+    refused: BTreeSet<String>,
 }
 
 impl Installed {
-    pub(super) fn read(alpm: &Alpm, held: &BTreeSet<&str>) -> Self {
+    pub(super) fn read(alpm: &Alpm, held: &BTreeSet<&str>, refused: &BTreeSet<&str>) -> Self {
         let mut installed = Self {
             root: PathBuf::from(alpm.root()),
+            refused: refused.iter().map(|&name| name.to_owned()).collect(),
             ..Self::default()
         };
         let names = |list: alpm::AlpmList<'_, &alpm::Dep>| -> Vec<String> {
@@ -179,6 +188,15 @@ fn library_directory(file: &str) -> Option<bool> {
     }
 }
 
+/// Whether `soname` is that of Qt's QML engine, of any version of Qt.
+fn is_qml_engine(soname: &str) -> bool {
+    let name = soname.strip_prefix("libQt");
+    name.is_some_and(|name| {
+        name.trim_start_matches(|c: char| c.is_ascii_digit())
+            .starts_with("Qml")
+    })
+}
+
 fn is_library(file: &str) -> bool {
     file_name(file).contains(".so.") || Path::new(file).extension().is_some_and(|e| e == "so")
 }
@@ -231,10 +249,13 @@ struct Contents {
     /// A file of each version of a language it has modules for, by the
     /// language's place in [`LANGUAGES`].
     modules: BTreeMap<(usize, String), String>,
+    /// Whether it has files in QML, or runs some.
+    qml: bool,
 }
 
 impl Contents {
     fn note_module(&mut self, file: &str) {
+        self.qml |= Path::new(file).extension().is_some_and(|e| e == "qml");
         for (language, spoken) in LANGUAGES.iter().enumerate() {
             if let Some(version) = spoken.version_of(file) {
                 self.modules
@@ -271,6 +292,7 @@ impl Contents {
                 continue;
             }
             if let Some(object) = elf_data(entry)?.and_then(|data| Object::read(&data)) {
+                contents.qml |= object.links.iter().any(|link| is_qml_engine(link));
                 contents.objects.push((path, Arc::new(object)));
             }
         }
@@ -286,6 +308,18 @@ impl Contents {
             }
         }
         contents
+    }
+
+    /// Whether `files` has modules of a language that these are written in or
+    /// run: they read them by name, with nothing in them to say which.
+    fn may_read_modules_of(&self, files: &[String]) -> bool {
+        let is_run = |file: &String| {
+            LANGUAGES.iter().enumerate().any(|(language, spoken)| {
+                spoken.version_of(file).is_some()
+                    && self.modules.keys().any(|(written, _)| *written == language)
+            })
+        };
+        files.iter().any(is_run) || self.qml && files.iter().any(|file| file.contains("/qml/"))
     }
 
     /// The ELF file that `link` leads to, through others if it does.
@@ -383,7 +417,7 @@ struct World<'a> {
     /// The version of each package that installs.
     installing: BTreeMap<&'a str, &'a str>,
     /// The names of what each of those says it needs.
-    depends: BTreeMap<&'a str, &'a [String]>,
+    depends: BTreeMap<&'a str, Vec<String>>,
     /// The files of each of those.
     contents: HashMap<&'a str, &'a Contents>,
     /// The packages the update removes.
@@ -524,9 +558,8 @@ impl World<'_> {
             if let Some((package, _)) = self.installed.held.get_key_value(package) {
                 held.insert(package.as_str());
             }
-            let installing = self.depends.get(package).copied();
-            let depends =
-                installing.or_else(|| self.installed.depends.get(package).map(Vec::as_slice));
+            let installing = self.depends.get(package);
+            let depends = installing.or_else(|| self.installed.depends.get(package));
             for name in depends.into_iter().flatten() {
                 let providers = self.installed.providers.get(name).into_iter().flatten();
                 let found = providers.chain([name]).map(String::as_str);
@@ -575,7 +608,10 @@ pub(super) fn check(
             .collect(),
         depends: packages
             .iter()
-            .map(|package| (package.name.as_str(), package.depends.as_slice()))
+            .map(|package| {
+                let depends = package.depends().map(|needed| needed.name().to_owned());
+                (package.name.as_str(), depends.collect())
+            })
             .collect(),
         contents: packages
             .iter()
@@ -742,7 +778,38 @@ fn lacked_by_installing(
             found.newer(world, file, &format!("{spoken} {version}"), spoken);
         }
     }
+    for refused in unread(world, package, contents) {
+        found.newer(world, ".PKGINFO", &format!("the new {refused}"), &refused);
+    }
     found.needs
+}
+
+/// Of the packages that `package`, which installs, says it needs, those the
+/// package manager cannot install and that nothing in its files says enough
+/// of: it does not link them, or may read modules of theirs by name as it
+/// runs. It was made for the new build of each.
+fn unread(world: &World<'_>, package: &Installing, contents: &Contents) -> BTreeSet<String> {
+    if package.stands_apart() {
+        return BTreeSet::new();
+    }
+    let linked: BTreeSet<String> = contents
+        .objects
+        .iter()
+        .flat_map(|(_, object)| object.links.iter().map(|soname| (soname, object.is_64)))
+        .filter_map(|(soname, is_64)| world.library(soname, is_64, When::After).owner)
+        .collect();
+    package
+        .depends()
+        // One pinned to a version fits either build that has it.
+        .filter(|needed| !matches!(needed.depmodver(), DepModVer::Eq(_)))
+        .map(|needed| needed.name().to_owned())
+        .filter(|name| world.is_held(name) && world.installed.refused.contains(name))
+        .filter(|name| {
+            let files = world.installed.held.get(name);
+            let modules = files.is_some_and(|files| contents.may_read_modules_of(files));
+            !linked.contains(name) || modules
+        })
+        .collect()
 }
 
 /// What the libraries that the files of `package`, which installs, link would
@@ -1269,6 +1336,50 @@ mod tests {
     }
 
     /// As libproxy, which keeps one in a directory only it looks in.
+    /// The rules held what is built on the rest of what is held back.
+    #[test]
+    fn a_program_waits_for_a_package_refused_that_its_files_say_too_little_of() {
+        let mut bench = Bench::new();
+        let library = bench.library("libthing.so.1", &[("THING_1", "thing")]);
+        let program = bench.caller("thing", &library, &[]);
+        let module = "usr/lib/python3.14/site-packages/thing/__init__.py";
+        let ui = "usr/lib/qt6/qml/org/thing/Thing.qml";
+        for (name, files) in [
+            ("thing", vec![(LIBRARY, library)]),
+            ("python-thing", vec![(module, Vec::new())]),
+            ("qml-thing", vec![(ui, Vec::new())]),
+            ("scheduled", Vec::new()),
+        ] {
+            bench.install(name, "1-1", true, &files);
+        }
+        bench.installed.refused = ["thing", "python-thing", "qml-thing"]
+            .map(str::to_owned)
+            .into();
+        let script = ("usr/bin/script", b"#!/usr/bin/python".to_vec());
+        for (name, depends, file) in [
+            ("linked", "thing", ("usr/bin/linked", program)),
+            ("script", "python-thing>=1", script.clone()),
+            ("pinned", "python-thing=1-1", script.clone()),
+            (
+                "shell",
+                "qml-thing",
+                ("usr/share/shell/Main.qml", Vec::new()),
+            ),
+            ("early", "scheduled", script),
+        ] {
+            bench.installing(name, "2-1", &[file]);
+            bench.installing.last_mut().unwrap().depends = vec![depends.to_owned()];
+        }
+
+        assert_eq!(
+            bench.found(),
+            [
+                "script 2-1: python-thing>1-1, for the new python-thing",
+                "shell 2-1: qml-thing>1-1, for the new qml-thing",
+            ]
+        );
+    }
+
     #[test]
     fn a_library_with_a_private_one_hides_nothing() {
         const PRIVATE: &str = "usr/lib/proxy/libbackend-1.so";

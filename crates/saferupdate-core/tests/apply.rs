@@ -1298,6 +1298,9 @@ fn a_program_built_on_a_newer_library_than_stays_waits_and_the_rest_installs() {
             pkg("editor", "1-1"),
             pkg("qt6-base", "1-1").file("usr/lib/libQt6Core.so.6", old_qt.clone()),
             pkg("viewer", "1-1"),
+            pkg("legacy", "1-1"),
+            pkg("bindings", "1-1"),
+            pkg("script", "1-1"),
         ])
         .mirror(
             "core",
@@ -1307,6 +1310,10 @@ fn a_program_built_on_a_newer_library_than_stays_waits_and_the_rest_installs() {
                 pkg("viewer", "2-1")
                     .depends("qt6-base")
                     .file("usr/bin/viewer", viewer),
+                pkg("legacy", "1-1"),
+                // Only a person can approve removing the other.
+                pkg("bindings", "2-1").conflicts("legacy"),
+                pkg("script", "2-1").depends("bindings"),
             ],
         )
         .ignoring("qt6-base")
@@ -1319,14 +1326,17 @@ fn a_program_built_on_a_newer_library_than_stays_waits_and_the_rest_installs() {
     assert_eq!(record.outcome, Outcome::Installed, "{record:#?}");
     assert_eq!(sandbox.installed("editor").as_deref(), Some("2-1"));
     assert_eq!(sandbox.installed("viewer").as_deref(), Some("1-1"));
-    let waits = record.held.iter().find(|held| held.name == "viewer");
-    assert_eq!(
-        waits.map(|held| &held.reason),
-        Some(&HoldReason::DependsOnHeld {
-            waits_for: "qt6-base".to_owned(),
-            dependency: "qt6-base>1-1".to_owned(),
-        })
-    );
+    assert_eq!(sandbox.installed("script").as_deref(), Some("1-1"));
+    for (name, library) in [("viewer", "qt6-base"), ("script", "bindings")] {
+        let waits = record.held.iter().find(|held| held.name == name);
+        assert_eq!(
+            waits.map(|held| &held.reason),
+            Some(&HoldReason::DependsOnHeld {
+                waits_for: library.to_owned(),
+                dependency: format!("{library}>1-1"),
+            })
+        );
+    }
 }
 
 /// Builds a Qt library as installed, the newer one it waits for, and a

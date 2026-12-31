@@ -998,7 +998,7 @@ impl<'u> Run<'u> {
             .map(String::as_str)
             .collect();
         let handle = self.open_handle(config)?;
-        let installed = links::Installed::read(handle.alpm(), &held);
+        let installed = links::Installed::read(handle.alpm(), &held, &plan.refused());
         links::check(downloads, &removed, &installed)
     }
 

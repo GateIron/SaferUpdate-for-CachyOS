@@ -253,7 +253,7 @@ pub(super) struct Added {
     pub(super) file: String,
     pub(super) repository: Option<String>,
     pub(super) download_size: u64,
-    /// The names of what it says it needs.
+    /// What it says it needs.
     pub(super) depends: Vec<String>,
 }
 
@@ -559,11 +559,7 @@ impl Transaction<'_> {
                 file: package.filename().unwrap_or_default().to_owned(),
                 repository: repository(package),
                 download_size: u64::try_from(package.download_size()).unwrap_or(0),
-                depends: package
-                    .depends()
-                    .iter()
-                    .map(|needed| needed.name().to_owned())
-                    .collect(),
+                depends: package.depends().iter().map(ToString::to_string).collect(),
             })
             .collect()
     }

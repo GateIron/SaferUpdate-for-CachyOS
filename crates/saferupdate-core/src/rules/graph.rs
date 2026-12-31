@@ -170,6 +170,8 @@ impl<'a> Graph<'a> {
     /// package whose new build is built on it, as `ties` counts them, and every
     /// package whose upgrade the build it keeps, from `keeps` or else the
     /// installed one, would no longer fit. Each names the package it waits for.
+    /// What the package manager cannot install may wait for good, so the rest
+    /// of its release group does not wait with it.
     /// What is ignored may never install, so of what is built on it only what
     /// needs its new build waits. A kernel waits, too, while a module for it
     /// has no new build.
@@ -199,12 +201,18 @@ impl<'a> Graph<'a> {
             }
         }
         let modules: Vec<_> = self.modules().collect();
-        let mut queue: VecDeque<&Node<'a>> = self
+        let reason = |name: &str| holds.get(name);
+        let (mut refused, mut queue): (VecDeque<_>, VecDeque<_>) = self
             .nodes
             .iter()
             .filter(|node| holds.contains_key(node.name()))
-            .collect();
-        while let Some(held) = queue.pop_front() {
+            .partition(|node| HoldReason::comes_of_refusal(node.name(), reason));
+        loop {
+            // The others first, as more waits with them.
+            let is_refused = queue.is_empty();
+            let Some(held) = queue.pop_front().or_else(|| refused.pop_front()) else {
+                break;
+            };
             let waits_for = || held.name().to_owned();
             let is_ignored = holds.get(held.name()) == Some(&HoldReason::Ignored);
             let same_source = by_base[held.base()].iter().map(|&node| {
@@ -218,7 +226,7 @@ impl<'a> Graph<'a> {
                 .relations
                 .groups
                 .iter()
-                .filter(|group| is_release_group(group))
+                .filter(|group| !is_refused && is_release_group(group))
                 .flat_map(|group| {
                     by_group[group.as_str()].iter().map(|&node| {
                         let reason = HoldReason::SameGroup {
@@ -269,6 +277,7 @@ impl<'a> Graph<'a> {
             for (node, reason) in links {
                 if !holds.contains_key(node.name()) {
                     holds.insert(node.name().to_owned(), reason);
+                    let queue = if is_refused { &mut refused } else { &mut queue };
                     queue.push_back(node);
                 }
             }

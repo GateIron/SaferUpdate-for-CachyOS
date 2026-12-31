@@ -8,8 +8,8 @@
 //! An unread news item that asks for manual steps holds everything. Otherwise
 //! the NVIDIA, boot, release and report rules name, in that order, the packages
 //! that wait on their own account. The first reason given for a package stands,
-//! but a security fix can end or shorten a wait for time, and a report counts
-//! over one. If one of those packages holds everything, the rules are done. If
+//! but of two waits for time the later does, a security fix can end or shorten
+//! one, and a report counts over one. If one of those packages holds everything, the rules are done. If
 //! not, what waits with them is added until nothing more does, and the boot
 //! packages that wait take together the newest builds that qualify and fit, as
 //! `walkback` says. Foreign packages are judged last, on what waits once the
@@ -586,6 +586,7 @@ impl Rules {
                 issues,
                 problems: &problems,
                 fixes: &fixes,
+                releases: &self.releases,
                 offered,
                 kept,
                 now,
@@ -628,12 +629,17 @@ impl Rules {
                 continue;
             }
             if self.boot.starts_machine(node) {
-                let HoldReason::NewBootBuild { qualifies } = reason else {
+                if !matches!(reason, HoldReason::NewBootBuild { .. }) {
                     continue;
-                };
+                }
                 let since = offered.since(name, version).unwrap_or(now);
-                *qualifies = self.boot.ready(node, version, since, offered, fixes);
-                if *qualifies > now {
+                let qualifies = self.boot.ready(node, version, since, offered, fixes);
+                *reason = self
+                    .releases
+                    .wait(node, version, offered, now)
+                    .filter(|wait| wait.waited_out() > Some(qualifies))
+                    .unwrap_or(HoldReason::NewBootBuild { qualifies });
+                if reason.waited_out() > Some(now) {
                     continue;
                 }
                 match unread {

@@ -289,19 +289,58 @@ fn a_fix_that_is_ignored_waits() {
     assert_eq!(plan.warnings(), [""; 0]);
 }
 
-#[test]
-fn a_fix_waits_as_its_new_series_does_when_it_starts_the_machine_too() {
-    let machine = Machine::new()
-        .installed([pkg("systemd", "262-1")])
-        .repo("core", [pkg("systemd", "263-1").built(days_ago(16))]);
+/// The settings of a person who has systemd, offered in a new series out
+/// `age` days, wait 30 days as a series and also as what starts the machine.
+fn systemd_waiting_thirty_days(age: i64, recorded: &mut Recorded) -> Plan {
     let rules = rules_with(
         "[releases]\nseries_wait_days = 30\n[boot]\npackages = [\"nvidia-utils\", \"systemd\"]\n",
     );
+    Machine::new()
+        .installed([pkg("systemd", "262-1")])
+        .repo("core", [pkg("systemd", "263-1").built(days_ago(age))])
+        .plan_with(&rules, recorded)
+}
 
-    let plan = machine.plan_with(&rules, &mut Recorded::new());
+#[test]
+fn the_longer_of_two_waits_stands_when_a_serious_flaw_is_fixed() {
+    let flaw = || Recorded::new().flaw(FLAW, false, "systemd", "250-1", "263-1");
+    for recorded in [Recorded::new, flaw] {
+        for age in [3, 8, 16, 29] {
+            let plan = systemd_waiting_thirty_days(age, &mut recorded());
 
-    assert_eq!(
-        holds(&plan, "systemd").waited_out(),
-        Some(days_ago(16) + 30 * DAY)
+            assert_eq!(
+                holds(&plan, "systemd").waited_out(),
+                Some(days_ago(age) + 30 * DAY),
+                "{age} days out"
+            );
+        }
+        installs(&systemd_waiting_thirty_days(30, &mut recorded()), "systemd");
+    }
+}
+
+#[test]
+fn a_flaw_under_attack_ends_both_of_two_waits() {
+    for age in [0, 8, 16] {
+        let mut recorded = Recorded::new().flaw(FLAW, true, "systemd", "250-1", "263-1");
+
+        installs(&systemd_waiting_thirty_days(age, &mut recorded), "systemd");
+    }
+}
+
+#[test]
+fn an_older_build_waits_as_its_new_series_does_too() {
+    let rules = rules_with(
+        "[releases]\nseries_wait_days = 30\n[boot]\npackages = [\"systemd\"]\n\
+         [boot.archive]\nrepositories = [\"core\"]\n",
     );
+    let machine = Machine::new()
+        .installed([pkg("systemd", "262-1")])
+        .repo("core", [pkg("systemd", "264-1").built(days_ago(2))]);
+    let plan_with_older = |age| {
+        let mut recorded = Recorded::new().archived("core", "systemd", "263-1", days_ago(age), &[]);
+        machine.plan_with(&rules, &mut recorded)
+    };
+
+    assert_eq!(taken(&plan_with_older(16)), []);
+    assert_eq!(taken(&plan_with_older(31)), [("systemd", "263-1")]);
 }

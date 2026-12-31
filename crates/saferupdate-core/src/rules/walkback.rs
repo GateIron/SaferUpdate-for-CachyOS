@@ -23,6 +23,7 @@
 use super::boot::BootRules;
 use super::flaws::Fixes;
 use super::graph::{Build, Graph, Keeps, Node};
+use super::release::ReleaseRules;
 use super::reports::OpenProblems;
 use super::{Decisions, early_fix};
 use crate::kept::{Kept, KeptBuild, exact_needs};
@@ -85,6 +86,7 @@ pub(super) struct Known<'k> {
     pub(super) issues: &'k [Issue],
     pub(super) problems: &'k OpenProblems<'k>,
     pub(super) fixes: &'k Fixes,
+    pub(super) releases: &'k ReleaseRules,
     pub(super) offered: &'k FirstOffered,
     pub(super) kept: &'k Kept,
     pub(super) now: i64,
@@ -222,10 +224,17 @@ impl BootRules {
                 || members
                     .iter()
                     .any(|member| known.problems.holding(member, version, since).is_some());
+            let release_ends = members.iter().filter_map(|member| {
+                known
+                    .releases
+                    .wait(member, version, known.offered, since)?
+                    .waited_out()
+            });
+            let ready = self.ready(leader, version, since, known.offered, known.fixes);
             (!is_reported).then(|| Candidate {
                 choice,
                 version: version.to_owned(),
-                qualifies: self.ready(leader, version, since, known.offered, known.fixes),
+                qualifies: release_ends.fold(ready, i64::max),
                 fixes: known.fixes.under_attack(leader, version).map(str::to_owned),
             })
         };

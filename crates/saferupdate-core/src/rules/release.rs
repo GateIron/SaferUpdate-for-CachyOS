@@ -72,7 +72,7 @@ impl ReleaseRules {
     }
 
     /// Holds each watched package that begins a series, or is a build, that
-    /// has not been out long enough.
+    /// has not been out long enough. Of two waits for time the later stands.
     pub(super) fn nominate(
         &self,
         graph: &Graph<'_>,
@@ -81,30 +81,49 @@ impl ReleaseRules {
         holds: &mut BTreeMap<String, HoldReason>,
     ) {
         for node in graph.nodes() {
-            if let Some(reason) = self.hold(node, offered, now) {
-                holds.entry(node.name().to_owned()).or_insert(reason);
+            let version = &node.offer().package.version;
+            let Some(reason) = self.wait(node, version, offered, now) else {
+                continue;
+            };
+            let ends = reason.waited_out();
+            let stands = holds
+                .get(node.name())
+                .is_some_and(|hold| hold.waited_out().is_none_or(|until| Some(until) >= ends));
+            if ends > Some(now) && !stands {
+                holds.insert(node.name().to_owned(), reason);
             }
         }
     }
 
-    fn hold(&self, node: &Node<'_>, first_offered: &FirstOffered, now: i64) -> Option<HoldReason> {
+    /// Why `version` of the package `node` offers waits, if it is watched, and
+    /// until when, over by now or not. What was never offered here counts as
+    /// out since `or_since`.
+    pub(super) fn wait(
+        &self,
+        node: &Node<'_>,
+        version: &str,
+        first_offered: &FirstOffered,
+        or_since: i64,
+    ) -> Option<HoldReason> {
         let watched = self.packages.get(node.name())?;
         let installed = node.installed_version()?;
-        let version = &node.offer().package.version;
         let parts = watched.series.get();
-        let since = |release: &str| first_offered.since(node.name(), release).unwrap_or(now);
+        let since = |release: &str| {
+            let since = first_offered.since(node.name(), release);
+            since.unwrap_or(or_since)
+        };
         let build_qualifies = since(version) + days(self.build_wait_days);
         let offered = series(version, parts);
         if offered != series(installed, parts) {
             let qualifies = since(&counted_as(version, parts)) + days(self.series_wait_days);
-            if now < qualifies && qualifies >= build_qualifies {
+            if qualifies >= build_qualifies {
                 return Some(HoldReason::NewSeries {
                     series: offered,
                     qualifies,
                 });
             }
         }
-        (now < build_qualifies).then_some(HoldReason::NewBuild {
+        Some(HoldReason::NewBuild {
             qualifies: build_qualifies,
         })
     }

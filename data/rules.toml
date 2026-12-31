@@ -195,7 +195,7 @@ fresh_minutes = 360
 # A new series of one of the packages below waits series_wait_days, and any new
 # build of one build_wait_days, from when it reached the repository it comes
 # from, as that repository's database dates it. Days in a testing repository do
-# not count.
+# not count. One that [boot] names too waits until both waits are over.
 [releases]
 series_wait_days = 7
 build_wait_days = 1

@@ -109,7 +109,9 @@ api = "https://gitlab.archlinux.org/api/v4/"
 group = "archlinux/packaging/packages"
 labels = ["scope::regression", "severity::1-critical", "severity::2-high"]
 # Where a fix Arch made is in the next build. CachyOS makes the packages in its
-# other repositories itself, and a build there waits until the report closes.
+# other repositories itself, and a build there waits until the report closes. If
+# it was made before then, it waits until it has also been out for
+# later_version_days since.
 repositories = [
     "core",
     "extra",

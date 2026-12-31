@@ -89,7 +89,8 @@ to be safe.*</ins>
   after SaferUpdate first sees the package.
 - **An update with an open report of a serious problem:** until the report
   closes or Arch builds the package again with a fix. The version after a
-  reported one waits until it has been out for 7 days.
+  reported one waits until it has been out for 7 days. A build CachyOS made
+  itself before Arch closed the report waits 7 days more.
 - **Everything, while news asks for manual steps:** until
   `saferupdate acknowledge`.
 - **Any other update:** no wait.

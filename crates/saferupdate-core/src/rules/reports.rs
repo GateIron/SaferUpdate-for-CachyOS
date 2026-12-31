@@ -25,7 +25,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 pub(super) struct ReportRules {
     /// Days a report counts, from when it was opened.
     pub(super) days: u32,
-    /// Days a later version than the one reported is out before it may install.
+    /// Days a later version than the one reported is out before it may install,
+    /// and a build CachyOS made itself before Arch closed the report.
     /// A package made again within as many days of a report counts as the build
     /// reported.
     pub(super) later_version_days: u32,
@@ -61,7 +62,7 @@ pub(super) struct CachyReports {
     pub(super) phrases: Vec<Phrase>,
 }
 
-/// The open reports that count, as of now.
+/// The reports that count, as of now.
 pub(super) struct OpenProblems<'r> {
     rules: &'r ReportRules,
     now: i64,
@@ -95,8 +96,8 @@ impl ReportRules {
         now: i64,
         warnings: &mut Vec<String>,
     ) -> OpenProblems<'_> {
-        let open = source.open_reports();
-        warnings.extend(open.missing.iter().map(|missing| {
+        let known = source.known_reports();
+        warnings.extend(known.missing.iter().map(|missing| {
             format!(
                 "Some problem reports could not be updated. Only those read before count: {missing}"
             )
@@ -108,7 +109,7 @@ impl ReportRules {
             titled: Vec::new(),
             changes: HashMap::new(),
         };
-        for report in open.reports {
+        for report in known.reports {
             if report.opened + days(self.days) <= now {
                 continue;
             }
@@ -160,14 +161,15 @@ impl ReportRules {
 }
 
 impl ArchReports {
-    /// Where the open reports are listed, one address for each label.
+    /// Where the reports are listed, open and closed, the last opened first,
+    /// one address for each label.
     pub(crate) fn addresses(&self) -> Vec<String> {
         let group = percent_encode(&self.group);
         self.labels
             .iter()
             .map(|label| {
                 format!(
-                    "{}groups/{group}/issues?state=opened&per_page=100&labels={}",
+                    "{}groups/{group}/issues?order_by=created_at&sort=desc&per_page=100&labels={}",
                     &*self.api,
                     percent_encode(label)
                 )
@@ -286,7 +288,9 @@ impl OpenProblems<'_> {
         let has_version = installed.is_some_and(|installed| parts(installed).0 == parts(version).0);
         let is_again = !has_version && (!self.rules.is_arch_s(node) || is_built_again(version));
         let lag = days(self.rules.later_version_days);
-        let filed = filed.into_iter().flatten().filter_map(move |report| {
+        let filed = filed.into_iter().flatten();
+        let filed = filed.filter(move |report| !self.is_over(report, node, version, published));
+        let filed = filed.filter_map(move |report| {
             let named = named(report).collect::<Vec<_>>();
             let of_build = |was_out| bearing(&named, installed, version, was_out, true);
             let bearing = of_build(published <= report.opened).or_else(|| {
@@ -311,6 +315,21 @@ impl OpenProblems<'_> {
             Some((report, bearing))
         });
         filed.chain(titled)
+    }
+
+    /// Whether `report`, filed with Arch, was closed and so counts no more
+    /// against `version` of the package `node` offers, out since `published`.
+    /// Arch closes one once its own package is fixed. A build that CachyOS
+    /// made before may lack the fix, so against that it counts a while longer.
+    fn is_over(&self, report: &Report, node: &Node<'_>, version: &str, published: i64) -> bool {
+        let Some(closed) = report.closed else {
+            return false;
+        };
+        // When an older build was made is not known.
+        let offered = &node.offer().package;
+        let is_made_since = offered.version == version && offered.build_date > closed;
+        let ends = closed.max(published) + days(self.rules.later_version_days);
+        self.rules.is_arch_s(node) || is_made_since || ends <= self.now
     }
 
     /// Whether a change to the package since `report`, and before the build out

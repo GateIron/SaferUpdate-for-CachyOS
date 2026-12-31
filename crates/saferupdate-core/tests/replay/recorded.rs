@@ -9,9 +9,8 @@ use jiff::Timestamp;
 use saferupdate_core::plan::ArchivedBuild;
 use saferupdate_core::planner::Relations;
 use saferupdate_core::sources::{
-    Archive, Aur, AurPackage, Downloaded, Flaws, Hardware, Issue, KnownFlaws, News, NewsItem,
-    OpenReports, PackageChange, PciDevice, Release, Releases, Report, Reports, Tracker,
-    Unavailable,
+    Archive, Aur, AurPackage, Downloaded, Flaws, Hardware, Issue, KnownFlaws, KnownReports, News,
+    NewsItem, PackageChange, PciDevice, Release, Releases, Report, Reports, Tracker, Unavailable,
 };
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -122,8 +121,8 @@ impl Tracker for Nothing {
 }
 
 impl Reports for Nothing {
-    fn open_reports(&mut self) -> OpenReports {
-        OpenReports::default()
+    fn known_reports(&mut self) -> KnownReports {
+        KnownReports::default()
     }
 
     fn changes_since(&mut self, _: &Report) -> Result<Vec<PackageChange>, Unavailable> {

@@ -35,7 +35,7 @@ pub trait Tracker {
     fn open_issues(&mut self) -> Result<Vec<Issue>, Unavailable>;
 }
 
-/// An open report of a problem with a package.
+/// A report of a problem with a package.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Report {
     /// The project of the source package on Arch's GitLab it was filed with,
@@ -53,6 +53,8 @@ pub struct Report {
     pub link: String,
     /// When it was opened, in seconds since the Unix epoch.
     pub opened: i64,
+    /// When it was closed, if it was, in seconds since the Unix epoch.
+    pub closed: Option<i64>,
 }
 
 /// A change made to how a package is built.
@@ -64,9 +66,10 @@ pub struct PackageChange {
     pub made: i64,
 }
 
-/// The reports open, as far as they could be read.
+/// The reports to Arch, open and closed, and those open to CachyOS, as far as
+/// they could be read.
 #[derive(Clone, Debug, Default)]
-pub struct OpenReports {
+pub struct KnownReports {
     /// The reports: of a list that could not be read now, as last read.
     pub reports: Vec<Report>,
     /// The lists that could not be read now.
@@ -76,8 +79,8 @@ pub struct OpenReports {
 /// The serious problems reported to Arch, and the problems reported to
 /// CachyOS.
 pub trait Reports {
-    /// The reports open now.
-    fn open_reports(&mut self) -> OpenReports;
+    /// The reports that may still count.
+    fn known_reports(&mut self) -> KnownReports;
 
     /// What changed in the package `report` is about since it was opened.
     ///

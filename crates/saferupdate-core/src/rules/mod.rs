@@ -419,6 +419,11 @@ impl Rules {
         Duration::from_secs(u64::from(self.reports.fresh_minutes.get()) * 60)
     }
 
+    /// How long a report counts, from when it was opened.
+    pub(crate) fn reports_count_for(&self) -> Duration {
+        Duration::from_secs(u64::from(self.reports.days) * 86_400)
+    }
+
     pub(crate) fn archive_url(&self) -> &str {
         &self.boot.archive.url
     }

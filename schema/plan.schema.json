@@ -578,7 +578,7 @@
               "const": "reported_problem"
             },
             "problems": {
-              "description": "The reports, open now.",
+              "description": "The reports.",
               "type": "array",
               "items": {
                 "$ref": "#/$defs/Problem"

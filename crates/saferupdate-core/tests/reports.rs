@@ -7,7 +7,7 @@
 mod support;
 
 use saferupdate_core::kept::Kept;
-use saferupdate_core::plan::{HoldReason, Plan};
+use saferupdate_core::plan::{HoldReason, Plan, Status};
 use saferupdate_core::planner::Local;
 use saferupdate_core::rules::Rules;
 use support::{Machine, Recorded, days_ago, holds, installs, pkg};
@@ -139,6 +139,50 @@ fn a_build_cachyos_made_itself_waits_until_the_report_closes() {
     assert_eq!(problems(&plan).0, [TITLE]);
 }
 
+/// The firmware in `repository`, in a build made and out as many days ago, and
+/// its report opened 12 days ago and closed `closed` days ago.
+fn waits_once_closed(repository: &str, (made, out): (i64, i64), closed: i64) -> bool {
+    let name = "linux-firmware-atheros";
+    let build = |version| pkg(name, version).base("linux-firmware");
+    let machine = Machine::new().installed([build("20261110-1")]).repo(
+        repository,
+        [build("20261224-1")
+            .built(days_ago(made))
+            .published(days_ago(out))],
+    );
+    let mut recorded = Recorded::new()
+        .reported("linux-firmware", TITLE, "", days_ago(12))
+        .closed(days_ago(closed));
+    let plan = plan(&machine, &mut recorded);
+    let mut entries = plan.packages().iter();
+    let waits = entries.any(|entry| entry.package.name == name && entry.status != Status::Install);
+    if waits {
+        assert_eq!(problems(&plan), (vec![TITLE], None));
+    }
+    waits
+}
+
+/// Arch closes a report once its own package is fixed.
+#[test]
+fn a_build_cachyos_made_before_the_report_closed_waits_seven_days_more() {
+    assert!(waits_once_closed("cachyos", (13, 13), 3));
+    assert!(waits_once_closed("cachyos", (4, 4), 3));
+    assert!(!waits_once_closed("cachyos", (13, 13), 7));
+    // Made before and out after.
+    assert!(waits_once_closed("cachyos", (9, 6), 8));
+    assert!(!waits_once_closed("cachyos", (9, 7), 8));
+}
+
+#[test]
+fn a_build_cachyos_made_since_the_report_closed_installs() {
+    assert!(!waits_once_closed("cachyos", (2, 2), 3));
+}
+
+#[test]
+fn a_build_made_as_arch_s_installs_once_the_report_closes() {
+    assert!(!waits_once_closed("core", (13, 13), 0));
+}
+
 #[test]
 fn of_what_is_built_from_the_same_source_the_one_named_is_reported() {
     let parts = |version: &str| {
@@ -241,7 +285,7 @@ fn cachyos_s_report_counts_when_its_title_names_the_build_and_says_it_is_serious
         let plan = plan(&machine(days_ago(2)), &mut recorded);
         plan.packages()
             .iter()
-            .any(|entry| matches!(entry.status, saferupdate_core::plan::Status::Hold { .. }))
+            .any(|entry| matches!(entry.status, Status::Hold { .. }))
     };
 
     assert!(held("[Bug]: Firefox v162 crashes on start"));

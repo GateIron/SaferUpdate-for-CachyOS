@@ -3,9 +3,9 @@
 
 //! The problems reported to Arch, on its GitLab, and to CachyOS, on GitHub.
 
-use super::{GITHUB_API, GITHUB_HEADERS, Http, Pages, percent_encode};
+use super::{GITHUB_API, GITHUB_HEADERS, Http, Pages, now, percent_encode};
 use crate::rules::{ArchReports, Rules};
-use crate::sources::{OpenReports, PackageChange, Report, Reports, Unavailable};
+use crate::sources::{KnownReports, PackageChange, Report, Reports, Unavailable};
 use jiff::Timestamp;
 use serde::Deserialize;
 use serde::de::IgnoredAny;
@@ -26,9 +26,11 @@ pub(super) struct ProblemReports {
     http: Http,
     /// How long pages kept are used again without asking.
     fresh_for: Duration,
+    /// How long a report counts, from when it was opened.
+    counts_for: Duration,
     /// Where the pages are kept between runs, if they are.
     kept: Option<PathBuf>,
-    read: Option<OpenReports>,
+    read: Option<KnownReports>,
 }
 
 impl ProblemReports {
@@ -44,6 +46,7 @@ impl ProblemReports {
             cachyos,
             http: Http::default(),
             fresh_for: rules.reports_fresh_for(),
+            counts_for: rules.reports_count_for(),
             kept: None,
             read: None,
         }
@@ -53,7 +56,7 @@ impl ProblemReports {
         self.kept = Some(dir.join("reports.json"));
     }
 
-    fn read_open(&mut self) -> OpenReports {
+    fn read_known(&mut self) -> KnownReports {
         // Each list under its first page's address.
         let mut lists: std::collections::BTreeMap<String, Pages<Report>> = self
             .kept
@@ -61,9 +64,11 @@ impl ProblemReports {
             .and_then(|path| std::fs::read(path).ok())
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or_default();
-        let mut open = OpenReports::default();
+        let mut known = KnownReports::default();
         let mut seen = BTreeSet::new();
         let addresses = self.arch.addresses();
+        let counts_for = i64::try_from(self.counts_for.as_secs()).unwrap_or(i64::MAX);
+        let oldest = now().saturating_sub(counts_for);
         let is_cachyos = |address: &String| self.cachyos.as_ref() == Some(address);
         lists.retain(|address, _| addresses.contains(address) || is_cachyos(address));
         for address in addresses.iter().chain(&self.cachyos) {
@@ -76,6 +81,7 @@ impl ProblemReports {
                     &mut self.http,
                     headers,
                     self.fresh_for,
+                    |_| true,
                     parse_github,
                 )
             } else {
@@ -86,15 +92,16 @@ impl ProblemReports {
                     &mut self.http,
                     &[],
                     self.fresh_for,
+                    |report| report.opened > oldest,
                     parse_gitlab,
                 )
             };
             let reports = read.unwrap_or_else(|missing| {
-                open.missing.push(missing);
+                known.missing.push(missing);
                 pages.last(address).unwrap_or_default()
             });
             // One with two of the labels is on two lists.
-            open.reports.extend(
+            known.reports.extend(
                 reports
                     .into_iter()
                     .filter(|report| seen.insert(report.link.clone())),
@@ -111,14 +118,14 @@ impl ProblemReports {
                     crate::atomic::write(path, &json, 0o644)
                 });
         }
-        open
+        known
     }
 }
 
 impl Reports for ProblemReports {
-    fn open_reports(&mut self) -> OpenReports {
+    fn known_reports(&mut self) -> KnownReports {
         if self.read.is_none() {
-            self.read = Some(self.read_open());
+            self.read = Some(self.read_known());
         }
         self.read.clone().unwrap_or_default()
     }
@@ -145,6 +152,7 @@ fn parse_gitlab(body: &[u8]) -> Result<Vec<Report>, serde_json::Error> {
         title: String,
         description: Option<String>,
         created_at: Timestamp,
+        closed_at: Option<Timestamp>,
         web_url: String,
         references: References,
     }
@@ -168,6 +176,7 @@ fn parse_gitlab(body: &[u8]) -> Result<Vec<Report>, serde_json::Error> {
                 text: text.chars().take(MAX_TEXT).collect(),
                 link: item.web_url,
                 opened: item.created_at.as_second(),
+                closed: item.closed_at.map(Timestamp::as_second),
             }
         })
         .collect())
@@ -262,6 +271,7 @@ mod tests {
             "title": "Linux-firmware-atheros 20261224 wifi fails to initialize",
             "description": "# Description:\nNo wifi. Downgrading to 20261124 works.\n\n# Additional info:\n<!-- * package version(s) is compulsory. -->\n* package version(s): linux-firmware-atheros-20261224\n\n* Here are other users:\n- https://bbs.archlinux.org/viewtopic.php?id=315910\n\n# Steps to reproduce:\n1. Reboot",
             "created_at": "2026-12-29T19:26:20.098Z",
+            "closed_at": "2026-12-30T01:02:03.000Z",
             "web_url": "https://gitlab.archlinux.org/archlinux/packaging/packages/linux-firmware/-/work_items/59",
             "references": {"full": "archlinux/packaging/packages/linux-firmware#59"}
         }]"##;
@@ -274,6 +284,7 @@ mod tests {
         assert_eq!(report.project.as_deref(), Some("linux-firmware"));
         assert_eq!(report.number, 59);
         assert_eq!(report.opened, 1_798_572_380);
+        assert_eq!(report.closed, Some(1_798_592_523));
         assert_eq!(report.versions, ["linux-firmware-atheros-20261224"]);
         assert!(!report.text.contains("compulsory"));
     }

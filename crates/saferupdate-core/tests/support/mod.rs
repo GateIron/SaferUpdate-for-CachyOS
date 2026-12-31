@@ -18,7 +18,7 @@ use saferupdate_core::planner::{self, Local, Relations};
 use saferupdate_core::rules::Rules;
 use saferupdate_core::sources::{
     Archive, Aur, AurPackage, Downloaded, Flaw, Flaws, Hardware, Issue, KernelFlaw, KnownFlaws,
-    News, NewsItem, OpenReports, PackageChange, PciDevice, Release, Releases, Report, Reports,
+    KnownReports, News, NewsItem, PackageChange, PciDevice, Release, Releases, Report, Reports,
     Sources, Tracker, Unavailable,
 };
 use signal_hook::consts::SIGINT;
@@ -944,7 +944,7 @@ pub struct Recorded {
 
 #[derive(Default)]
 pub struct RecordedReports {
-    open: OpenReports,
+    known: KnownReports,
     /// What changed since each report, by its link; the others cannot be
     /// read.
     changes: BTreeMap<String, Vec<PackageChange>>,
@@ -1064,7 +1064,7 @@ impl Recorded {
     }
 
     fn next_report(&self) -> usize {
-        self.reports.open.reports.len() + 1
+        self.reports.known.reports.len() + 1
     }
 
     fn report(
@@ -1076,7 +1076,7 @@ impl Recorded {
         opened: i64,
     ) -> Self {
         self.reports.changes.insert(link.to_owned(), Vec::new());
-        self.reports.open.reports.push(Report {
+        self.reports.known.reports.push(Report {
             project: project.map(str::to_owned),
             number: self.next_report() as u64,
             title: title.to_owned(),
@@ -1084,20 +1084,27 @@ impl Recorded {
             text: text.to_owned(),
             link: link.to_owned(),
             opened,
+            closed: None,
         });
+        self
+    }
+
+    pub fn closed(mut self, at: i64) -> Self {
+        let report = self.reports.known.reports.last_mut().expect("a report");
+        report.closed = Some(at);
         self
     }
 
     /// The last report's field for the versions, by line.
     pub fn about_versions(mut self, lines: &[&str]) -> Self {
-        let report = self.reports.open.reports.last_mut().expect("a report");
+        let report = self.reports.known.reports.last_mut().expect("a report");
         report.versions = lines.iter().map(|&line| line.to_owned()).collect();
         self
     }
 
     /// A change made to the package of the last report.
     pub fn changed(mut self, title: &str, made: i64) -> Self {
-        let report = self.reports.open.reports.last().expect("a report");
+        let report = self.reports.known.reports.last().expect("a report");
         let changes = self.reports.changes.get_mut(&report.link);
         changes.expect("its changes").push(PackageChange {
             title: title.to_owned(),
@@ -1113,7 +1120,7 @@ impl Recorded {
 
     pub fn reports_down(mut self) -> Self {
         let missing = Unavailable::new("https://arch.example/", "offline");
-        self.reports.open.missing.push(missing);
+        self.reports.known.missing.push(missing);
         self
     }
 
@@ -1393,8 +1400,8 @@ impl Tracker for RecordedTracker {
 }
 
 impl Reports for RecordedReports {
-    fn open_reports(&mut self) -> OpenReports {
-        self.open.clone()
+    fn known_reports(&mut self) -> KnownReports {
+        self.known.clone()
     }
 
     fn changes_since(&mut self, report: &Report) -> Result<Vec<PackageChange>, Unavailable> {

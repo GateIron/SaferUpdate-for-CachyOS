@@ -1633,8 +1633,8 @@ mod tests {
     use crate::plan::{ArchivedBuild, Change, Need, PendingUpgrade, Plan};
     use crate::rules::Rules;
     use crate::sources::{
-        Archive, Aur, AurPackage, Downloaded, Flaws, Hardware, Issue, KnownFlaws, News, NewsItem,
-        OpenReports, PackageChange, PciDevice, Release, Releases, Report, Reports, Sources,
+        Archive, Aur, AurPackage, Downloaded, Flaws, Hardware, Issue, KnownFlaws, KnownReports,
+        News, NewsItem, PackageChange, PciDevice, Release, Releases, Report, Reports, Sources,
         Tracker, Unavailable,
     };
     use std::collections::{BTreeMap, BTreeSet};
@@ -1650,8 +1650,8 @@ mod tests {
     }
 
     impl Reports for Silent {
-        fn open_reports(&mut self) -> OpenReports {
-            OpenReports::default()
+        fn known_reports(&mut self) -> KnownReports {
+            KnownReports::default()
         }
 
         fn changes_since(&mut self, _: &Report) -> Result<Vec<PackageChange>, Unavailable> {

@@ -245,6 +245,7 @@ impl Tracker for GitHubTracker {
                 http,
                 &GITHUB_HEADERS,
                 *fresh_for,
+                |_| true,
                 parse_issues,
             );
             if let Some(path) = kept {
@@ -274,6 +275,17 @@ struct Page<T> {
     issues: Vec<T>,
     /// The next page's address.
     next: Option<String>,
+}
+
+impl<T> Page<T> {
+    /// The page up to the first issue that is not wanted, where its list ends.
+    fn while_wanted(mut self, is_wanted: impl Fn(&T) -> bool) -> Self {
+        if let Some(end) = self.issues.iter().position(|issue| !is_wanted(issue)) {
+            self.issues.truncate(end);
+            self.next = None;
+        }
+        self
+    }
 }
 
 impl<T: Clone + Default + Serialize + DeserializeOwned> Pages<T> {
@@ -369,8 +381,10 @@ impl<T: Clone + Default + Serialize + DeserializeOwned> Pages<T> {
         next.is_none().then_some(issues)
     }
 
-    /// Every open issue from `first`, as [`Self::open_issues`] says. The pages
-    /// after the first must be on the same `api`.
+    /// Every issue from `first` to the first that is not wanted, as
+    /// [`Self::open_issues`] says. The pages after the first must be on the
+    /// same `api`.
+    #[expect(clippy::too_many_arguments, reason = "each list has its own")]
     fn read(
         &mut self,
         first: &str,
@@ -378,6 +392,7 @@ impl<T: Clone + Default + Serialize + DeserializeOwned> Pages<T> {
         http: &mut Http,
         headers: &[&str],
         fresh_for: Duration,
+        is_wanted: impl Fn(&T) -> bool,
         parse: impl Fn(&[u8]) -> Result<Vec<T>, serde_json::Error>,
     ) -> Result<Vec<T>, Unavailable> {
         self.open_issues(first, now(), fresh_for, |page, etag| {
@@ -398,11 +413,12 @@ impl<T: Clone + Default + Serialize + DeserializeOwned> Pages<T> {
                     "its next page is on another site",
                 ));
             }
-            Ok(Some(Page {
+            let page = Page {
                 etag: response.etag,
                 issues,
                 next: response.next,
-            }))
+            };
+            Ok(Some(page.while_wanted(&is_wanted)))
         })
     }
 }
@@ -1880,6 +1896,16 @@ mod tests {
             issues: numbers.iter().copied().map(issue).collect(),
             next: next.map(str::to_owned),
         }
+    }
+
+    #[test]
+    fn a_list_ends_at_the_first_issue_not_wanted() {
+        let of = |numbers: &[u64], next| page("a", numbers, next);
+
+        let read = of(&[9, 8, 7], Some("p2")).while_wanted(|issue| issue.number > 7);
+        assert_eq!(read, of(&[9, 8], None));
+        let read = of(&[9, 8], Some("p2")).while_wanted(|issue| issue.number > 7);
+        assert_eq!(read, of(&[9, 8], Some("p2")));
     }
 
     #[test]

@@ -641,7 +641,7 @@ pub enum HoldReason {
     /// A serious problem is reported with it, or with an earlier version that
     /// may not be fixed yet.
     ReportedProblem {
-        /// The reports, open now.
+        /// The reports.
         problems: Vec<Problem>,
         /// When it may install, in seconds since the Unix epoch, if they are
         /// all about earlier versions.

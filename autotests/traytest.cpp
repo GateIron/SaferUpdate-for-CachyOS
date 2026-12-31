@@ -131,7 +131,7 @@ private Q_SLOTS:
         m_mock->reset();
         m_notifications->shown.clear();
         m_notifications->closed.clear();
-        m_backend = std::make_unique<Backend>(QDBusConnection::systemBus(), QDBusConnection::sessionBus());
+        m_backend = std::make_unique<Backend>(QDBusConnection::systemBus(), QDBusConnection::sessionBus(), u"/proc"_s);
         QTRY_VERIFY(!m_backend->client()->pending());
         m_window = std::make_unique<QWindow>();
         m_tray = std::make_unique<Tray>(u"saferupdate-tray"_s, m_backend.get());

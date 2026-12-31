@@ -177,6 +177,9 @@ Cancel. Both changes come with PropertiesChanged.
          machine, was installed since it started. While the rules are not
          valid, the shipped ones name them. -->
     <property name="RestartNeeded" type="b" access="read"/>
+    <!-- Whether a service of the system runs from files an update replaced
+         since it started. -->
+    <property name="ServicesOutdated" type="b" access="read"/>
     <!-- Why updates are paused, for a person to read, or empty: the rules in
          /etc/saferupdate.conf, read again at every call, are not valid, and
          each method that plans, installs or acknowledges fails with

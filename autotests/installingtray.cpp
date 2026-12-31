@@ -22,7 +22,7 @@ int main(int argc, char *argv[])
     QApplication app(argc, argv);
     KAboutData::setApplicationData(aboutSaferUpdate());
     KDBusService service(KDBusService::Unique);
-    Backend backend(QDBusConnection::systemBus(), QDBusConnection::sessionBus());
+    Backend backend(QDBusConnection::systemBus(), QDBusConnection::sessionBus(), u"/proc"_s);
     QWindow window;
     Notifier notifier(&backend, &window);
     const Relaunch relaunch(&backend, &notifier, &window, &service);

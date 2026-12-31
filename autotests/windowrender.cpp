@@ -7,6 +7,7 @@
 
 #include "about.h"
 #include "backend.h"
+#include "fakeproc.h"
 #include "mockservice.h"
 #include "privatebus.h"
 #include "updatechoice.h"
@@ -46,6 +47,8 @@ struct State {
     std::function<void(MockService &)> setUp;
     // What the person did then.
     std::function<void(QQuickWindow *)> then = nullptr;
+    // What runs meanwhile.
+    QList<FakeProc::Process> processes = {};
 };
 
 template<typename... Args>
@@ -119,6 +122,22 @@ const QList<State> states{
          mock.setPlan(u"ready.plan.json"_s);
          mock.startCountdown(30);
      }},
+    {"programs-to-restart",
+     [](MockService &mock) {
+         mock.setPlan(u"waiting.plan.json"_s);
+         mock.setLastRun(u"installed.last-run.json"_s);
+     },
+     nullptr,
+     {{u"/user.slice/app-org.example.edit@1.service"_s, u"/usr/bin/edit (deleted)"_s},
+      {u"/user.slice/app-web\\x2dbrowser@1.service"_s, u"/opt/web/web (deleted)"_s}}},
+    {"desktop-to-restart",
+     [](MockService &mock) {
+         mock.setPlan(u"waiting.plan.json"_s);
+         mock.setLastRun(u"installed.last-run.json"_s);
+         mock.setServicesOutdated(true);
+     },
+     nullptr,
+     {{u"/user.slice/app-org.example.edit@1.service"_s, u"/usr/bin/edit (deleted)"_s}}},
     {"restart-needed",
      [](MockService &mock) {
          mock.setLastRun(u"restart.last-run.json"_s);
@@ -362,7 +381,11 @@ int render(const State &state, int number, const QString &busAddress, const QStr
     previousHandler = qInstallMessageHandler(collect);
 
     MockService mock(busAddress);
-    Backend backend(QDBusConnection::systemBus(), QDBusConnection::sessionBus());
+    FakeProc proc;
+    for (const FakeProc::Process &process : state.processes) {
+        proc.start(process);
+    }
+    Backend backend(QDBusConnection::systemBus(), QDBusConnection::sessionBus(), proc.path());
     QQmlApplicationEngine engine;
     KLocalization::setupLocalizedContext(&engine);
     engine.setInitialProperties({{u"backend"_s, QVariant::fromValue(&backend)}, {u"aboutData"_s, QVariant::fromValue(aboutSaferUpdate())}});

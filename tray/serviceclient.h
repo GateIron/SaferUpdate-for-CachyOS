@@ -36,6 +36,8 @@ class ServiceClient : public QObject
     Q_PROPERTY(QDateTime countdownEnds READ countdownEnds NOTIFY countdownEndsChanged)
     // The computer runs older builds than are installed until it restarts.
     Q_PROPERTY(bool restartNeeded READ restartNeeded NOTIFY restartNeededChanged)
+    // A service of the system runs from files an update replaced.
+    Q_PROPERTY(bool servicesOutdated READ servicesOutdated NOTIFY servicesOutdatedChanged)
     // Why updates are paused, as the service says it, or empty.
     Q_PROPERTY(QString settingsProblem READ settingsProblem NOTIFY settingsProblemChanged)
     // What the service warned of during the last operation started here.
@@ -94,6 +96,7 @@ public:
     int scheduleTime() const;
     QDateTime countdownEnds() const;
     bool restartNeeded() const;
+    bool servicesOutdated() const;
     QString settingsProblem() const;
     QStringList warnings() const;
     bool pending() const;
@@ -128,6 +131,7 @@ Q_SIGNALS:
     void scheduleChanged();
     void countdownEndsChanged();
     void restartNeededChanged();
+    void servicesOutdatedChanged();
     void settingsProblemChanged();
     void warningsChanged();
     void pendingChanged();
@@ -164,6 +168,7 @@ private:
     int m_scheduleTime = 0;
     QDateTime m_countdownEnds;
     bool m_restartNeeded = false;
+    bool m_servicesOutdated = false;
     QString m_settingsProblem;
     QStringList m_warnings;
     int m_pending = 0;

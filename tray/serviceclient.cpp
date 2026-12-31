@@ -185,6 +185,11 @@ bool ServiceClient::restartNeeded() const
     return m_restartNeeded;
 }
 
+bool ServiceClient::servicesOutdated() const
+{
+    return m_servicesOutdated;
+}
+
 QString ServiceClient::settingsProblem() const
 {
     return m_settingsProblem;
@@ -340,6 +345,9 @@ void ServiceClient::apply(const QVariantMap &properties)
         } else if (name == u"RestartNeeded" && value.toBool() != m_restartNeeded) {
             m_restartNeeded = value.toBool();
             Q_EMIT restartNeededChanged();
+        } else if (name == u"ServicesOutdated" && value.toBool() != m_servicesOutdated) {
+            m_servicesOutdated = value.toBool();
+            Q_EMIT servicesOutdatedChanged();
         } else if (name == u"SettingsProblem" && value.toString() != m_settingsProblem) {
             m_settingsProblem = value.toString();
             Q_EMIT settingsProblemChanged();

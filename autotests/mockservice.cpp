@@ -81,6 +81,11 @@ bool MockService::restartNeeded() const
     return m_restartNeeded;
 }
 
+bool MockService::servicesOutdated() const
+{
+    return m_servicesOutdated;
+}
+
 QString MockService::settingsProblem() const
 {
     return m_settingsProblem;
@@ -107,10 +112,14 @@ void MockService::reset()
     setScheduleState(false, u"03:00"_s);
     m_countdownEnds = 0;
     m_restartNeeded = false;
+    m_servicesOutdated = false;
     m_updatesItself = false;
     m_asks = false;
     m_settingsProblem.clear();
-    propertiesChanged({{u"CountdownEnds"_s, m_countdownEnds}, {u"RestartNeeded"_s, m_restartNeeded}, {u"SettingsProblem"_s, m_settingsProblem}});
+    propertiesChanged({{u"CountdownEnds"_s, m_countdownEnds},
+                       {u"RestartNeeded"_s, m_restartNeeded},
+                       {u"ServicesOutdated"_s, m_servicesOutdated},
+                       {u"SettingsProblem"_s, m_settingsProblem}});
 }
 
 void MockService::setState(const QString &state)
@@ -164,6 +173,12 @@ void MockService::setRestartNeeded(bool needed)
 {
     m_restartNeeded = needed;
     propertiesChanged({{u"RestartNeeded"_s, m_restartNeeded}});
+}
+
+void MockService::setServicesOutdated(bool outdated)
+{
+    m_servicesOutdated = outdated;
+    propertiesChanged({{u"ServicesOutdated"_s, m_servicesOutdated}});
 }
 
 void MockService::setScheduleState(bool enabled, const QString &time)

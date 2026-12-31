@@ -2,14 +2,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Whether the machine runs older builds than are installed, told by when each
-//! package was installed.
+//! package was installed, and for the system's services by what they run from.
 
 use super::Target;
 use crate::Error;
 use crate::pacman::{configured_alpm, installs_kernel};
 use crate::rules::Rules;
 use std::fs;
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
+use std::process;
 
 /// A package installed since the machine started.
 struct Changed {
@@ -72,6 +74,80 @@ pub(super) fn running_kernel(root: &Path) -> Option<String> {
     Some(fs::read_to_string(pkgbase).ok()?.trim().to_owned())
 }
 
+/// Whether a service of the system runs from a program or a library replaced
+/// since it started. This service, which ends by itself, does not count.
+#[must_use]
+pub fn services_outdated() -> bool {
+    services_outdated_in(Path::new("/proc"), process::id())
+}
+
+fn services_outdated_in(proc: &Path, this: u32) -> bool {
+    let Ok(processes) = fs::read_dir(proc) else {
+        return false;
+    };
+    processes
+        .flatten()
+        .filter(|process| {
+            let name = process.file_name();
+            name.to_str()
+                .and_then(|name| name.parse::<u32>().ok())
+                .is_some_and(|pid| pid != this)
+        })
+        .any(|process| {
+            let process = process.path();
+            is_service(&process) && runs_replaced_files(&process) && shares_usr(&process, proc)
+        })
+}
+
+/// Of the system, not of a person's session: whose programs run is for the
+/// window of each to say.
+fn is_service(process: &Path) -> bool {
+    fs::read_to_string(process.join("cgroup")).is_ok_and(|groups| {
+        groups
+            .lines()
+            .filter_map(|line| line.strip_prefix("0::"))
+            .any(|group| {
+                group == "/init.scope"
+                    || group.starts_with("/system.slice/") && group.contains(".service")
+            })
+    })
+}
+
+/// Whether the code a process runs was replaced since it was loaded. The
+/// window asks the same of its person's processes in tray/outdated.cpp, which
+/// cannot call this and has no need of root: a change to one is made to both.
+fn runs_replaced_files(process: &Path) -> bool {
+    // Fonts, caches and the like are mapped too, but not to be run. The
+    // program itself is among what is.
+    fs::read(process.join("maps")).is_ok_and(|maps| {
+        String::from_utf8_lossy(&maps).lines().any(|line| {
+            line.strip_suffix(" (deleted)").is_some_and(|line| {
+                let runs = line
+                    .split(' ')
+                    .nth(1)
+                    .is_some_and(|permissions| permissions.contains('x'));
+                let path = line.find('/').map_or("", |start| &line[start..]);
+                runs && is_installed(path)
+            })
+        })
+    })
+}
+
+/// Whether `path` is where packages install programs.
+fn is_installed(path: &str) -> bool {
+    path.starts_with("/usr/") && !path.starts_with("/usr/local/") || path.starts_with("/opt/")
+}
+
+/// Whether a process has the machine's own `/usr`, not a container's.
+fn shares_usr(process: &Path, proc: &Path) -> bool {
+    let usr = |process: &Path| {
+        let usr = fs::metadata(process.join("root/usr")).ok()?;
+        Some((usr.dev(), usr.ino()))
+    };
+    let theirs = usr(process);
+    theirs.is_some() && theirs == usr(&proc.join("self"))
+}
+
 /// In seconds since the Unix epoch.
 fn boot_time() -> Option<i64> {
     fs::read_to_string("/proc/stat")
@@ -83,6 +159,7 @@ fn boot_time() -> Option<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::symlink;
 
     fn changed(name: &str, kernel: bool) -> Changed {
         Changed {
@@ -137,6 +214,49 @@ mod tests {
     fn other_packages_do_not() {
         assert!(!needs(&[changed("firefox", false)], Some("linux-cachyos")));
         assert!(!needs(&[changed("firefox", false)], None));
+    }
+
+    #[test]
+    fn a_service_on_replaced_code_is_outdated() {
+        const SERVICE: &str = "/system.slice/sshd.service";
+        const CODE: &str = "7f00-7f01 r-xp 00001000 00:1b 42    ";
+        const DATA: &str = "7f00-7f01 r--p 00001000 00:1b 42    ";
+        for (outdated, group, permissions, file) in [
+            (true, SERVICE, CODE, "/usr/lib/libcrypto.so.3 (deleted)"),
+            (true, "/init.scope", CODE, "/usr/lib/libc.so.6 (deleted)"),
+            (false, SERVICE, CODE, "/usr/lib/libcrypto.so.3"),
+            (false, SERVICE, DATA, "/usr/lib/locale/C.utf8 (deleted)"),
+            (false, SERVICE, CODE, "/memfd:jit (deleted)"),
+            (false, SERVICE, CODE, "/usr/local/lib/own.so (deleted)"),
+            (
+                false,
+                "/user.slice/user-1000.slice/user@1000.service/app.slice/app-kate@1.service",
+                CODE,
+                "/usr/bin/kate (deleted)",
+            ),
+            (
+                false,
+                "/system.slice/docker-1f.scope",
+                CODE,
+                "/usr/bin/redis-server (deleted)",
+            ),
+        ] {
+            let proc = tempfile::tempdir().unwrap();
+            for process in ["self", "7"] {
+                fs::create_dir(proc.path().join(process)).unwrap();
+                symlink("/", proc.path().join(process).join("root")).unwrap();
+            }
+            let process = proc.path().join("7");
+            fs::write(process.join("cgroup"), format!("0::{group}\n")).unwrap();
+            fs::write(process.join("maps"), format!("{permissions}{file}\n")).unwrap();
+
+            assert_eq!(
+                services_outdated_in(proc.path(), 1),
+                outdated,
+                "{group} {file}"
+            );
+            assert!(!services_outdated_in(proc.path(), 7), "itself");
+        }
     }
 
     #[test]

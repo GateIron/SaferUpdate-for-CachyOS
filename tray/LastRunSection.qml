@@ -135,14 +135,6 @@ ColumnLayout {
             onTriggered: section.session.restart()
         }
     }
-    // Nothing needs a restart, but a program already running keeps the old
-    // version of what it loaded.
-    QQC2.Label {
-        Layout.fillWidth: true
-        visible: (section.lastRun.outcome === LastRun.Installed || section.lastRun.outcome === LastRun.Finished) && !section.status.restartNeeded
-        text: KI18n.i18nc("@info", "Running programs will receive their updates on next restart of each affected program.")
-        wrapMode: Text.Wrap
-    }
     Kirigami.InlineMessage {
         objectName: "runErrors"
         Layout.fillWidth: true

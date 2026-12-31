@@ -14,6 +14,7 @@ pkgbase = saferupdate
 	depends = git
 	depends = glibc
 	depends = gnupg
+	depends = kconfig
 	depends = kcoreaddons
 	depends = kdbusaddons
 	depends = ki18n

@@ -23,6 +23,7 @@ class MockService : public QObject, protected QDBusContext
     Q_PROPERTY(QString ScheduleTime READ scheduleTime)
     Q_PROPERTY(qulonglong CountdownEnds READ countdownEnds)
     Q_PROPERTY(bool RestartNeeded READ restartNeeded)
+    Q_PROPERTY(bool ServicesOutdated READ servicesOutdated)
     Q_PROPERTY(QString SettingsProblem READ settingsProblem)
 
     // Each call it was sent, such as "Update(true)", oldest first.
@@ -41,6 +42,7 @@ public:
     QString scheduleTime() const;
     qulonglong countdownEnds() const;
     bool restartNeeded() const;
+    bool servicesOutdated() const;
     QString settingsProblem() const;
     QStringList calls() const;
 
@@ -56,6 +58,7 @@ public:
     // The record in file, as of a run that finished secondsAgo.
     Q_INVOKABLE void setLastRunJustFinished(const QString &file, int secondsAgo = 0);
     Q_INVOKABLE void setRestartNeeded(bool needed);
+    Q_INVOKABLE void setServicesOutdated(bool outdated);
     // Why updates are paused, which refuses every call, or empty.
     Q_INVOKABLE void setSettingsProblem(const QString &problem);
     // As the settings file edited by hand: the property changes, and no
@@ -120,6 +123,7 @@ private:
     QString m_scheduleTime;
     qulonglong m_countdownEnds = 0;
     bool m_restartNeeded = false;
+    bool m_servicesOutdated = false;
     bool m_updatesItself = false;
     bool m_asks = false;
     QString m_settingsProblem;

@@ -13,6 +13,7 @@ class LastRun;
 class Plan;
 class QWindow;
 class RunProgress;
+class RunningPrograms;
 class ServiceClient;
 class Session;
 class Status;
@@ -29,17 +30,20 @@ class Backend : public QObject
     Q_PROPERTY(LastRun *lastRun READ lastRun CONSTANT)
     Q_PROPERTY(RunProgress *progress READ progress CONSTANT)
     Q_PROPERTY(Status *status READ status CONSTANT)
+    Q_PROPERTY(RunningPrograms *running READ running CONSTANT)
     Q_PROPERTY(Session *session READ session CONSTANT)
 
 public:
-    // system is the bus the service is on, session the desktop's.
-    Backend(const QDBusConnection &system, const QDBusConnection &session, QObject *parent = nullptr);
+    // system is the bus the service is on, session the desktop's; proc is
+    // /proc, or a folder laid out as it is.
+    Backend(const QDBusConnection &system, const QDBusConnection &session, const QString &proc, QObject *parent = nullptr);
 
     ServiceClient *client() const;
     Plan *plan() const;
     LastRun *lastRun() const;
     RunProgress *progress() const;
     Status *status() const;
+    RunningPrograms *running() const;
     Session *session() const;
 
     // For the window as it opens: SaferUpdate updates itself, or else checks
@@ -64,5 +68,6 @@ private:
     LastRun *m_lastRun;
     RunProgress *m_progress;
     Status *m_status;
+    RunningPrograms *m_running;
     Session *m_session;
 };

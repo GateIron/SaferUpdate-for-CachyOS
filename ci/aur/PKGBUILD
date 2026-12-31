@@ -15,6 +15,7 @@ depends=(base-devel
          git
          glibc
          gnupg
+         kconfig
          kcoreaddons
          kdbusaddons
          ki18n

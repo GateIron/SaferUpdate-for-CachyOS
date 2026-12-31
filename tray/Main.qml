@@ -19,6 +19,7 @@ Kirigami.ApplicationWindow {
     visible: false
 
     onVisibleChanged: {
+        root.backend.running.watching = visible;
         if (visible) {
             root.backend.client.refresh();
         }

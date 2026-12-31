@@ -38,6 +38,7 @@ pub use cancel::Cancel;
 pub use links::Unprovided;
 pub use mirrors::SpeedHistory;
 pub use progress::{Downloaded, MirrorReport, Progress, Step};
+pub use restart::services_outdated;
 pub use snapshots::Snapshot;
 pub use verify::Difference;
 

@@ -702,6 +702,16 @@ TestCase {
         verify(item("lastRunSentence").text.indexOf("12 updates") >= 0);
     }
 
+    function test_programsToRestart() {
+        const message = item("outdatedMessage");
+        verify(!message.visible);
+        mock.setServicesOutdated(true);
+        tryCompare(message, "visible", true);
+        verify(message.actions[0].visible);
+        mock.setRestartNeeded(true);
+        tryCompare(message, "visible", false);
+    }
+
     function test_buildsFromTheAurAreListedForReview() {
         waitForLastRun("restart.last-run.json");
         const sentence = item("lastRunSentence");

@@ -19,6 +19,7 @@ Kirigami.ScrollablePage {
     required property var aboutData
     readonly property ServiceClient client: backend.client
     readonly property Plan plan: backend.plan
+    readonly property RunningPrograms running: backend.running
     readonly property bool idle: client.idle || updatingItself
     // Shown as when idle, under the dialog that says so.
     readonly property bool updatingItself: client.state === ServiceClient.State.UpdatingItself
@@ -278,6 +279,21 @@ Kirigami.ScrollablePage {
             status: page.backend.status
             session: page.backend.session
             onListRequested: (title, sections) => listDialog.show(title, sections)
+        }
+        Kirigami.InlineMessage {
+            objectName: "outdatedMessage"
+            Layout.fillWidth: true
+            // A restart of the computer restarts these too.
+            visible: page.idle && page.running.outdated !== "" && !page.backend.status.restartNeeded
+            type: Kirigami.MessageType.Information
+            text: KI18n.i18nc("@info %1 is a list, such as Firefox, Kate, and your desktop",
+                              "Some updated programs are running. To complete their updates, restart: %1.", page.running.outdated)
+            actions: Kirigami.Action {
+                visible: page.running.desktopOutdated
+                text: KI18n.i18nc("@action:button", "Restart the Computer")
+                icon.name: "system-reboot-update"
+                onTriggered: page.backend.session.restart()
+            }
         }
         QQC2.Label {
             objectName: "checked"

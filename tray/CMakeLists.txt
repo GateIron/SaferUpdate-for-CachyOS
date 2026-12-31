@@ -33,8 +33,10 @@ target_sources(SaferUpdateTray PRIVATE
     clipboard.cpp
     holds.cpp
     lastrun.cpp
+    outdated.cpp
     packagelist.cpp
     plan.cpp
+    runningprograms.cpp
     runprogress.cpp
     serviceclient.cpp
     session.cpp
@@ -50,6 +52,9 @@ target_link_libraries(SaferUpdateTray PUBLIC
     KF6::CoreAddons
     KF6::I18n
     KF6::I18nQml
+    PRIVATE
+    Qt::Concurrent
+    KF6::ConfigCore
 )
 
 add_library(SaferUpdateTrayDesktop STATIC notifier.cpp relaunch.cpp tray.cpp)

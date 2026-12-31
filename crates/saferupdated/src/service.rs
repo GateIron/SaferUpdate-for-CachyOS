@@ -14,7 +14,7 @@ use crate::schedule::Timer;
 use futures_lite::future;
 use jiff::ZonedDateTime;
 use jiff::tz::TimeZone;
-use saferupdate_core::apply::{Progress, Step, Target, Update};
+use saferupdate_core::apply::{Progress, Step, Target, Update, services_outdated};
 use saferupdate_core::plan::{HoldReason, Plan};
 use saferupdate_core::planner::Pick;
 use saferupdate_core::record::{Held, LastRun, Outcome};
@@ -469,6 +469,13 @@ impl Service {
         .await
     }
 
+    /// Read from the processes when asked. Whose program each is stays
+    /// here: anyone signed in may read this.
+    #[zbus(property)]
+    async fn services_outdated(&self) -> bool {
+        blocking::unblock(services_outdated).await
+    }
+
     /// Why updates are paused, read afresh: empty while the rules are valid.
     #[zbus(property)]
     async fn settings_problem(&self) -> String {
@@ -807,6 +814,7 @@ impl Service {
         self.last_run_invalidate(emitter).await?;
         if changed {
             self.restart_needed_changed(emitter).await?;
+            self.services_outdated_changed(emitter).await?;
         }
         match record.outcome {
             Outcome::Installed

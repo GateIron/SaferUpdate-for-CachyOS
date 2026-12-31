@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "backend.h"
+#include "fakeproc.h"
 #include "mockservice.h"
 #include "privatebus.h"
 
@@ -35,7 +36,7 @@ public Q_SLOTS:
     {
         KLocalization::setupLocalizedContext(engine);
         auto *mock = new MockService(m_busAddress, engine);
-        auto *backend = new Backend(QDBusConnection::systemBus(), QDBusConnection::sessionBus(), engine);
+        auto *backend = new Backend(QDBusConnection::systemBus(), QDBusConnection::sessionBus(), m_proc.path(), engine);
         engine->rootContext()->setContextProperty(u"mock"_s, mock);
         engine->rootContext()->setContextProperty(u"backend"_s, backend);
         engine->rootContext()->setContextProperty(u"aboutData"_s, QVariant::fromValue(KAboutData(u"saferupdate-tray"_s, u"SaferUpdate"_s, u"1.0"_s)));
@@ -43,6 +44,7 @@ public Q_SLOTS:
 
 private:
     const QString m_busAddress;
+    const FakeProc m_proc;
 };
 
 int main(int argc, char *argv[])

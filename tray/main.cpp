@@ -46,7 +46,7 @@ int main(int argc, char *argv[])
     // one's window and exits.
     KDBusService service(KDBusService::Unique);
 
-    Backend backend(QDBusConnection::systemBus(), QDBusConnection::sessionBus());
+    Backend backend(QDBusConnection::systemBus(), QDBusConnection::sessionBus(), u"/proc"_s);
 
     QQmlApplicationEngine engine;
     KLocalization::setupLocalizedContext(&engine);

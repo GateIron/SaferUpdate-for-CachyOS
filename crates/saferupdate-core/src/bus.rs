@@ -128,6 +128,11 @@ mod client {
         #[zbus(property)]
         fn restart_needed(&self) -> zbus::Result<bool>;
 
+        /// Whether a service of the system runs from files an update
+        /// replaced since it started.
+        #[zbus(property)]
+        fn services_outdated(&self) -> zbus::Result<bool>;
+
         #[zbus(signal)]
         fn step_started(&self, step: &str) -> zbus::Result<()>;
 

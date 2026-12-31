@@ -9,8 +9,8 @@
 //!   each `.PKGINFO` gives the build's date and relations, and the daily
 //!   snapshots in `/repos/` show the first day a build was no longer in a
 //!   testing, staging or unstable repository. The snapshots from May 2023 to
-//!   May 2024 lack those repositories, so a build then counts from its
-//!   upload.
+//!   May 2024 lack the testing and staging repositories, so a build that
+//!   passed through them then counts from its upload.
 //! - CachyOS keeps no history of its repositories, so each version of its
 //!   kernels and NVIDIA driver is dated by the commit that set it in its
 //!   PKGBUILD, up to three days before the build was published. A version

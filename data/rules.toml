@@ -122,7 +122,8 @@ repositories = [
     "cachyos-extra-znver4",
 ]
 # A change fixes what was reported when its title gives the report's number, or
-# has one of these words and shares another word with the report.
+# has one of these words and shares another word with the report's title, or a
+# name with a number in it, such as ath11k, with its text.
 fix_words = [
     "fix",
     "fixes",
@@ -316,9 +317,9 @@ phrases = ["reinstall", "remove"]
 # For probation_days from the change, or from when the package was first seen,
 # each new build waits wait_days from when it was pushed: an account that took
 # a package over could otherwise wait out the first wait and push its payload
-# after. Should the record of maintainers be lost, each package waits afresh. A
-# person may install one sooner, with an administrator's password; Skip Wait
-# does not.
+# after. Should the record of maintainers be unreadable, each package waits
+# afresh. A person may install one sooner, with an administrator's password;
+# Skip Wait does not.
 [aur]
 rpc = "https://aur.archlinux.org/rpc/v5"
 git = "https://aur.archlinux.org"

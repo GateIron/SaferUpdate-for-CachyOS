@@ -85,7 +85,8 @@ to be safe.*</ins>
   foundation (glibc, systemd, mkinitcpio):** 7 days, and 1 day for any other
   new build of them.
 - **An AUR package that is new here, has a new maintainer, or has none:** 14
-  days.
+  days. Each new build of any AUR package waits as long, for 90 days
+  after SaferUpdate first sees the package.
 - **An update with an open report of a serious problem:** until the report
   closes or Arch builds the package again with a fix. The version after a
   reported one waits until it has been out for 7 days.
@@ -96,8 +97,10 @@ to be safe.*</ins>
 A fix for a flaw in CISA's catalog of those used in attacks installs at once,
 unless a problem is reported in that build.
 
-A wait counts from when the update reached its repository, and ends as its
-last day begins, local time. The window shows that day.
+A wait counts from when the update reached its repository, or for an AUR
+package from when the change was first seen and its build was pushed, whichever
+is later. It ends as its last day begins, local time. The window shows that
+day.
 
 Kernels and NVIDIA drivers that wait are downloaded each night to
 `/var/cache/saferupdate/kept`, so that each version installs as its own wait
@@ -117,11 +120,12 @@ waits with what it needs, and the rest installs.
 ## Packages in the Way
 
 An installed package can conflict with an upgrade that does not say it
-replaces it. SaferUpdate removes the package, and says so, when it was
-installed only as a dependency, nothing will need it, and it holds only
-libraries, what is built against them, documentation and translations. It also
-removes one that no repository nor the AUR has any more and that needs what the
-update replaces.
+replaces it, or need what the update replaces when no repository nor the AUR
+has it any more. SaferUpdate removes the package, and says so, when it was
+installed only as a dependency, no other package needs it, can use it or may
+link to it, pacman's configuration does not keep it (`HoldPkg`, `IgnorePkg`,
+`IgnoreGroup`), and it holds only libraries, what is built against them,
+documentation and translations.
 
 Otherwise the upgrade waits, and the window says why. Checking it there
 installs it and removes the package, unless something still needs the package.
@@ -132,7 +136,8 @@ AUR packages update after the rest has installed. makepkg builds each one as
 `saferupdate-build`, an account that signs nobody in and cannot use sudo, in a
 sandbox that hides `/home`, the system bus and other processes, keeps the rest
 of the system read-only, and limits memory, processes and time (`[aur]` in the
-rules). What only the build needed is removed after.
+rules). What only the build needed is removed after. To show how much an update
+downloads, a check asks the server of each source how large the file is.
 
 The sandbox guards the system while a package builds. What it builds installs
 as root, and a malicious package is still malicious. What changed in each build
@@ -141,11 +146,11 @@ last run for you to review. Nothing installs whose build changed since it was
 planned.
 
 - **New maintainers:** a package new to the machine, or with a new maintainer or
-  none, waits `wait_days`, and for `probation_days` (90) from then each new
-  build waits as long. It waits longer while it is flagged there, never
-  installs if the AUR deleted it, and starts its wait again if it changes hands
-  again. To install one sooner, check it in the window or use
-  `saferupdate approve`; `--skip-wait` does not.
+  none, waits `wait_days`. For `probation_days` (90) from when that was first
+  seen, each new build waits as long from when it was pushed. It waits longer
+  while it is flagged in the AUR, never installs if the AUR deleted it, and
+  starts its wait again if it changes hands again. To install one sooner, check
+  it in the window or use `saferupdate approve`; `--skip-wait` does not.
 - **Rebuilds:** a package is built again when a library it needs changes its
   soname or is gone, or when it is for a Python, Perl or Ruby version no longer
   installed.
@@ -163,7 +168,8 @@ The AUR keeps no history of its maintainers, so SaferUpdate keeps its own in
 
 Until they are on the AUR, SaferUpdate and Logout Screen Plus (`[gateiron]` in
 the rules) update from their newest release on GitHub. SaferUpdate installs
-before anything else, with no password asked, and its new build does the rest.
+before anything else, with no password asked, and its new build does the rest;
+a release that needs more than is installed installs with the rest instead.
 
 A release installs only when it is newer and is signed by GateIron's release
 key (fingerprint `A4AF 4B18 3171 151D CACE CD64 ABAD 5DE9 E09E 9D42`, until

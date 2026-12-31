@@ -400,6 +400,24 @@ private Q_SLOTS:
         QCOMPARE(m_updates->consequences(), u"Also cleared, because it needs what you cleared: mesa."_s);
     }
 
+    void whatCanBePickedOfASetIsChosenWithoutTheRest()
+    {
+        load(u"held.plan.json"_s, [](QJsonObject &entry) {
+            if (entry[u"name"].toString() == u"qt6-wayland") {
+                entry[u"may_be_picked"] = false;
+            } else if (entry[u"name"].toString().startsWith(u"qt6-")) {
+                entry[u"needs"] = QJsonArray();
+            }
+        });
+
+        m_updates->toggleOpen(row(u"Blocked"_s));
+        QVERIFY(!value(u"qt6"_s, UpdateChoice::SelectableRole).toBool());
+        m_updates->toggleAll();
+
+        QVERIFY(picked().contains(u"qt6-base 6.13.0-1"_s));
+        QVERIFY(!picked().contains(u"qt6-wayland 6.13.0-1"_s));
+    }
+
     // One build of an update leaves and the rest are as they were.
     void theBuildAPersonChoseStaysChosen()
     {

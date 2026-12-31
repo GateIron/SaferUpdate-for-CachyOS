@@ -80,6 +80,9 @@ pub trait PackageManager {
     /// What a repository package is, as its repository says.
     fn description(&self, package: &str) -> Option<String>;
 
+    /// The version of a repository package, and how it relates to others.
+    fn relations(&self, package: &str) -> Option<(String, Relations)>;
+
     /// The sonames the programs and libraries an installed package has
     /// need, as they name them: `libicuuc.so.76`.
     fn links(&self, package: &str) -> BTreeSet<String>;
@@ -158,6 +161,8 @@ pub struct Relations {
     pub depends: Vec<String>,
     /// What it provides.
     pub provides: Vec<String>,
+    /// What it conflicts with.
+    pub conflicts: Vec<String>,
 }
 
 /// An older build from CachyOS's archive that an upgrade installs in place
@@ -186,6 +191,8 @@ pub struct InstalledBuild {
     pub depends: Vec<String>,
     /// What it provides.
     pub provides: Vec<String>,
+    /// What it conflicts with.
+    pub conflicts: Vec<String>,
 }
 
 /// What says whether an installed package may be removed.
@@ -373,8 +380,11 @@ pub fn plan(
         found: &found,
         news: &news,
         now,
+        at_most: None,
     };
     let mut settled = planning.settle(&Choice::Recommended)?;
+    let ready = planning.ready(&settled);
+    planning.at_most = planning.settle(&Choice::Everything { ready }).ok();
     let worth_keeping = rules.worth_keeping(&graph, &settled.resolution.holds);
     let mut left_out = Vec::new();
     let picking = if let Some(picks) = &local.picks {
@@ -386,15 +396,17 @@ pub fn plan(
     } else {
         Some(planning.picking(&settled))
     };
-    local.left_out = left_out;
-    local.worth_keeping = worth_keeping;
     let kernels: BTreeSet<&str> = settled
         .foreign
         .iter()
         .filter(|entry| entry.status == Status::Install)
         .filter_map(|entry| entry.update.rebuild.as_ref()?.kernel())
         .collect();
-    let needing_kernels = rules::needing(&graph, &found.updates, &kernels);
+    let needing_kernels = rules::needing(&graph, &found.updates, &kernels, &|dependency| {
+        planning.new_for(dependency)
+    });
+    local.left_out = left_out;
+    local.worth_keeping = worth_keeping;
     let (mut plan, more) = settled.into_plan(&offers, &news, created)?;
     plan = plan.with_needing_kernels(needing_kernels);
     if let Some((picking, sets)) = picking {
@@ -414,12 +426,17 @@ enum Choice {
     Trying(BTreeSet<String>),
     /// All that a person could pick, to find what no choice of theirs would
     /// install.
-    Everything,
+    Everything {
+        /// What installs when nobody picks.
+        ready: BTreeSet<String>,
+    },
     Picked {
         /// What they left out, by name, and why it waits.
         rest: BTreeMap<String, HoldReason>,
         /// By name and version.
         archived: BTreeSet<(String, String)>,
+        /// What installs when nobody picks.
+        ready: BTreeSet<String>,
         /// What they chose where several packages provide what an update
         /// needs.
         providers: BTreeSet<String>,
@@ -428,17 +445,26 @@ enum Choice {
 
 impl Choice {
     fn deciding(&self) -> Deciding<'_> {
-        static NONE: BTreeSet<(String, String)> = BTreeSet::new();
+        static NO_BUILDS: BTreeSet<(String, String)> = BTreeSet::new();
         match self {
             Self::Recommended | Self::Trying(_) => Deciding::Rules,
-            Self::Everything => Deciding::Person(&NONE),
-            Self::Picked { archived, .. } => Deciding::Person(archived),
+            Self::Everything { ready } => Deciding::Person {
+                archived: &NO_BUILDS,
+                ready,
+            },
+            Self::Picked {
+                archived, ready, ..
+            } => Deciding::Person { archived, ready },
         }
+    }
+
+    fn is_a_persons(&self) -> bool {
+        matches!(self, Self::Everything { .. } | Self::Picked { .. })
     }
 
     fn providers(&self) -> BTreeSet<String> {
         match self {
-            Self::Recommended | Self::Everything => BTreeSet::new(),
+            Self::Recommended | Self::Everything { .. } => BTreeSet::new(),
             Self::Trying(providers) | Self::Picked { providers, .. } => providers.clone(),
         }
     }
@@ -449,7 +475,7 @@ impl Choice {
     fn leaves_module(&self, package: &str) -> bool {
         match self {
             Self::Recommended | Self::Trying(_) => false,
-            Self::Everything => true,
+            Self::Everything { .. } => true,
             Self::Picked { rest, .. } => rest
                 .get(package)
                 .is_some_and(|reason| *reason != HoldReason::NotPicked),
@@ -471,6 +497,9 @@ struct Planning<'p, 's, M> {
     found: &'p foreign::Found,
     news: &'p [Notice],
     now: i64,
+    /// What installs when a person picks all they can. Should it not settle,
+    /// what waits stays as it is recommended.
+    at_most: Option<Settled>,
 }
 
 /// An upgrade the package manager accepts, and what waits.
@@ -599,7 +628,12 @@ impl<M: PackageManager> Planning<'_, '_, M> {
                         choice.deciding().ties(),
                     );
                     let unbuilt = unbuilt(&foreign, &resolution.holds, choice);
-                    if unmet.is_empty() && unbuilt.is_none() && !resolution.may_unfit(&decisions) {
+                    let unfit = resolution.may_unfit(&decisions)
+                        || choice.is_a_persons()
+                            && self
+                                .graph
+                                .splits_a_source(&resolution.holds, choice.deciding());
+                    if unmet.is_empty() && unbuilt.is_none() && !unfit {
                         // What only a foreign update that waits needed is not
                         // added.
                         if resolution.hold_foreign(&foreign) {
@@ -645,7 +679,7 @@ impl<M: PackageManager> Planning<'_, '_, M> {
     fn decide(&mut self, choice: &Choice, held: &BTreeMap<String, HoldReason>) -> Decisions {
         let rules = match choice {
             Choice::Recommended | Choice::Trying(_) => self.rules,
-            Choice::Everything | Choice::Picked { .. } => &self.at_once,
+            Choice::Everything { .. } | Choice::Picked { .. } => &self.at_once,
         };
         let mut lacking = BTreeSet::new();
         loop {
@@ -706,7 +740,9 @@ impl<M: PackageManager> Planning<'_, '_, M> {
     /// one was learned to need, those that install with `recommended`, or all
     /// of them when none does.
     fn needs(&self, recommended: &Settled) -> Needs {
-        let mut needs = rules::needs(self.graph, &self.found.updates);
+        let mut needs = rules::needs(self.graph, &self.found.updates, &|dependency| {
+            self.new_for(dependency)
+        });
         let offers: BTreeMap<&str, &Offer> = self
             .offers
             .iter()
@@ -734,12 +770,25 @@ impl<M: PackageManager> Planning<'_, '_, M> {
         needs
     }
 
+    /// The repository package that would come in for `dependency`, its version
+    /// and how it relates to others, unless several could.
+    fn new_for(&self, dependency: &Dep) -> Option<(String, String, Relations)> {
+        let Satisfiers { exact, providers } = self.manager.satisfiers(&dependency.to_string());
+        let name = match (exact, providers.as_slice()) {
+            (Some(exact), _) => exact,
+            (None, [only]) => only.clone(),
+            _ => return None,
+        };
+        let (version, relations) = self.manager.relations(&name)?;
+        Some((name, version, relations))
+    }
+
     fn resolution(&self, choice: &Choice, decisions: &Decisions) -> Resolution {
         let updates = &self.found.updates;
         let mut barred = self.found.barred.clone();
         match choice {
             Choice::Recommended | Choice::Trying(_) => {}
-            Choice::Everything => barred.retain(|_, reason| !reason.may_be_approved()),
+            Choice::Everything { .. } => barred.retain(|_, reason| !reason.may_be_approved()),
             Choice::Picked { rest, .. } => {
                 let left_out = updates
                     .iter()
@@ -763,6 +812,15 @@ impl<M: PackageManager> Planning<'_, '_, M> {
         offers
             .chain(updates.map(|update| (&update.name, &update.version)))
             .map(|(name, version)| (name.as_str(), version.as_str()))
+    }
+
+    /// What a repository offers that installs with `recommended`.
+    fn ready(&self, recommended: &Settled) -> BTreeSet<String> {
+        let names = self.offers.iter().map(|offer| &offer.package.name);
+        names
+            .filter(|name| !recommended.resolution.holds.contains_key(*name))
+            .cloned()
+            .collect()
     }
 
     /// The names of the updates a person is shown when `recommended` installs.
@@ -828,17 +886,7 @@ impl<M: PackageManager> Planning<'_, '_, M> {
         // What is built on any of these stays with them.
         others.retain(|name, _| !stays.contains_key(name));
         let built_on = rules::built_on(self.graph, &self.found.updates, &others);
-        while let Some((name, library)) = as_shown.iter().find_map(|pick| {
-            let mut libraries = built_on.get(&pick.name)?.iter();
-            let library = libraries.find(|library| stays.contains_key(*library))?;
-            (!stays.contains_key(&pick.name)).then(|| (pick.name.clone(), library.clone()))
-        }) {
-            let reason = HoldReason::DependsOnHeld {
-                waits_for: library.clone(),
-                dependency: library,
-            };
-            stays.insert(name, reason);
-        }
+        keep_with_libraries(&mut stays, &as_shown, &built_on);
         let mut picked: BTreeSet<&str> = as_shown
             .into_iter()
             .map(|pick| pick.name.as_str())
@@ -854,6 +902,11 @@ impl<M: PackageManager> Planning<'_, '_, M> {
                 picked.insert(&update.name);
             }
         }
+        let never = self.at_most.as_ref().map(Settled::held).unwrap_or_default();
+        let refused = |name: &str| {
+            let is_refused = HoldReason::comes_of_refusal(name, |other| never.get(other));
+            never.get(name).filter(|_| is_refused)
+        };
         let rest = versions
             .into_keys()
             .filter(|name| !picked.contains(name))
@@ -868,6 +921,7 @@ impl<M: PackageManager> Planning<'_, '_, M> {
                 };
                 let reason = stays
                     .get(name)
+                    .or_else(|| refused(name).filter(|reason| still_waits(reason)))
                     .or_else(|| waits.get(name).filter(|reason| still_waits(reason)));
                 let reason = reason.cloned().unwrap_or(HoldReason::NotPicked);
                 (name.to_owned(), reason)
@@ -876,6 +930,7 @@ impl<M: PackageManager> Planning<'_, '_, M> {
         Choice::Picked {
             rest,
             archived,
+            ready: self.ready(recommended),
             providers,
         }
     }
@@ -903,6 +958,8 @@ impl<M: PackageManager> Planning<'_, '_, M> {
             )
             // What only another needed goes with it.
             .chain(recommended.added().map(|(name, _)| name))
+            // One built with it may take its place.
+            .chain(settled.resolution.removals.keys().map(String::as_str))
             .collect();
         picks
             .iter()
@@ -939,11 +996,9 @@ impl<M: PackageManager> Planning<'_, '_, M> {
     fn picking(&mut self, recommended: &Settled) -> (BTreeMap<String, Picking>, Vec<Set>) {
         let updates = &self.found.updates;
         let waits = recommended.held();
-        // Should this fail, what waits stays as it is recommended.
-        let everything = self.settle(&Choice::Everything).ok();
-        let (never, asked) = everything.map_or_else(
+        let (never, asked) = self.at_most.as_ref().map_or_else(
             || (waits.clone(), BTreeMap::new()),
-            |settled| (settled.held(), settled.resolution.asked),
+            |settled| (settled.held(), settled.resolution.asked.clone()),
         );
         let mut by_rule = self.rules.reasons(
             self.graph,
@@ -1172,6 +1227,25 @@ impl<M: PackageManager> Planning<'_, '_, M> {
             Status::Hold { reason } => Some(reason),
             Status::Install => None,
         }
+    }
+}
+
+/// Adds to `stays` each of `picks` built on a library in it.
+fn keep_with_libraries(
+    stays: &mut BTreeMap<String, HoldReason>,
+    picks: &[&Pick],
+    built_on: &Needs,
+) {
+    while let Some((name, library)) = picks.iter().find_map(|pick| {
+        let mut libraries = built_on.get(&pick.name)?.iter();
+        let library = libraries.find(|library| stays.contains_key(*library))?;
+        (!stays.contains_key(&pick.name)).then(|| (pick.name.clone(), library.clone()))
+    }) {
+        let reason = HoldReason::DependsOnHeld {
+            waits_for: library.clone(),
+            dependency: library,
+        };
+        stays.insert(name, reason);
     }
 }
 
@@ -1536,7 +1610,7 @@ impl Resolution {
             })
             .filter(|(upgrade, reason)| !local.approves(upgrade, &self.versions[upgrade], reason))
             .collect();
-        if matches!(choice, Choice::Everything) {
+        if matches!(choice, Choice::Everything { .. }) {
             self.asked = unapproved.into_iter().collect();
             return false;
         }
@@ -1936,8 +2010,8 @@ impl Resolution {
 #[cfg(test)]
 mod tests {
     use super::{
-        Attempt, MAX_ATTEMPTS, Offer, PackageManager, Pending, Problem, Replacement, Satisfiers,
-        Standing,
+        Attempt, MAX_ATTEMPTS, Offer, PackageManager, Pending, Problem, Relations, Replacement,
+        Satisfiers, Standing,
     };
     use crate::Error;
     use crate::plan::{ArchivedBuild, Change, Need, PendingUpgrade, Plan};
@@ -2135,6 +2209,10 @@ mod tests {
         }
 
         fn description(&self, _: &str) -> Option<String> {
+            None
+        }
+
+        fn relations(&self, _: &str) -> Option<(String, Relations)> {
             None
         }
 

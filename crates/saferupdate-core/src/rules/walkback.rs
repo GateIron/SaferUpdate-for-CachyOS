@@ -449,7 +449,7 @@ impl ArchivedBuilds<'_> {
                 let relations = kept
                     .relations(build)
                     .or_else(|| archive.relations(build).ok())?;
-                Some(Build::archived(&build.version, &relations))
+                Some(Build::offered(&build.version, &relations))
             })
             .as_ref()
     }

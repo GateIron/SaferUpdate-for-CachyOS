@@ -32,6 +32,7 @@ pub fn relations(build: &Build) -> Relations {
         groups: build.groups.clone(),
         depends: build.depends.clone(),
         provides: build.provides.clone(),
+        conflicts: Vec::new(),
     }
 }
 

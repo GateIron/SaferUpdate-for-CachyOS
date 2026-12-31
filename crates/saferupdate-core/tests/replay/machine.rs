@@ -201,6 +201,7 @@ pub fn plan_with_news(
         version: version.to_owned(),
         depends: Vec::new(),
         provides: Vec::new(),
+        conflicts: Vec::new(),
     };
     let pending = Pending {
         offers: packages
@@ -423,6 +424,10 @@ impl PackageManager for Offered {
         None
     }
 
+    fn relations(&self, _: &str) -> Option<(String, Relations)> {
+        None
+    }
+
     fn links(&self, _: &str) -> BTreeSet<String> {
         BTreeSet::new()
     }
@@ -449,6 +454,7 @@ fn installed_build(build: &Build) -> InstalledBuild {
         version: build.version.clone(),
         depends: build.depends.clone(),
         provides: build.provides.clone(),
+        conflicts: Vec::new(),
     }
 }
 

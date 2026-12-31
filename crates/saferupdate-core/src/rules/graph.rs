@@ -5,6 +5,7 @@
 //! relations read as libalpm reads them, and what waits with a package that
 //! waits.
 
+use super::Deciding;
 use crate::offered::Release;
 use crate::plan::HoldReason;
 use crate::planner::{InstalledBuild, Kept, Offer, Relations};
@@ -54,6 +55,7 @@ pub(super) struct Build {
     version: Version,
     depends: Vec<Depend>,
     provides: Vec<Depend>,
+    conflicts: Vec<Depend>,
 }
 
 impl<'a> Graph<'a> {
@@ -104,6 +106,26 @@ impl<'a> Graph<'a> {
             .nodes()
             .filter(|other| other.base() == node.base() && other.name() != node.name());
         std::iter::once(node).chain(siblings).collect()
+    }
+
+    /// Whether what waits in `holds` was built with something that does not
+    /// wait, and does when nobody picks.
+    pub(crate) fn splits_a_source(
+        &self,
+        holds: &BTreeMap<String, HoldReason>,
+        deciding: Deciding<'_>,
+    ) -> bool {
+        let (waits, installs): (Vec<_>, Vec<_>) = self
+            .nodes()
+            .partition(|node| holds.contains_key(node.name()));
+        let mut waiting: HashMap<&str, Vec<&Node<'a>>> = HashMap::new();
+        for node in waits {
+            waiting.entry(node.base()).or_default().push(node);
+        }
+        installs.into_iter().any(|node| {
+            let mut others = waiting.get(node.base()).into_iter().flatten();
+            others.any(|other| !deciding.leaves(node.name(), other.name()))
+        })
     }
 
     pub(super) fn kept(&self) -> impl Iterator<Item = (&'a str, &Build)> {
@@ -176,7 +198,7 @@ impl<'a> Graph<'a> {
     /// Adds to `holds` what waits with each package in it, until nothing more
     /// does: the rest of its release (built from the same source, or in the
     /// same release group), a module with the kernel it is built for, every
-    /// package whose new build is built on it, as `ties` counts them, and every
+    /// package whose new build is built on it, as `deciding` counts them, and every
     /// package whose upgrade the build it keeps, from `keeps` or else the
     /// installed one, would no longer fit. Each names the package it waits for.
     /// What the package manager cannot install may wait for good, so the rest
@@ -188,7 +210,7 @@ impl<'a> Graph<'a> {
         &self,
         holds: &mut BTreeMap<String, HoldReason>,
         keeps: &Keeps<'_>,
-        ties: Ties,
+        deciding: Deciding<'_>,
         is_release_group: impl Fn(&str) -> bool,
     ) {
         self.hold_for_modules(holds);
@@ -250,7 +272,7 @@ impl<'a> Graph<'a> {
                 .names(held.name())
                 .filter_map(|name| dependents.get(name))
                 .flatten()
-                .filter(|(_, dependency)| match ties {
+                .filter(|(_, dependency)| match deciding.ties() {
                     Ties::BuiltOn if !is_ignored => self.ties(held, dependency, holds, keeps),
                     _ => self.needs_new_build(held, dependency, holds, keeps),
                 })
@@ -262,24 +284,12 @@ impl<'a> Graph<'a> {
                     (node, reason)
                 });
             let kept = keeps.get(held.name()).copied().or(held.installed());
-            let kept_needs = kept
-                .into_iter()
-                .flat_map(Build::depends)
-                .filter_map(|dependency| {
-                    let node = *by_name.get(dependency.name())?;
-                    let breaks =
-                        node.installed_satisfies(dependency) && !node.offered_satisfies(dependency);
-                    breaks.then(|| {
-                        let reason = HoldReason::NeededByHeld {
-                            waits_for: waits_for(),
-                            dependency: dependency.to_string(),
-                        };
-                        (node, reason)
-                    })
-                });
-            let links: Vec<_> = same_source
-                .chain(with_modules(held, &modules))
+            let kept_needs = needed_by_kept(held, kept, &by_name);
+            let released_with_it = same_source
                 .chain(same_group)
+                .filter(|(node, _)| !deciding.leaves(node.name(), held.name()));
+            let links: Vec<_> = released_with_it
+                .chain(with_modules(held, &modules))
                 .chain(built_on_it)
                 .chain(kept_needs)
                 .collect();
@@ -439,6 +449,30 @@ impl<'a> Graph<'a> {
     }
 }
 
+/// Every package whose new build `kept`, the build `held` keeps, no longer
+/// fits, with why it waits.
+fn needed_by_kept<'g, 'a>(
+    held: &Node<'a>,
+    kept: Option<&'g Build>,
+    by_name: &HashMap<&str, &'g Node<'a>>,
+) -> Vec<(&'g Node<'a>, HoldReason)> {
+    kept.into_iter()
+        .flat_map(Build::depends)
+        .filter_map(|dependency| {
+            let node = *by_name.get(dependency.name())?;
+            let breaks =
+                node.installed_satisfies(dependency) && !node.offered_satisfies(dependency);
+            breaks.then(|| {
+                let reason = HoldReason::NeededByHeld {
+                    waits_for: held.name().to_owned(),
+                    dependency: dependency.to_string(),
+                };
+                (node, reason)
+            })
+        })
+        .collect()
+}
+
 /// What waits with `held` among `modules` and the kernels they are for.
 fn with_modules<'g, 'a>(
     held: &Node<'a>,
@@ -466,14 +500,9 @@ fn with_modules<'g, 'a>(
 
 impl<'a> Node<'a> {
     fn new(offer: &'a Offer) -> Self {
-        let relations = &offer.relations;
         Self {
             offer,
-            offered: Build::new(
-                &offer.package.version,
-                &relations.depends,
-                &relations.provides,
-            ),
+            offered: Build::offered(&offer.package.version, &offer.relations),
             installed: offer.installed.as_ref().map(Build::installed),
         }
     }
@@ -526,6 +555,11 @@ impl<'a> Node<'a> {
     }
 
     /// None when the package is new to the machine.
+    /// The installed packages it replaces.
+    pub(super) fn replaces(&self) -> &'a [String] {
+        &self.offer.package.replaces
+    }
+
     pub(super) fn installed(&self) -> Option<&Build> {
         self.installed.as_ref()
     }
@@ -555,21 +589,39 @@ impl<'a> Node<'a> {
 }
 
 impl Build {
-    fn new(version: &str, depends: &[String], provides: &[String]) -> Self {
+    fn new(version: &str, [depends, provides, conflicts]: [&[String]; 3]) -> Self {
         let parse = |list: &[String]| list.iter().map(|item| Depend::new(item.as_str())).collect();
         Self {
             version: Version::new(version),
             depends: parse(depends),
             provides: parse(provides),
+            conflicts: parse(conflicts),
         }
     }
 
     fn installed(build: &InstalledBuild) -> Self {
-        Self::new(&build.version, &build.depends, &build.provides)
+        Self::new(
+            &build.version,
+            [&build.depends, &build.provides, &build.conflicts],
+        )
     }
 
-    pub(super) fn archived(version: &str, relations: &Relations) -> Self {
-        Self::new(version, &relations.depends, &relations.provides)
+    /// The build of a repository or an archive.
+    pub(super) fn offered(version: &str, relations: &Relations) -> Self {
+        Self::new(
+            version,
+            [
+                &relations.depends,
+                &relations.provides,
+                &relations.conflicts,
+            ],
+        )
+    }
+
+    /// Whether this build says that it conflicts with `build` of `other`.
+    pub(super) fn conflicts_with(&self, other: &str, build: &Self) -> bool {
+        let mut conflicts = self.conflicts.iter();
+        conflicts.any(|conflict| build.satisfies(other, conflict))
     }
 
     pub(super) fn depends(&self) -> &[Depend] {

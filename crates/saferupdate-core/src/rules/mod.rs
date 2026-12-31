@@ -184,17 +184,29 @@ fn early_fix(name: &str, version: &str, flaw: &str) -> String {
 #[derive(Clone, Copy)]
 pub(crate) enum Deciding<'p> {
     Rules,
-    /// A person, who picked it, and these archived builds, by name and version.
-    /// What holds everything back holds only itself then, and what needs it.
-    Person(&'p BTreeSet<(String, String)>),
+    /// A person, who picked it. What holds everything back holds only itself
+    /// then, and what needs it.
+    Person {
+        /// The archived builds they picked, by name and version.
+        archived: &'p BTreeSet<(String, String)>,
+        /// What installs when nobody picks.
+        ready: &'p BTreeSet<String>,
+    },
 }
 
 impl Deciding<'_> {
     pub(crate) fn ties(self) -> Ties {
         match self {
             Self::Rules => Ties::BuiltOn,
-            Self::Person(_) => Ties::Needing,
+            Self::Person { .. } => Ties::Needing,
         }
+    }
+
+    /// Whether `package` installs without `other`, which is released with it,
+    /// as it does when nobody picks.
+    fn leaves(self, package: &str, other: &str) -> bool {
+        matches!(self, Self::Person { ready, .. }
+            if ready.contains(package) && !ready.contains(other))
     }
 }
 
@@ -598,7 +610,7 @@ impl Rules {
         }
         holds.extend(ignored);
         let expand = |holds: &mut BTreeMap<String, HoldReason>, keeps: &Keeps<'_>| {
-            self.expand(graph, holds, keeps, deciding.ties());
+            self.expand(graph, holds, keeps, deciding);
         };
         let Some(Ok(issues)) = &issues else {
             // Without the tracker, no build can be shown to have no report.
@@ -621,7 +633,7 @@ impl Rules {
                 now,
                 picked: match deciding {
                     Deciding::Rules => None,
-                    Deciding::Person(picked) => Some(picked),
+                    Deciding::Person { archived, .. } => Some(archived),
                 },
             },
         );
@@ -693,9 +705,9 @@ impl Rules {
         graph: &Graph<'_>,
         holds: &mut BTreeMap<String, HoldReason>,
         keeps: &Keeps<'_>,
-        ties: Ties,
+        deciding: Deciding<'_>,
     ) {
-        graph.expand(holds, keeps, ties, |group| self.is_release_group(group));
+        graph.expand(holds, keeps, deciding, |group| self.is_release_group(group));
     }
 
     pub(crate) fn is_release_group(&self, group: &str) -> bool {
@@ -765,7 +777,7 @@ impl Rules {
         package: &str,
     ) -> Option<HoldReason> {
         let mut holds = others.clone();
-        self.expand(graph, &mut holds, &Keeps::new(), Ties::BuiltOn);
+        self.expand(graph, &mut holds, &Keeps::new(), Deciding::Rules);
         holds.remove(package)
     }
 }

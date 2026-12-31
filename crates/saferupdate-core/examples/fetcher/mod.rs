@@ -282,6 +282,7 @@ fn relations_of(package: &[u8]) -> Result<(i64, Relations)> {
             groups: package.groups().iter().map(str::to_owned).collect(),
             depends: strings(package.depends()),
             provides: strings(package.provides()),
+            conflicts: strings(package.conflicts()),
         };
         (package.build_date(), relations)
     })

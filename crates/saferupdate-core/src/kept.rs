@@ -129,6 +129,7 @@ impl Kept {
             groups: Vec::new(),
             depends: kept.depends.clone(),
             provides: kept.provides.clone(),
+            conflicts: Vec::new(),
         })
     }
 

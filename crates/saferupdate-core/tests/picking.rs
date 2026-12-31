@@ -316,6 +316,8 @@ fn what_is_built_on_half_a_blocked_set_installs_without_it() {
 
     installs(&plan, "app");
     assert_eq!(left_out, [""; 0]);
+
+    assert_every_selection_installs(&machine);
 }
 
 /// To bring it would end its wait.
@@ -362,6 +364,88 @@ fn what_holds_everything_back_holds_no_one_who_picks() {
     assert!(picking(&recommended, "editor").may_be_picked);
 
     installs(&picked(&machine, &[("editor", "2-1")]), "editor");
+}
+
+/// The scanner waits for a choice of its own once glibc does not hold it.
+#[test]
+fn the_rest_of_a_release_installs_without_one_that_needs_a_choice() {
+    let release = |name: &str, version: &str| pkg(name, version).group("kf6");
+    let machine = upgraded(
+        &[
+            pkg("glibc", "2.43-1"),
+            release("scanner", "1-1"),
+            release("viewer", "1-1"),
+        ],
+        [
+            pkg("glibc", "2.44-1").built(days_ago(1)),
+            release("scanner", "2-1").depends("words"),
+            release("viewer", "2-1"),
+            pkg("words-en", "1-1").provides("words"),
+            pkg("words-fr", "1-1").provides("words"),
+        ],
+    );
+    assert!(picking(&machine.plan(), "viewer").may_be_picked);
+    assert_every_selection_installs(&machine);
+}
+
+/// The rules alone would hold both for glibc.
+#[test]
+fn what_is_built_with_one_that_needs_a_choice_cannot_be_picked() {
+    let machine = upgraded(
+        &[
+            pkg("glibc", "2.43-1"),
+            pkg("init", "1-1"),
+            pkg("init-libs", "1-1").base("init"),
+        ],
+        [
+            pkg("glibc", "2.44-1").built(days_ago(1)),
+            pkg("init", "2-1").depends("units"),
+            pkg("init-libs", "2-1").base("init"),
+            pkg("broker", "1-1").provides("units"),
+            pkg("daemon", "1-1").provides("units"),
+        ],
+    );
+    assert!(!picking(&machine.plan(), "init-libs").may_be_picked);
+    assert_every_selection_installs(&machine);
+}
+
+/// The viewer waits only as it is built on the toolkit, which is built on
+/// what cannot install.
+#[test]
+fn what_installs_without_the_rest_of_its_release_does_when_picked() {
+    let release = |name: &str, version: &str| pkg(name, version).group("kf6");
+    let machine = upgraded(
+        &[
+            pkg("init", "1-1"),
+            pkg("toolkit", "1-1"),
+            release("viewer", "1-1"),
+            release("scripts", "1-1"),
+            pkg("app", "1-1"),
+        ],
+        [
+            pkg("init", "2-1").depends("gone"),
+            pkg("toolkit", "2-1").depends("init"),
+            release("viewer", "2-1").depends("toolkit"),
+            release("scripts", "2-1"),
+            pkg("app", "2-1"),
+        ],
+    );
+    // The rules decide again, as the app is found to wait.
+    let mut local = Local::default();
+    local.learned.add([learned("app", "2-1", &["lost"])]);
+    let settle =
+        |local: &mut Local| machine.plan_settled(&Rules::default(), &mut Recorded::new(), local);
+    let plan = settle(&mut local);
+    installs(&plan, "scripts");
+    assert!(matches!(
+        holds(&plan, "viewer"),
+        HoldReason::DependsOnHeld { .. }
+    ));
+
+    local.picks = Some(vec![pick("toolkit", "2-1"), pick("scripts", "2-1")]);
+    let plan = settle(&mut local);
+    installs(&plan, "toolkit");
+    installs(&plan, "scripts");
 }
 
 /// Each is shown with the other, so neither says it waits for it.
@@ -1054,6 +1138,74 @@ fn a_package_an_update_would_add_is_needed_by_it() {
     assert_eq!(left_out(&machine, &mut Recorded::new(), &alone), [""; 0]);
 }
 
+/// The updates of `machine` that may be picked together are left out by none
+/// of the choices the window allows: it ticks what an update needs with it,
+/// and clears it with what it needs.
+fn assert_every_selection_installs(machine: &Machine) {
+    let recommended = machine.plan();
+    let offered: Vec<(&str, &str)> = recommended
+        .packages()
+        .iter()
+        .map(|entry| (&*entry.package.name, &*entry.package.version))
+        .collect();
+    for chosen in 1..1_u32 << offered.len() {
+        let picks: Vec<(&str, &str)> = (0..offered.len())
+            .filter(|place| chosen & 1 << place != 0)
+            .map(|place| offered[place])
+            .collect();
+        let has = |wanted: &String| picks.iter().any(|(name, _)| name == wanted);
+        let mut picked = picks.iter().map(|(name, _)| picking(&recommended, name));
+        if picked.all(|picking| picking.may_be_picked && picking.needs.iter().all(has)) {
+            let left_out = left_out(machine, &mut Recorded::new(), &picks);
+            assert_eq!(left_out, [""; 0], "{picks:?}");
+        }
+    }
+}
+
+#[test]
+fn every_selection_with_all_it_needs_installs_as_selected() {
+    let app = pkg("app", "2-1").depends("new");
+    let new = pkg("new", "1-1").depends("lib=2");
+    let lib = pkg("lib", "2-1").provides("lib=2");
+    let tool = pkg("tool", "2-1").depends("lib");
+    let installed = ["app", "lib", "tool"].map(|name| pkg(name, "1-1"));
+    let held = |lib: Pkg| lib.base("systemd").built(days_ago(2));
+    for lib in [lib.clone(), held(lib)] {
+        assert_every_selection_installs(&upgraded(
+            &installed,
+            [app.clone(), new.clone(), lib, tool.clone()],
+        ));
+    }
+
+    let old_codec = pkg("codec-old", "1-1");
+    let replaced = [old_codec, pkg("player", "1-1").depends("codec-old")];
+    let codec = pkg("codec", "2-1")
+        .replaces("codec-old")
+        .conflicts("codec-old");
+    let player = pkg("player", "2-1").depends("codec");
+    let renamed = pkg("player-ng", "2-1").replaces("player").depends("codec");
+    for player in [player, renamed] {
+        assert_every_selection_installs(&upgraded(&replaced, [codec.clone(), player]));
+    }
+
+    let old_reader = pkg("reader", "1-1").conflicts("codec");
+    let conflicting = [
+        pkg("codec", "2-1").replaces("codec-old"),
+        pkg("reader", "2-1"),
+    ];
+    let installed = [pkg("codec-old", "1-1"), old_reader];
+    assert_every_selection_installs(&upgraded(&installed, conflicting));
+
+    let mail = [pkg("mail", "1-1"), pkg("reader", "1-1"), pkg("app", "1-1")];
+    let conflicting = [
+        pkg("mail", "2-1"),
+        pkg("reader", "2-1").conflicts("mail<2"),
+        pkg("app", "2-1").depends("new"),
+        pkg("new", "1-1").conflicts("mail<2"),
+    ];
+    assert_every_selection_installs(&upgraded(&mail, conflicting));
+}
+
 /// The player's upgrade removes `codec`, which was installed for itself.
 fn player_changes_codec() -> Machine {
     Machine::new()
@@ -1092,6 +1244,30 @@ fn what_would_remove_a_package_installs_when_picked_and_approved() {
 
     installs(&approved, "player");
     assert_eq!(approved.removals().len(), 1);
+}
+
+#[test]
+fn what_gives_way_to_another_that_was_picked_is_not_left_out() {
+    let runtime = |version: &str| pkg("runtime", version).base("kit");
+    let machine = upgraded(
+        &[pkg("kit", "1-1"), runtime("1-1")],
+        [pkg("kit", "2-1").conflicts("runtime"), runtime("2-1")],
+    );
+    let approved = Held {
+        name: "kit".to_owned(),
+        version: "2-1".to_owned(),
+        reason: holds(&machine.plan(), "kit").clone(),
+    };
+    let mut local = Local {
+        picks: Some(vec![pick("kit", "2-1"), pick("runtime", "2-1")]),
+        approved: vec![approved],
+        ..Local::default()
+    };
+    let plan = machine.plan_settled(&Rules::default(), &mut Recorded::new(), &mut local);
+
+    installs(&plan, "kit");
+    assert_eq!(plan.removals().len(), 1);
+    assert_eq!(local.left_out, [""; 0]);
 }
 
 #[test]

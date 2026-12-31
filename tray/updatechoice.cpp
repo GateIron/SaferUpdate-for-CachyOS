@@ -34,6 +34,12 @@ bool installs(const UpdateChoice::Update &update)
     return update.older ? !update.entry.contains(u"reason") : update.entry.value(u"status").toString() == u"install";
 }
 
+// A plan from before a person could choose says of none that waits that it may be.
+bool mayBePicked(const UpdateChoice::Update &update)
+{
+    return installs(update) || update.older || update.entry.value(u"may_be_picked").toBool();
+}
+
 // Every reason an update waits, the first the plan's own.
 QList<QJsonObject> reasons(const UpdateChoice::Update &update)
 {
@@ -537,6 +543,18 @@ void UpdateChoice::setUpdates(const QList<Update> &updates, const QList<Combinat
                     add(ready, {});
                 }
             }
+            // So is what of it can be picked when the rest cannot.
+            QList<Update> pickable;
+            std::ranges::copy_if(rest, std::back_inserter(pickable), mayBePicked);
+            if (pickable.size() < rest.size()) {
+                rest.removeIf(mayBePicked);
+                const bool isShown = std::ranges::all_of(pickable, [&placed](const Update &package) {
+                    return placed.contains(name(package));
+                });
+                if (!isShown) {
+                    add(pickable, {});
+                }
+            }
             add(rest, set.value(u"name").toString());
             for (const Update &package : std::as_const(packages)) {
                 placed << name(package);
@@ -585,8 +603,7 @@ void UpdateChoice::setUpdates(const QList<Update> &updates, const QList<Combinat
             choice.older = choice.older || package.older;
             choice.dependency = choice.dependency && package.entry.value(u"change").toString() == u"dependency";
             choice.installs = choice.installs && installs;
-            // A plan from before a person could choose says of none that waits that it may be.
-            choice.selectable = choice.selectable && (installs || package.older || package.entry.value(u"may_be_picked").toBool());
+            choice.selectable = choice.selectable && mayBePicked(package);
             if (installs && !package.detail.isEmpty()) {
                 lines << qMakePair(Holds::Concern::None, package.detail);
             }

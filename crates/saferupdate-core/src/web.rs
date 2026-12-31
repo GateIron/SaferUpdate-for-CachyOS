@@ -2238,6 +2238,7 @@ mod tests {
                         "libglvnd".to_owned(),
                     ],
                     provides: vec!["NVIDIA-MODULE".to_owned()],
+                    conflicts: Vec::new(),
                 },
             })
         );

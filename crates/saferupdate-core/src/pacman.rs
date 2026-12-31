@@ -350,9 +350,12 @@ impl PackageManager for Pacman {
     }
 
     fn description(&self, package: &str) -> Option<String> {
-        let mut dbs = self.alpm.syncdbs().iter();
-        let found = dbs.find_map(|db| db.pkg(package).ok())?;
-        found.desc().map(str::to_owned)
+        offered(&self.alpm, package)?.desc().map(str::to_owned)
+    }
+
+    fn relations(&self, package: &str) -> Option<(String, Relations)> {
+        let package = offered(&self.alpm, package)?;
+        Some((package.version().to_string(), relations(package)))
     }
 
     fn links(&self, package: &str) -> BTreeSet<String> {
@@ -743,6 +746,7 @@ fn relations(package: &Package) -> Relations {
         groups: package.groups().iter().map(str::to_owned).collect(),
         depends: strings(package.depends()),
         provides: strings(package.provides()),
+        conflicts: strings(package.conflicts()),
     }
 }
 
@@ -751,6 +755,7 @@ fn installed_build(package: &Package) -> InstalledBuild {
         version: package.version().to_string(),
         depends: strings(package.depends()),
         provides: strings(package.provides()),
+        conflicts: strings(package.conflicts()),
     }
 }
 
@@ -891,6 +896,12 @@ fn literal_satisfier<'a>(db: &'a Db, dependency: &Dep) -> Option<&'a Package> {
     db.pkg(dependency.name()).ok().filter(|package| {
         alpm_utils::depends::satisfies_dep(dependency, package.name(), package.version())
     })
+}
+
+/// The first repository's build of `package`.
+fn offered<'a>(alpm: &'a Alpm, package: &str) -> Option<&'a Package> {
+    let mut repositories = alpm.syncdbs().iter();
+    repositories.find_map(|db| db.pkg(package).ok())
 }
 
 /// The repository packages that satisfy a dependency.

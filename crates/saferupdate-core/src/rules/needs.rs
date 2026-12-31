@@ -3,38 +3,57 @@
 
 //! What has to install with each update for it to install at all, which a
 //! person who picks some of them cannot leave out: what its new build needs
-//! that no installed one does for, and what would lose what it needs once the
-//! update installs.
+//! that no installed one does for, what it conflicts with as installed, and
+//! what would lose what it needs once the update installs.
 
 use super::graph::{Build, Graph};
 use super::{Rules, foreign};
 use crate::plan::{ForeignUpdate, HoldReason, Set};
+use crate::planner::Relations;
 use alpm::{Dep, Depend};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// The other updates each needs, by name.
 pub(crate) type Needs = BTreeMap<String, BTreeSet<String>>;
 
-/// An installed build, and the one offered in its place.
+/// An installed build, and the update that comes in its place: a new build of
+/// it, or of a package that replaces it.
 struct Installed<'g> {
     name: &'g str,
     build: &'g Build,
-    offered: Option<&'g Build>,
+    offered: Option<(&'g str, &'g Build)>,
 }
+
+/// The package new to the machine that would come in for a dependency, its
+/// version and how it relates to others.
+pub(crate) type NewFor<'n> = &'n dyn Fn(&Dep) -> Option<(String, String, Relations)>;
 
 struct Answers<'g> {
     graph: &'g Graph<'g>,
     updates: &'g [ForeignUpdate],
+    new: NewFor<'g>,
     /// The installed builds that answer to each name.
     installed: HashMap<&'g str, Vec<Installed<'g>>>,
+    /// The update that replaces each installed package, and its build.
+    replacing: HashMap<&'g str, (&'g str, &'g Build)>,
 }
 
 impl<'g> Answers<'g> {
-    fn new(graph: &'g Graph<'g>, updates: &'g [ForeignUpdate]) -> Self {
-        let upgraded = graph
+    fn new(graph: &'g Graph<'g>, updates: &'g [ForeignUpdate], new: NewFor<'g>) -> Self {
+        let upgraded = graph.nodes().filter_map(|node| {
+            let offered = (node.name(), node.offered());
+            Some((node.name(), node.installed()?, Some(offered)))
+        });
+        let replacing: HashMap<&str, (&str, &Build)> = graph
             .nodes()
-            .filter_map(|node| Some((node.name(), node.installed()?, Some(node.offered()))));
-        let kept = graph.kept().map(|(name, build)| (name, build, None));
+            .flat_map(|node| {
+                let offered = (node.name(), node.offered());
+                node.replaces().iter().map(move |name| (&**name, offered))
+            })
+            .collect();
+        let kept = graph
+            .kept()
+            .map(|(name, build)| (name, build, replacing.get(name).copied()));
         let mut installed: HashMap<&str, Vec<Installed<'g>>> = HashMap::new();
         for (name, build, offered) in upgraded.chain(kept) {
             for answers_to in build.names(name) {
@@ -48,7 +67,9 @@ impl<'g> Answers<'g> {
         Self {
             graph,
             updates,
+            new,
             installed,
+            replacing,
         }
     }
 
@@ -68,13 +89,41 @@ impl<'g> Answers<'g> {
         })
     }
 
-    /// The update that `dependency` needs: none when what is installed does
-    /// for it, or no update has it.
-    fn needed(&self, dependency: &Dep) -> Option<&'g str> {
-        match self.installed(dependency).next() {
-            Some(_) => None,
-            None => self.offered(dependency),
+    /// The updates that `dependency` needs, itself or through packages new to
+    /// the machine: none when what is installed does for it.
+    fn needed(&self, dependency: &Dep) -> BTreeSet<&'g str> {
+        let mut needed = BTreeSet::new();
+        let mut new = BTreeSet::new();
+        let mut next = vec![Depend::new(dependency.to_string())];
+        while let Some(dependency) = next.pop() {
+            if self.installed(&dependency).next().is_some() {
+                continue;
+            }
+            if let Some(update) = self.offered(&dependency) {
+                needed.insert(update);
+            } else if let Some((name, version, relations)) = (self.new)(&dependency)
+                && new.insert(name.clone())
+            {
+                needed.extend(self.in_the_way(&name, &Build::offered(&version, &relations)));
+                next.extend(relations.depends.into_iter().map(Depend::new));
+            }
         }
+        needed
+    }
+
+    /// The updates that end a conflict between `build`, of `package`, and
+    /// something installed.
+    fn in_the_way(&self, package: &str, build: &Build) -> BTreeSet<&'g str> {
+        let conflict = |name: &str, other: &Build| {
+            build.conflicts_with(name, other) || other.conflicts_with(package, build)
+        };
+        let installed = self.installed.values().flatten();
+        installed
+            .filter(|other| other.name != package && conflict(other.name, other.build))
+            .filter_map(|other| other.offered)
+            .filter(|(update, offered)| !conflict(update, offered))
+            .map(|(update, _)| update)
+            .collect()
     }
 
     /// The updates that leave an installed build without `dependency`,
@@ -83,8 +132,8 @@ impl<'g> Answers<'g> {
         let mut breaking = Vec::new();
         for installed in self.installed(dependency) {
             match installed.offered {
-                Some(offered) if !offered.satisfies(installed.name, dependency) => {
-                    breaking.push(installed.name);
+                Some((update, offered)) if !offered.satisfies(update, dependency) => {
+                    breaking.push(update);
                 }
                 _ => return Vec::new(),
             }
@@ -98,8 +147,8 @@ impl<'g> Answers<'g> {
 
 /// What each update in `graph`, or among the foreign `updates`, needs of
 /// the others.
-pub(crate) fn needs(graph: &Graph<'_>, updates: &[ForeignUpdate]) -> Needs {
-    let answers = Answers::new(graph, updates);
+pub(crate) fn needs(graph: &Graph<'_>, updates: &[ForeignUpdate], new: NewFor<'_>) -> Needs {
+    let answers = Answers::new(graph, updates, new);
     let mut needs = Needs::new();
     let mut add = |update: &str, needed: &str| {
         if update != needed {
@@ -112,9 +161,14 @@ pub(crate) fn needs(graph: &Graph<'_>, updates: &[ForeignUpdate]) -> Needs {
             if node.offered().satisfies(node.name(), dependency) {
                 continue;
             }
-            if let Some(needed) = answers.needed(dependency) {
+            for needed in answers.needed(dependency) {
                 add(node.name(), needed);
             }
+        }
+    }
+    for node in graph.nodes() {
+        for needed in answers.in_the_way(node.name(), node.offered()) {
+            add(node.name(), needed);
         }
     }
     for (module, kernel) in graph.modules() {
@@ -125,7 +179,11 @@ pub(crate) fn needs(graph: &Graph<'_>, updates: &[ForeignUpdate]) -> Needs {
     let upgraded = graph
         .nodes()
         .filter_map(|node| Some((node.name(), node.installed()?)))
-        .chain(graph.kept().filter(|(name, _)| foreign.contains(name)));
+        .chain(graph.kept().filter(|(name, _)| foreign.contains(name)))
+        .chain(graph.kept().filter_map(|(name, build)| {
+            let (update, _) = answers.replacing.get(name)?;
+            Some((*update, build))
+        }));
     for (name, build) in upgraded {
         for dependency in build.depends() {
             for breaks in answers.breaking(dependency) {
@@ -136,7 +194,7 @@ pub(crate) fn needs(graph: &Graph<'_>, updates: &[ForeignUpdate]) -> Needs {
     for update in updates {
         for need in update.needs() {
             let dependency = Depend::new(need.as_str());
-            if let Some(needed) = answers.needed(&dependency) {
+            for needed in answers.needed(&dependency) {
                 add(&update.name, needed);
             }
         }
@@ -156,11 +214,12 @@ pub(crate) fn needing(
     graph: &Graph<'_>,
     updates: &[ForeignUpdate],
     names: &BTreeSet<&str>,
+    new: NewFor<'_>,
 ) -> BTreeSet<String> {
     if names.is_empty() {
         return BTreeSet::new();
     }
-    let needs = needs(graph, updates);
+    let needs = needs(graph, updates, new);
     let needing = needs
         .keys()
         .filter(|name| !reached_from(name, &needs).is_disjoint(names));

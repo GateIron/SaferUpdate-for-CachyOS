@@ -2,9 +2,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The news rule: a recent item in the news that asks for manual steps
-//! with a package on the machine holds the whole update until a person
-//! acknowledges it. Arch's titles name the package an item is about;
-//! CachyOS's posts give their steps on their pages, under a heading.
+//! with a package on the machine holds that package until a person
+//! acknowledges it. Arch's titles name the packages an item is about.
+//! CachyOS's posts give their steps on their pages, under a heading, with
+//! nothing to say which packages those are for, and hold everything.
 
 use super::boot::in_word;
 use super::days;
@@ -51,6 +52,10 @@ struct PageRules {
     phrases: Vec<Phrase>,
 }
 
+/// An item that asks for manual steps, with the packages on the machine it is
+/// about, or none when it does not say.
+pub(crate) type Asking = (NewsItem, Option<BTreeSet<String>>);
+
 impl NewsRules {
     /// How long an item is read for after it is published, in seconds.
     pub(super) fn window(&self) -> i64 {
@@ -67,7 +72,7 @@ impl NewsRules {
         now: i64,
         acknowledged: &BTreeSet<String>,
         packages: &BTreeSet<&str>,
-    ) -> (Vec<NewsItem>, Vec<String>) {
+    ) -> (Vec<Asking>, Vec<String>) {
         let mut items = Vec::new();
         let mut warnings = Vec::new();
         for feed in &self.feeds {
@@ -87,22 +92,22 @@ impl NewsRules {
                 if item.published + self.window() < now || acknowledged.contains(&item.id) {
                     continue;
                 }
-                let asks = match pages {
-                    None => self.asks_for_steps(&item, packages),
-                    Some(pages) => match pages.asks_for_steps(news, &item, &self.negation()) {
-                        Ok(asks) => asks,
-                        Err(warning) => {
-                            warnings.push(warning);
-                            false
+                match pages {
+                    None => {
+                        let about = named(&item.title, packages, &self.families);
+                        if !about.is_empty() && self.asks_for_steps(&item) {
+                            items.push((item, Some(about)));
                         }
+                    }
+                    Some(pages) => match pages.asks_for_steps(news, &item, &self.negation()) {
+                        Ok(true) => items.push((item, None)),
+                        Ok(false) => {}
+                        Err(warning) => warnings.push(warning),
                     },
-                };
-                if asks {
-                    items.push(item);
                 }
             }
         }
-        items.sort_by_key(|item| item.published);
+        items.sort_by_key(|(item, _)| item.published);
         (items, warnings)
     }
 
@@ -113,12 +118,12 @@ impl NewsRules {
         }
     }
 
-    /// Whether `item` asks in its title or text for manual steps, and its
-    /// title names one of `packages`.
-    fn asks_for_steps(&self, item: &NewsItem, packages: &BTreeSet<&str>) -> bool {
-        let text = format!("{}\n{}", item.title, item.body).to_lowercase();
+    /// Whether `item` asks in its title or text for manual steps.
+    fn asks_for_steps(&self, item: &NewsItem) -> bool {
+        // A phrase may go on in the next line of the text.
+        let body: Vec<&str> = item.body.split_whitespace().collect();
+        let text = format!("{}\n{}", item.title, body.join(" ")).to_lowercase();
         has_phrase(&text, &self.phrases, &self.negation())
-            && names_one_of(&item.title, packages, &self.families)
     }
 }
 
@@ -206,42 +211,45 @@ fn has_phrase(text: &str, phrases: &[Phrase], negation: &Negation<'_>) -> bool {
         })
 }
 
-/// Whether `text` names one of `packages`, in any case: as a word made of
+/// Those of `packages` that `text` names, in any case: as a word made of
 /// what a package's name can hold, a full stop after it left out; with a
 /// version after a hyphen, as `openssh-9.8p1`; or as one of `families`,
 /// mapped to what starts its name before a hyphen.
-fn names_one_of(
+fn named(
     text: &str,
     packages: &BTreeSet<&str>,
     families: &BTreeMap<Phrase, Phrase>,
-) -> bool {
-    text.to_lowercase()
+) -> BTreeSet<String> {
+    let text = text.to_lowercase();
+    let words: Vec<&str> = text
         .split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '@' | '.' | '_' | '+' | '-')))
         .map(|word| word.trim_end_matches('.').trim_matches('-'))
         .filter(|word| !word.is_empty())
-        .any(|word| {
+        .collect();
+    let is_named = |package: &str| {
+        words.iter().any(|word| {
             let unversioned = word
                 .rsplit_once('-')
                 .filter(|(_, version)| version.starts_with(|c: char| c.is_ascii_digit()))
-                .map_or(word, |(name, _)| name);
-            packages.contains(word)
-                || packages.contains(unversioned)
-                || families
-                    .iter()
-                    .find(|(family, _)| ***family == *word)
-                    .is_some_and(|(_, start)| {
-                        packages.iter().any(|package| {
-                            package
-                                .strip_prefix(&**start)
-                                .is_some_and(|rest| rest.starts_with('-'))
-                        })
-                    })
+                .map_or(*word, |(name, _)| name);
+            let family = families.iter().find(|(family, _)| ***family == **word);
+            package == *word
+                || package == unversioned
+                || family
+                    .and_then(|(_, start)| package.strip_prefix(&**start))
+                    .is_some_and(|rest| rest.starts_with('-'))
         })
+    };
+    packages
+        .iter()
+        .filter(|package| is_named(package))
+        .map(|&package| package.to_owned())
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Negation, Phrase, has_phrase, names_one_of};
+    use super::{Negation, Phrase, has_phrase, named};
     use std::collections::{BTreeMap, BTreeSet};
 
     fn phrases(words: &[&str]) -> Vec<Phrase> {
@@ -254,7 +262,7 @@ mod tests {
     #[test]
     fn a_title_names_a_package_as_a_word_of_its_own() {
         let packages = BTreeSet::from(["mkinitcpio", "kea", "varnish", "linux"]);
-        let names = |title: &str| names_one_of(title, &packages, &BTreeMap::new());
+        let names = |title: &str| !named(title, &packages, &BTreeMap::new()).is_empty();
 
         assert!(names(
             "Mkinitcpio >=42 requires manual intervention for TPM2-based unlocking"
@@ -284,7 +292,7 @@ mod tests {
             .into_iter()
             .zip(phrases(&["nvidia", "jdk", "dotnet"]))
             .collect();
-        let names = |title: &str| names_one_of(title, &packages, &families);
+        let names = |title: &str| !named(title, &packages, &families).is_empty();
 
         assert!(names(
             "sshd needs restarting after upgrading to openssh-8.2p1"
@@ -295,11 +303,7 @@ mod tests {
         assert!(!names("nvidia-utils-beta is new"));
         assert!(!names("nss>=3.51.1-1 updates require manual intervention"));
         assert!(names(".NET packages may require manual intervention"));
-        assert!(!names_one_of(
-            ".NET packages",
-            &BTreeSet::from(["net-tools"]),
-            &families
-        ));
+        assert!(named(".NET packages", &BTreeSet::from(["net-tools"]), &families).is_empty());
     }
 
     #[test]

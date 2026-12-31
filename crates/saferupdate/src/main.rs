@@ -7,7 +7,7 @@
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use saferupdate_core::bus::SaferUpdate;
-use saferupdate_core::plan::{Change, ForeignChange, Origin, Plan, Status};
+use saferupdate_core::plan::{Change, ForeignChange, Notice, Origin, Plan, Status};
 use saferupdate_core::record::{Held, LastRun, Outcome};
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 use signal_hook::iterator::Signals;
@@ -198,7 +198,11 @@ fn run(command: Command) -> Result<()> {
         Command::Schedule { action } => schedule(&service, action),
         Command::Acknowledge => {
             let plan = read_plan(&service)?;
-            let ids: Vec<&str> = plan.news().iter().map(|item| item.id.as_str()).collect();
+            let ids: Vec<&str> = plan
+                .news()
+                .iter()
+                .map(|notice| notice.item.id.as_str())
+                .collect();
             if ids.is_empty() {
                 return print("No news holds the update.\n");
             }
@@ -634,10 +638,21 @@ fn plan_text(plan: &Plan) -> String {
         };
         lines.push(line(&update.name, &change, &entry.status));
     }
-    for item in plan.news() {
+    for Notice {
+        item,
+        holds_everything,
+        packages,
+    } in plan.news()
+    {
+        let names: Vec<&str> = packages.iter().map(String::as_str).collect();
+        let waits = match names.as_slice() {
+            _ if *holds_everything => "everything waits until it is acknowledged".to_owned(),
+            [] => "no update waits for it".to_owned(),
+            [name] => format!("{name} waits until it is acknowledged"),
+            names => format!("{} wait until it is acknowledged", names.join(", ")),
+        };
         lines.push(format!(
-            "news: {} ({}); everything waits until it is acknowledged \
-             (saferupdate acknowledge)",
+            "news: {} ({}); {waits} (saferupdate acknowledge)",
             item.title, item.link
         ));
     }

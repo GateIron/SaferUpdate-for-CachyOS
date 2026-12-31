@@ -23,8 +23,9 @@ class Plan : public QObject
     Q_PROPERTY(UpdateChoice *updates READ updates CONSTANT)
     Q_PROPERTY(PackageList *removals READ removals CONSTANT)
     Q_PROPERTY(QStringList warnings READ warnings NOTIFY changed)
-    // The news that asks for manual steps and holds everything until it is
-    // acknowledged: each item's id, title and link.
+    // The news that asks for manual steps and is not acknowledged: each item's
+    // id, title and link, when it was published, whether it holds_everything,
+    // and the packages it holds if not.
     Q_PROPERTY(QVariantList news READ news NOTIFY changed)
 
 public:

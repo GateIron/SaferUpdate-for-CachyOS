@@ -213,8 +213,8 @@ groups = ["qt6", "kf6", "plasma", "kde-*"]
 # The packages watched, each with how many leading parts of its version make a
 # series (6.33 of 6.33.0). One whose holds is "everything" holds back the whole
 # update; without it, or as "release", one holds back its release and what is
-# built on it. A build made against a newer glibc can need symbols the old one
-# lacks, and no package says so.
+# built on it. Nearly every program is built on glibc, so little could install
+# without it.
 [releases.packages]
 qt6-base = { series = 2 }
 qt6-declarative = { series = 2 }
@@ -259,9 +259,9 @@ instead = "nouveau"
 
 # Arch's news and CachyOS's blog announce updates that need a person's hands.
 # Until such an item is acknowledged, in the window or with `saferupdate
-# acknowledge`, everything waits, packages from the AUR too. An item counts for
-# recent_days after it is published. A feed or page that cannot be read is a
-# warning, not a hold.
+# acknowledge`, the packages its title names wait, with what is built on them.
+# An item counts for recent_days after it is published. A feed or page that
+# cannot be read is a warning, not a hold.
 #
 # An item counts when its title or text has one of the phrases, as words of
 # their own, in any case, and its title names a package installed or offered:
@@ -285,15 +285,26 @@ phrases = [
     "breaking changes",
     "needs to be restarted",
     "needs restarting",
+    "reinstall",
+    "re-install",
+    "restore your",
+    "update your configuration",
+    "unbootable",
+    "incompatible",
+    "incompatibilities",
+    "pacsave",
+    "been split",
+    "been reorganized",
 ]
 negations = ["no", "no need", "not need", "not require", "doesn't require", "don't require"]
 negations_undone_by = ["without", "unless"]
-families = { ".net" = "dotnet", jdk = "jdk", jre = "jre", nvidia = "nvidia", plasma = "plasma", wxwidgets = "wxwidgets", xorg = "xorg", zabbix = "zabbix" }
+families = { ".net" = "dotnet", iptables = "iptables", jdk = "jdk", jre = "jre", nvidia = "nvidia", plasma = "plasma", tex = "texlive", wxwidgets = "wxwidgets", xorg = "xorg", zabbix = "zabbix" }
 
 # One of the feeds above that gives only a post's subtitle, so its items are
 # read on their pages, if they are on the feed's own site. One counts when the
 # text from section to section_end has one of these phrases, negations as
-# above. It need not name a package, so it holds every machine.
+# above. Nothing there says which packages the steps are for, and they are to
+# be done before or after the whole update, so all of it waits.
 [[news.pages]]
 feed = "https://cachyos.org/rss.xml"
 section = "manual changes for existing users"

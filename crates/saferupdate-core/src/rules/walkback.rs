@@ -173,15 +173,18 @@ impl BootRules {
         graph: &'g Graph<'g>,
         holds: &BTreeMap<String, HoldReason>,
     ) -> Vec<Vec<&'g Node<'g>>> {
-        // A driver that no longer supports the machine's card waits
-        // whatever its build.
+        // A driver that no longer supports the machine's card waits whatever
+        // its build, and what steps the news asks for may be for an older one.
         let mut leaders: Vec<&Node<'g>> = graph
             .nodes()
             .filter(|node| {
                 self.starts_machine(node)
-                    && holds
-                        .get(node.name())
-                        .is_some_and(|reason| !matches!(reason, HoldReason::UnsupportedGpu { .. }))
+                    && holds.get(node.name()).is_some_and(|reason| {
+                        !matches!(
+                            reason,
+                            HoldReason::UnsupportedGpu { .. } | HoldReason::UnreadNews { .. }
+                        )
+                    })
             })
             .collect();
         leaders.sort_by_key(|node| {

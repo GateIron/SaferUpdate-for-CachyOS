@@ -87,13 +87,21 @@
       "id": "https://archlinux.org/news/example-20-requires-manual-intervention/",
       "title": "Example 2.0 requires manual intervention",
       "link": "https://archlinux.org/news/example-20-requires-manual-intervention/",
-      "published": 1798100000
+      "published": 1798100000,
+      "holds_everything": false,
+      "packages": [
+        "qt6-base",
+        "qt6-declarative",
+        "qt6-wayland"
+      ]
     },
     {
       "id": "local-odd",
       "title": "Local & odd",
       "link": "file:///etc/hostname",
-      "published": 1798100000
+      "published": 1798100000,
+      "holds_everything": false,
+      "packages": []
     }
   ]
 }

@@ -136,7 +136,7 @@ fn arch_items(fetcher: &mut Fetcher, phrases: &[String]) -> Result<Vec<Item>> {
                 title: unescaped(title),
                 link: format!("{ARCH}{href}"),
                 published: date.to_zoned_datetime(TimeZone::UTC)?.timestamp(),
-                body: spans(&without_tags(article), phrases),
+                body: spans(&on_one_line(&without_tags(article)), phrases),
                 page: None,
             });
         }
@@ -177,7 +177,7 @@ fn cachyos_items(
             id: text("guid"),
             title: text("title"),
             published: parser.parse_timestamp(text("pubDate"))?,
-            body: spans(&without_tags(&text("description")), phrases),
+            body: spans(&on_one_line(&without_tags(&text("description"))), phrases),
             page: Some(section(&without_tags(article), rules)),
             link,
         });
@@ -253,7 +253,7 @@ fn spans(text: &str, phrases: &[String]) -> String {
             }
         }
     }
-    spans.join("\n")
+    spans.join(".\n")
 }
 
 /// The heading of the section `rules` read, the spans in it that they match,
@@ -301,6 +301,11 @@ fn without_tags(html: &str) -> String {
         }
     }
     text
+}
+
+/// As the rules read an item's text, in which a line may end within a phrase.
+fn on_one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// A title as its feed gives it, its HTML escapes undone, as XML does.

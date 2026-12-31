@@ -1,11 +1,11 @@
-Arch's news: of 50 items asking for steps, 39 held and 11 missed; of 43 asking for none, 0 held; of 36 asking for steps with packages a desktop lacks, 0 held on a desktop without them
+Arch's news: of 50 items asking for steps, 46 held and 4 missed; of 43 asking for none, 0 held; of 36 asking for steps with packages a desktop lacks, 0 held on a desktop without them
 CachyOS's blog: of 4 items asking for steps, 4 held and 0 missed; of 30 asking for none, 0 held; of 2 asking for steps with packages a desktop lacks, 2 held on a desktop without them
 
 held         2026-09-22 Mkinitcpio >=42 requires manual intervention for TPM2-based unlocking of LUKS devices: a TPM2-unlocked disk needs its TPM2 enrolled again
 held         2026-07-21 virtualbox-ext-vnc >= 7.2.12-2 requires manual intervention: the update fails on unowned files unless the extension pack is uninstalled first
 held         2026-05-25 Breaking changes for all users of `varnish`, which is renamed to `vinyl-cache`: directories, users and units are renamed by hand
 held         2026-04-07 kea >= 1:3.0.3-6 update requires manual intervention: runtime files need chown and the services a restart
-missed       2026-04-05 iptables now defaults to the nft backend: saved rules are moved aside as .pacsave and must be restored
+held         2026-04-05 iptables now defaults to the nft backend: saved rules are moved aside as .pacsave and must be restored
 held         2025-12-20 NVIDIA 590 driver drops Pascal and lower support; main packages switch to Open Kernel Modules: a Pascal or older card loses its driver unless the 580xx branch is installed first
 held         2025-12-11 .NET packages may require manual intervention: the upgrade cannot resolve until the 9.0 packages are installed by hand
 held         2025-11-06 waydroid >= 1.5.4-3 update may require manual intervention: the update fails on unowned files without --overwrite
@@ -20,20 +20,20 @@ held         2024-07-01 The sshd service needs to be restarted after upgrading t
 held         2023-11-02 Incoming changes in JDK / JRE 21 packages may require manual intervention: with both installed, the update conflicts until the JDK is installed by hand
 held         2023-08-19 ansible-core >= 2.15.3-1 update may require manual intervention: a custom ansible.cfg is moved aside as .pacsave and must be restored
 held         2023-08-11 budgie-desktop >= 10.7.2-6 update requires manual intervention: mutter43 must be removed before the update
-missed       2023-06-18 TeX Live package reorganization: files split into new packages are gone until those are installed
+held         2023-06-18 TeX Live package reorganization: files split into new packages are gone until those are installed
 held         2023-06-14 OpenBLAS >= 0.3.23-2 update requires manual intervention: the update fails until a BLAS provider is named
 missed       2023-05-21 Git migration completed: pacman.conf.pacnew must be merged for the repositories moved into extra
 missed       2023-02-12 Switch to the base-devel meta package requires manual intervention: base-devel must be installed again as a package
-missed       2022-08-30 Grub bootloader upgrade and configuration incompatibilities: grub must be installed again and its configuration regenerated, or the machine may not boot
+held         2022-08-30 Grub bootloader upgrade and configuration incompatibilities: grub must be installed again and its configuration regenerated, or the machine may not boot
 held         2022-07-14 wxWidgets 3.2 update may need manual intervention: the update fails until wxgtk2 is removed
-missed       2022-05-12 Undone replacement of pipewire-media-session with wireplumber: audio breaks unless pipewire-media-session is installed again
+held         2022-05-12 Undone replacement of pipewire-media-session with wireplumber: audio breaks unless pipewire-media-session is installed again
 held         2022-03-25 Keycloak 17.0.1-2 update requires manual reconfiguration: the configuration must be migrated before the service starts
-missed       2022-01-21 linux-firmware 20220119.0c6a7b3-2 requires kernel >=5.3 and package splitting: firmware split into new packages is gone until those are installed
+held         2022-01-21 linux-firmware 20220119.0c6a7b3-2 requires kernel >=5.3 and package splitting: firmware split into new packages is gone until those are installed
 held         2021-12-27 libxml2>=2.9.12-6 update may require manual intervention: the update fails on unowned files without --overwrite
 missed       2021-06-08 Sorting out old password hashes: an account with an old hash cannot sign in graphically until it does on a console
-missed       2021-01-28 PHP 8.0 and PHP 7 legacy packages are available: applications not ready for PHP 8 need php7 installed and its configuration
+held         2021-01-28 PHP 8.0 and PHP 7 legacy packages are available: applications not ready for PHP 8 need php7 installed and its configuration
 held         2020-10-23 libtraceevent>=5.9-1 update requires manual intervention: the update fails on unowned files without --overwrite
-missed       2020-10-21 nvidia 455.28 is incompatible with linux >= 5.9: CUDA and OpenCL break until the LTS kernel is used
+held         2020-10-21 nvidia 455.28 is incompatible with linux >= 5.9: CUDA and OpenCL break until the LTS kernel is used
 held         2020-10-01 ghostpcl>=9.53.2-2 and ghostxps>=9.53.2-2 updates require manual intervention: the update fails on unowned files without --overwrite
 held         2020-04-14 zn_poly 0.9.2-2 update requires manual intervention: the update fails on unowned files without --overwrite
 held         2020-04-13 nss>=3.51.1-1 and lib32-nss>=3.51.1-1 updates require manual intervention: the update fails on unowned files without --overwrite

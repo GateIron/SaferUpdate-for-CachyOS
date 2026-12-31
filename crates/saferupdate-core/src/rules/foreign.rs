@@ -5,22 +5,23 @@
 //! upgrade is settled.
 
 use super::graph::{Graph, Keeps, Ties};
-use crate::plan::{Built, ForeignEntry, ForeignUpdate, HoldReason, Origin, Picking, Status};
-use crate::sources::NewsItem;
+use crate::plan::{
+    Built, ForeignEntry, ForeignUpdate, HoldReason, Notice, Origin, Picking, Status,
+};
 use alpm::{Dep, Depend};
 use alpm_utils::depends::satisfies_dep;
 use std::collections::BTreeMap;
 
 /// Whether each foreign update installs. `holds` names what waits already,
 /// repository packages and foreign updates. Each update waits with what it
-/// needs that waits, as [`needs`] says it is tied to it, and an unread item of
-/// `news` holds them all. By `ties`, one built elsewhere may need only what its
+/// needs that waits, as [`needs`] says it is tied to it, and with the unread
+/// `news` about it. By `ties`, one built elsewhere may need only what its
 /// dependency says.
 pub(crate) fn foreign(
     graph: &Graph<'_>,
     holds: &BTreeMap<String, HoldReason>,
     updates: Vec<ForeignUpdate>,
-    news: &[NewsItem],
+    news: &[Notice],
     ties: Ties,
 ) -> Vec<ForeignEntry> {
     let held: Vec<_> = graph
@@ -31,11 +32,9 @@ pub(crate) fn foreign(
         .into_iter()
         .map(|update| {
             let reason = news
-                .first()
-                .map(|item| HoldReason::UnreadNews {
-                    title: item.title.clone(),
-                    link: item.link.clone(),
-                })
+                .iter()
+                .find(|notice| notice.holds(&update.name))
+                .map(Notice::reason)
                 .or_else(|| holds.get(&update.name).cloned())
                 .or_else(|| {
                     needs(&update, ties).find_map(|(need, tie)| {

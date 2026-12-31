@@ -96,8 +96,8 @@ to be safe.*</ins>
   reported one waits until it has been out for 7 days. A build CachyOS made
   itself before Arch closed the report waits 7 days more. A report about
   firmware counts on computers that may load it.
-- **Everything, while news asks for manual steps:** until
-  `saferupdate acknowledge`.
+- **What Arch's news asks for manual steps with, and everything while CachyOS's
+  asks for some:** until `saferupdate acknowledge`.
 - **Any other update:** no wait.
 
 A fix for a flaw in CISA's catalog of those used in attacks installs at once,

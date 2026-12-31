@@ -312,7 +312,7 @@
       "title": "iptables now defaults to the nft backend",
       "link": "https://archlinux.org/news/iptables-now-defaults-to-the-nft-backend/",
       "published": "2026-04-05T00:00:00Z",
-      "body": ""
+      "body": "files in /etc/iptables/ and restore your.\npacsave"
     },
     {
       "feed": "https://archlinux.org/feeds/news/",
@@ -320,7 +320,7 @@
       "title": "NVIDIA 590 driver drops Pascal and lower support; main packages switch to Open Kernel Modules",
       "link": "https://archlinux.org/news/nvidia-590-driver-drops-pascal-support-main-packages-switch-to-open-kernel-modules/",
       "published": "2025-12-20T00:00:00Z",
-      "body": "Intervention required\nupgrade and require no manual intervention"
+      "body": "Intervention required.\nupgrade and require no manual intervention"
     },
     {
       "feed": "https://archlinux.org/feeds/news/",
@@ -344,7 +344,7 @@
       "title": "dovecot >= 2.4 requires manual intervention",
       "link": "https://archlinux.org/news/dovecot-24-requires-manual-intervention/",
       "published": "2025-10-31T00:00:00Z",
-      "body": "release branch has made breaking changes\nrequiring manual intervention"
+      "body": "release branch has made breaking changes.\nresult in it being incompatible.\nrequiring manual intervention"
     },
     {
       "feed": "https://archlinux.org/feeds/news/",
@@ -368,7 +368,7 @@
       "title": "linux-firmware >= 20250613.12fe085f-5 upgrade requires manual intervention",
       "link": "https://archlinux.org/news/linux-firmware-2025061312fe085f-5-upgrade-requires-manual-intervention/",
       "published": "2025-06-21T00:00:00Z",
-      "body": ""
+      "body": "then reinstall"
     },
     {
       "feed": "https://archlinux.org/feeds/news/",
@@ -384,7 +384,7 @@
       "title": "Transition to the new WoW64 wine and wine-staging",
       "link": "https://archlinux.org/news/transition-to-the-new-wow64-wine-and-wine-staging/",
       "published": "2025-06-16T00:00:00Z",
-      "body": "Breaking Changes"
+      "body": "that use OpenGL directly Breaking Changes.\nplease recreate these and reinstall"
     },
     {
       "feed": "https://archlinux.org/feeds/news/",
@@ -512,7 +512,7 @@
       "title": "ansible-core >= 2.15.3-1 update may require manual intervention",
       "link": "https://archlinux.org/news/ansible-core-2153-1-update-may-require-manual-intervention/",
       "published": "2023-08-19T00:00:00Z",
-      "body": ""
+      "body": "configuration saved as a pacsave.\npacsave"
     },
     {
       "feed": "https://archlinux.org/feeds/news/",
@@ -520,7 +520,7 @@
       "title": "budgie-desktop >= 10.7.2-6 update requires manual intervention",
       "link": "https://archlinux.org/news/budgie-desktop-1072-6-update-requires-manual-intervention/",
       "published": "2023-08-11T00:00:00Z",
-      "body": "manual intervention\nmanual intervention is required"
+      "body": "manual intervention.\nmanual intervention is required"
     },
     {
       "feed": "https://archlinux.org/feeds/news/",
@@ -528,7 +528,7 @@
       "title": "TeX Live package reorganization",
       "link": "https://archlinux.org/news/tex-live-package-reorganization/",
       "published": "2023-06-18T00:00:00Z",
-      "body": ""
+      "body": "TeX Live packages have been reorganized"
     },
     {
       "feed": "https://archlinux.org/feeds/news/",
@@ -560,7 +560,7 @@
       "title": "Switch to the base-devel meta package requires manual intervention",
       "link": "https://archlinux.org/news/switch-to-the-base-devel-meta-package-requires-manual-intervention/",
       "published": "2023-02-12T00:00:00Z",
-      "body": ""
+      "body": "explicitly re-install"
     },
     {
       "feed": "https://archlinux.org/feeds/news/",
@@ -600,7 +600,7 @@
       "title": "Grub bootloader upgrade and configuration incompatibilities",
       "link": "https://archlinux.org/news/grub-bootloader-upgrade-and-configuration-incompatibilities/",
       "published": "2022-08-30T00:00:00Z",
-      "body": ""
+      "body": "this could cause an unbootable.\nunbootable system due to incompatibilities"
     },
     {
       "feed": "https://archlinux.org/feeds/news/",
@@ -616,7 +616,7 @@
       "title": "Undone replacement of pipewire-media-session with wireplumber",
       "link": "https://archlinux.org/news/undone-replacement-of-pipewire-media-session-with-wireplumber/",
       "published": "2022-05-12T00:00:00Z",
-      "body": ""
+      "body": "please reinstall"
     },
     {
       "feed": "https://archlinux.org/feeds/news/",
@@ -632,7 +632,7 @@
       "title": "Keycloak 17.0.1-2 update requires manual reconfiguration",
       "link": "https://archlinux.org/news/keycloak-1701-2-update-requires-manual-reconfiguration/",
       "published": "2022-03-25T00:00:00Z",
-      "body": "This means some manual intervention\nThis means some manual intervention is required"
+      "body": "This means some manual intervention.\nThis means some manual intervention is required"
     },
     {
       "feed": "https://archlinux.org/feeds/news/",
@@ -656,7 +656,7 @@
       "title": "linux-firmware 20220119.0c6a7b3-2 requires kernel >=5.3 and package splitting",
       "link": "https://archlinux.org/news/linux-firmware-202201190c6a7b3-2-requires-kernel-53-and-package-splitting/",
       "published": "2022-01-21T00:00:00Z",
-      "body": ""
+      "body": "The linux-firmware package has been split.\nrarely used hardware have been split"
     },
     {
       "feed": "https://archlinux.org/feeds/news/",
@@ -712,7 +712,7 @@
       "title": "PHP 8.0 and PHP 7 legacy packages are available",
       "link": "https://archlinux.org/news/php-80-and-php-7-legacy-packages-are-available/",
       "published": "2021-01-28T00:00:00Z",
-      "body": ""
+      "body": "You might need to update your configuration"
     },
     {
       "feed": "https://archlinux.org/feeds/news/",
@@ -752,7 +752,7 @@
       "title": "nvidia 455.28 is incompatible with linux >= 5.9",
       "link": "https://archlinux.org/news/nvidia-45528-is-incompatible-with-linux-59/",
       "published": "2020-10-21T00:00:00Z",
-      "body": ""
+      "body": "nvidia is currently partially incompatible"
     },
     {
       "feed": "https://archlinux.org/feeds/news/",
@@ -856,7 +856,7 @@
       "title": "Now using Zstandard instead of xz for package compression",
       "link": "https://archlinux.org/news/now-using-zstandard-instead-of-xz-for-package-compression/",
       "published": "2020-01-04T00:00:00Z",
-      "body": "As an end-user no manual intervention\nan end-user no manual intervention is required"
+      "body": "As an end-user no manual intervention.\nan end-user no manual intervention is required"
     },
     {
       "feed": "https://archlinux.org/feeds/news/",
@@ -864,7 +864,7 @@
       "title": "Xorg cleanup requires manual intervention",
       "link": "https://archlinux.org/news/xorg-cleanup-requires-manual-intervention/",
       "published": "2019-12-20T00:00:00Z",
-      "body": ""
+      "body": "cleanup the update requires manual intervention"
     },
     {
       "feed": "https://archlinux.org/feeds/news/",
@@ -1094,7 +1094,7 @@
       "link": "https://cachyos.org/blog/2503-march-release/",
       "published": "2025-03-30T13:38:50Z",
       "body": "",
-      "page": "Manual changes for existing users\nhave an Intel CPU remove\nRemove\nDownload:"
+      "page": "Manual changes for existing users\nhave an Intel CPU remove.\nRemove\nDownload:"
     },
     {
       "feed": "https://cachyos.org/rss.xml",

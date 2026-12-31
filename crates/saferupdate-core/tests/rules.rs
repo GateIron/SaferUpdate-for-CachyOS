@@ -2007,11 +2007,18 @@ fn with_mkinitcpio() -> Machine {
     Machine::new()
         .installed([
             pkg("mkinitcpio", "41-1"),
+            pkg("hooks", "1-1").depends("mkinitcpio"),
             pkg("editor", "1.0-1"),
             pkg("aur-tool", "1-1"),
         ])
-        .repo("core", [pkg("mkinitcpio", "41-1")])
-        .repo("extra", [pkg("editor", "1.1-1")])
+        .repo("core", [pkg("mkinitcpio", "42-1")])
+        .repo(
+            "extra",
+            [
+                pkg("editor", "1.1-1"),
+                pkg("hooks", "2-1").depends("mkinitcpio"),
+            ],
+        )
 }
 
 fn mkinitcpio_news(published: i64) -> Recorded {
@@ -2035,19 +2042,27 @@ fn mkinitcpio_news(published: i64) -> Recorded {
 }
 
 #[test]
-fn news_asking_for_manual_steps_holds_everything_until_acknowledged() {
+fn news_asking_for_manual_steps_holds_what_it_names_until_acknowledged() {
     let plan = with_mkinitcpio().plan_with(&Rules::default(), &mut mkinitcpio_news(days_ago(2)));
 
     let unread = HoldReason::UnreadNews {
         title: "Mkinitcpio >=42 requires manual intervention for TPM2-based unlocking".to_owned(),
         link: "https://archlinux.org/news/mkinitcpio-42/".to_owned(),
     };
-    assert_eq!(holds(&plan, "editor"), &unread);
+    assert_eq!(holds(&plan, "mkinitcpio"), &unread);
     assert_eq!(
-        foreign(&plan, "aur-tool").status,
-        Status::Hold { reason: unread }
+        holds(&plan, "hooks"),
+        &HoldReason::DependsOnHeld {
+            waits_for: "mkinitcpio".to_owned(),
+            dependency: "mkinitcpio".to_owned(),
+        }
     );
-    assert_eq!(plan.news().len(), 1);
+    installs(&plan, "editor");
+    assert_eq!(foreign(&plan, "aur-tool").status, Status::Install);
+    let [notice] = plan.news() else {
+        panic!("{:?}", plan.news());
+    };
+    assert_eq!(notice.packages, ["mkinitcpio".to_owned()].into());
 
     let mut acknowledged = Local {
         acknowledged: ["mkinitcpio-42".to_owned()].into(),
@@ -2059,8 +2074,7 @@ fn news_asking_for_manual_steps_holds_everything_until_acknowledged() {
         &mut acknowledged,
     );
 
-    installs(&plan, "editor");
-    assert_eq!(foreign(&plan, "aur-tool").status, Status::Install);
+    installs(&plan, "mkinitcpio");
     assert_eq!(plan.news(), []);
 }
 
@@ -2086,6 +2100,25 @@ fn news_about_a_package_the_machine_lacks_holds_nothing() {
     let plan = with_mkinitcpio().plan_with(&Rules::default(), &mut recorded);
 
     installs(&plan, "editor");
+    assert_eq!(plan.news(), []);
+}
+
+/// The machine has the old name, and the title says that one.
+#[test]
+fn news_about_a_package_holds_what_replaces_it() {
+    let machine = Machine::new().installed([pkg("texlive-core", "1-1")]).repo(
+        "extra",
+        [pkg("texlive-basic", "2-1").replaces("texlive-core")],
+    );
+    let title = "Changes to texlive-core require manual intervention";
+    let mut news = Recorded::new().feed(ARCH_NEWS, vec![news_item("tex", title, days_ago(1))]);
+
+    let plan = machine.plan_with(&Rules::default(), &mut news);
+
+    assert!(matches!(
+        holds(&plan, "texlive-basic"),
+        HoldReason::UnreadNews { .. }
+    ));
 }
 
 const CACHYOS_BLOG: &str = "https://cachyos.org/rss.xml";
@@ -2211,13 +2244,14 @@ fn with_nothing_to_install_the_news_is_not_read() {
 
 /// The older builds have waited their days, or will, and fit.
 #[test]
-fn what_pacman_ignores_takes_no_older_build() {
+fn what_pacman_ignores_or_news_is_about_takes_no_older_build() {
     let machine = nvidia_machine("625.10.01-1", "625.10.01");
-    let plan = |ignored: &[&str]| {
+    let plan = |ignored: &[&str], news: Vec<NewsItem>| {
         let machine = ignored
             .iter()
             .fold(machine.clone(), |machine, name| machine.ignoring(name));
         let mut recorded = Recorded::new()
+            .feed(ARCH_NEWS, news)
             .archived(KERNEL_REPO, "linux-a", "7.3.8-2", days_ago(16), &[])
             .archived(KERNEL_REPO, "linux-a-headers", "7.3.8-2", days_ago(16), &[])
             .archived(
@@ -2238,12 +2272,19 @@ fn what_pacman_ignores_takes_no_older_build() {
             .count()
     };
 
-    assert_ne!(older(&plan(&[])), 0);
+    assert_ne!(older(&plan(&[], vec![])), 0);
     for ignored in ["linux-a", "linux-a-nvidia"] {
-        let plan = plan(&[ignored]);
+        let plan = plan(&[ignored], vec![]);
         assert_eq!(older(&plan), 0, "{ignored}");
         assert_eq!(holds(&plan, ignored), &HoldReason::Ignored);
     }
+    let title = "linux-a 7.4 requires manual intervention";
+    let plan = plan(&[], vec![news_item("linux-a", title, days_ago(1))]);
+    assert_eq!(older(&plan), 0);
+    assert!(matches!(
+        holds(&plan, "linux-a"),
+        HoldReason::UnreadNews { .. }
+    ));
 }
 
 /// The older driver has waited its days, and its 32-bit libraries fit it

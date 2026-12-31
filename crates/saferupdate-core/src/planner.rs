@@ -24,17 +24,18 @@ use crate::learned::{Learned, LearnedNeed};
 use crate::offered::FirstOffered;
 use crate::plan::{
     ArchivedBuild, ArchivedEntry, Change, ForeignEntry, ForeignUpdate, HoldReason, InTheWay,
-    KeptFor, Need, PendingUpgrade, Picking, Plan, PlanEntry, Provider, Rebuild, Removal, Set,
-    Status, Upcoming, WouldRemove,
+    KeptFor, Need, Notice, PendingUpgrade, Picking, Plan, PlanEntry, Provider, Rebuild, Removal,
+    Set, Status, Upcoming, WouldRemove,
 };
 use crate::record::Held;
 use crate::rules::{self, Deciding, Decisions, Graph, Needs, Rules, Ties};
-use crate::sources::{Maintainers, NewsItem, Sources};
+use crate::sources::{Maintainers, Sources};
 use alpm::{Dep, Depend, Version};
 use alpm_utils::depends::satisfies_dep;
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::iter;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// What the planner asks of the package manager: the machine's databases, or
@@ -462,7 +463,7 @@ struct Planning<'p, 's, M> {
     kept: &'p [Kept],
     graph: &'p Graph<'p>,
     found: &'p foreign::Found,
-    news: &'p [NewsItem],
+    news: &'p [Notice],
     now: i64,
 }
 
@@ -489,7 +490,7 @@ impl Settled {
     fn into_plan(
         self,
         offers: &[Offer],
-        news: &[NewsItem],
+        news: &[Notice],
         created: SystemTime,
     ) -> Result<(Plan, Vec<String>), Error> {
         let removals = self.resolution.removals();
@@ -1226,17 +1227,46 @@ fn unread_news(
     local: &Local,
     pending: &Pending,
     updates: &[ForeignUpdate],
-) -> (Vec<NewsItem>, Vec<String>) {
+) -> (Vec<Notice>, Vec<String>) {
     if pending.offers.is_empty() && updates.is_empty() {
         return (Vec::new(), Vec::new());
     }
-    let packages: BTreeSet<&str> = pending
-        .offers
-        .iter()
-        .map(|offer| offer.package.name.as_str())
-        .chain(pending.kept.iter().map(|kept| kept.name.as_str()))
+    // Each update by its name, and by those of what it replaces.
+    let offered = pending.offers.iter().flat_map(|offer| {
+        let name = offer.package.name.as_str();
+        let replaced = offer.package.replaces.iter().map(String::as_str);
+        iter::once(name)
+            .chain(replaced)
+            .map(move |known_as| (known_as, name))
+    });
+    let updates: Vec<(&str, &str)> = offered
+        .chain(
+            updates
+                .iter()
+                .map(|update| (update.name.as_str(), update.name.as_str())),
+        )
         .collect();
-    rules.unread_news(sources.news, now, &local.acknowledged, &packages)
+    let packages: BTreeSet<&str> = pending
+        .kept
+        .iter()
+        .map(|kept| kept.name.as_str())
+        .chain(updates.iter().map(|(known_as, _)| *known_as))
+        .collect();
+    let (items, warnings) = rules.unread_news(sources.news, now, &local.acknowledged, &packages);
+    let notices = items.into_iter().map(|(item, about)| Notice {
+        item,
+        holds_everything: about.is_none(),
+        packages: updates
+            .iter()
+            .filter(|(known_as, _)| {
+                about
+                    .as_ref()
+                    .is_some_and(|names| names.contains(*known_as))
+            })
+            .map(|(_, name)| (*name).to_owned())
+            .collect(),
+    });
+    (notices.collect(), warnings)
 }
 
 /// The foreign updates, without the rebuilds for what waits. One the AUR has

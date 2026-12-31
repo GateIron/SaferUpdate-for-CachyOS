@@ -60,9 +60,9 @@ pub struct Plan {
     #[serde(default)]
     sets: Vec<Set>,
     /// The news items that ask for manual steps and have not been
-    /// acknowledged: until they are, everything waits.
+    /// acknowledged, the oldest first.
     #[serde(default)]
-    news: Vec<NewsItem>,
+    news: Vec<Notice>,
     /// What could not be checked or honoured while planning, for a person to
     /// read.
     #[serde(default)]
@@ -84,7 +84,7 @@ impl Plan {
         archived: Vec<ArchivedEntry>,
         removals: Vec<Removal>,
         mut foreign: Vec<ForeignEntry>,
-        news: Vec<NewsItem>,
+        news: Vec<Notice>,
         created: SystemTime,
     ) -> Self {
         packages.sort_by(|a, b| a.package.name.cmp(&b.package.name));
@@ -264,7 +264,7 @@ impl Plan {
     /// The news items that ask for manual steps and have not been
     /// acknowledged.
     #[must_use]
-    pub fn news(&self) -> &[NewsItem] {
+    pub fn news(&self) -> &[Notice] {
         &self.news
     }
 
@@ -429,6 +429,38 @@ impl Plan {
         let mut json = serde_json::to_vec_pretty(self).map_err(io::Error::other)?;
         json.push(b'\n');
         atomic::write(path, &json, 0o644)
+    }
+}
+
+/// A news item that asks for manual steps, and what waits until it is
+/// acknowledged. What is built on that waits too.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Notice {
+    /// The item.
+    #[serde(flatten)]
+    pub item: NewsItem,
+    /// Whether every update waits, as it does not say which packages it is
+    /// about.
+    #[serde(default)]
+    pub holds_everything: bool,
+    /// The updates it is about, by name: none when it holds everything, or
+    /// when no package it is about has an update.
+    #[serde(default)]
+    pub packages: BTreeSet<String>,
+}
+
+impl Notice {
+    /// Whether the update of `package` waits for this.
+    pub(crate) fn holds(&self, package: &str) -> bool {
+        self.holds_everything || self.packages.contains(package)
+    }
+
+    /// Why what waits for this does.
+    pub(crate) fn reason(&self) -> HoldReason {
+        HoldReason::UnreadNews {
+            title: self.item.title.clone(),
+            link: self.item.link.clone(),
+        }
     }
 }
 

@@ -281,7 +281,8 @@ impl Service {
                 .map_err(|error| Error::failed("cannot read the plan", error.to_string()))?;
             let path = target.acknowledged();
             let mut acknowledged = Acknowledged::load(&path);
-            acknowledged.add(plan.news().iter().filter(|item| ids.contains(&item.id)));
+            let items = plan.news().iter().map(|notice| &notice.item);
+            acknowledged.add(items.filter(|item| ids.contains(&item.id)));
             acknowledged.forget_before(i64::try_from(now()).unwrap_or(i64::MAX) - window);
             acknowledged.save(&path).map_err(|error| {
                 Error::failed(

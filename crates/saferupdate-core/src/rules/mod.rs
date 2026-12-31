@@ -5,9 +5,10 @@
 //! `data/rules.toml`, and the administrator's changes to them in
 //! `/etc/saferupdate.conf`.
 //!
-//! An unread news item that asks for manual steps holds everything. Otherwise
-//! the NVIDIA, boot, release and report rules name, in that order, the packages
-//! that wait on their own account. The first reason given for a package stands,
+//! An unread news item that asks for manual steps and does not say with which
+//! packages holds everything. Otherwise the NVIDIA, boot, release and report
+//! rules name, in that order, the packages that wait on their own account, and
+//! unread news holds those it is about. The first reason given for a package stands,
 //! but of two waits for time the later does, a security fix can end or shorten
 //! one, and a report counts over one. If one of those packages holds everything, the rules are done. If
 //! not, what waits with them is added until nothing more does, and the boot
@@ -37,15 +38,15 @@ pub(crate) use reports::ArchReports;
 use crate::Error;
 use crate::kept::{Kept, KeptBuild};
 use crate::offered::FirstOffered;
-use crate::plan::{ArchivedBuild, HoldReason, Upcoming};
+use crate::plan::{ArchivedBuild, HoldReason, Notice, Upcoming};
 use crate::planner::Replacement;
-use crate::sources::{News, NewsItem, Sources, Unavailable};
+use crate::sources::{News, Sources, Unavailable};
 use boot::BootRules;
 use flaws::Fixes;
 use graph::Keeps;
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
-use news::NewsRules;
+use news::{Asking, NewsRules};
 use nvidia::NvidiaRules;
 use release::ReleaseRules;
 use reports::ReportRules;
@@ -497,7 +498,7 @@ impl Rules {
         now: i64,
         acknowledged: &BTreeSet<String>,
         packages: &BTreeSet<&str>,
-    ) -> (Vec<NewsItem>, Vec<String>) {
+    ) -> (Vec<Asking>, Vec<String>) {
         self.news.unread(news, now, acknowledged, packages)
     }
 
@@ -512,7 +513,8 @@ impl Rules {
     /// since the Unix epoch, besides those `held` already. `offered` says since
     /// when each release has been out, and `kept` has the builds that waited.
     /// No archived build in `lacking`, by name and version, installs.
-    /// While an item of `news` is unread, everything waits.
+    /// What an unread item of `news` is about waits, or everything when that
+    /// is not known.
     #[expect(clippy::too_many_arguments, reason = "each is read from elsewhere")]
     pub(crate) fn decide(
         &self,
@@ -523,7 +525,7 @@ impl Rules {
         lacking: &BTreeSet<(String, String)>,
         now: i64,
         held: &BTreeMap<String, HoldReason>,
-        news: &[NewsItem],
+        news: &[Notice],
         deciding: Deciding<'_>,
     ) -> Decisions {
         let now = self.counted_to(now);
@@ -543,11 +545,8 @@ impl Rules {
                 )
             })
             .collect();
-        if let Some(item) = news.first() {
-            graph.hold_all(&mut holds, |_| HoldReason::UnreadNews {
-                title: item.title.clone(),
-                link: item.link.clone(),
-            });
+        if let Some(notice) = news.iter().find(|notice| notice.holds_everything) {
+            graph.hold_all(&mut holds, |_| notice.reason());
             return Decisions::none_older(holds, warnings);
         }
         let issues = self.boot.read_tracker(graph, sources.tracker);
@@ -572,6 +571,16 @@ impl Rules {
             self.reports
                 .read(graph, sources.reports, sources.hardware, now, &mut warnings);
         problems.nominate(graph, &mut holds);
+        for node in graph.nodes() {
+            let notice = news.iter().find(|notice| notice.holds(node.name()));
+            // A wait that ends by itself would hide what is asked of a person.
+            let ends = holds
+                .get(node.name())
+                .is_none_or(|reason| !matches!(reason, HoldReason::UnsupportedGpu { .. }));
+            if let Some(notice) = notice.filter(|_| ends && !held.contains_key(node.name())) {
+                holds.insert(node.name().to_owned(), notice.reason());
+            }
+        }
         let foundation = holds
             .keys()
             .find(|name| self.releases.holds_everything(name))

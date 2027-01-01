@@ -11,7 +11,7 @@ use saferupdate_core::kept::{Kept, KeptBuild};
 use saferupdate_core::learned::LearnedNeed;
 use saferupdate_core::offered::FirstOffered;
 use saferupdate_core::plan::{ArchivedBuild, HoldReason, Plan, Status};
-use saferupdate_core::planner::Local;
+use saferupdate_core::planner::{KernelFiles, Local, Pick};
 use saferupdate_core::rules::Rules;
 use saferupdate_core::sources::{Acknowledged, NewsItem};
 use support::{Machine, Pkg, Recorded, days_ago, foreign, holds, installs, pkg, rules_with};
@@ -1128,6 +1128,7 @@ fn keeping(repository: &str, versions: &[(&str, i64)]) -> Kept {
                 base: "linux-a".to_owned(),
                 depends: names_in(depends),
                 provides: Vec::new(),
+                kernels: KernelFiles::default(),
             });
         }
     }
@@ -2365,102 +2366,332 @@ fn the_rest_waits_for_a_new_glibc_that_is_ignored_and_not_for_an_old_one() {
     installs(&machine(40).plan(), "editor");
 }
 
-/// Arch's kernel, with a module built for it that needs it at no version,
-/// and the driver, with an older build of each kept that has waited.
-fn arch_machine(module: Pkg) -> (Machine, Kept) {
-    let machine = Machine::new()
-        .installed([
-            pkg("linux", "7.3.8-1").kernel(),
-            module,
-            pkg("nvidia-utils", "620-1"),
-        ])
-        .repo(
-            "extra",
-            [
-                pkg("linux", "7.4.2-1").without_files().built(days_ago(1)),
-                pkg("nvidia-open", "625-2")
-                    .depends("linux")
-                    .depends("nvidia-utils=625")
-                    .built(days_ago(1)),
-                pkg("nvidia-utils", "625-1").built(days_ago(1)),
-            ],
-        );
+/// A build kept: its package, version and age in days, what it needs, and the
+/// kernel release its files are for.
+type KeptArch<'t> = (&'t str, &'t str, i64, &'t str, &'t str);
+
+fn kept_arch(builds: &[KeptArch<'_>]) -> Kept {
     let mut kept = Kept::default();
-    for (name, version, depends) in [
-        ("linux", "7.4.1-1", ""),
-        ("nvidia-open", "621-1", "linux nvidia-utils=621"),
-        ("nvidia-utils", "621-1", ""),
-    ] {
+    for &(name, version, age, depends, release) in builds {
+        let release = (!release.is_empty()).then(|| release.to_owned());
+        let kernels = if name.starts_with("linux") {
+            KernelFiles {
+                kernel: release,
+                ..KernelFiles::default()
+            }
+        } else {
+            KernelFiles {
+                modules: release.into_iter().collect(),
+                ..KernelFiles::default()
+            }
+        };
         kept.add(KeptBuild {
             build: ArchivedBuild {
                 name: name.to_owned(),
                 version: version.to_owned(),
                 repository: "extra".to_owned(),
                 url: format!("https://mirror.example/{name}-{version}-any.pkg.tar.zst"),
-                published: days_ago(16),
+                published: days_ago(age),
                 size: Some(1),
             },
             base: name.to_owned(),
             depends: names_in(depends),
             provides: Vec::new(),
+            kernels,
         });
     }
-    (machine, kept)
+    kept
+}
+
+/// Arch's two kernels and the driver, with a module for each that needs it at
+/// no version. The newest `linux` is `age` days old, and the rest a day.
+fn arch_machine(age: i64) -> Machine {
+    let module = |name: &str, kernel: &str, driver: &str| {
+        pkg(name, &format!("{driver}-8"))
+            .depends(kernel)
+            .depends(&format!("nvidia-utils={driver}"))
+    };
+    let offered = |package: Pkg, age| package.without_files().built(days_ago(age));
+    Machine::new()
+        .installed([
+            pkg("linux", "7.3.8-1").kernel(),
+            pkg("linux-lts", "6.18.3-1").kernel(),
+            module("nvidia-open", "linux", "620").module("7.3.8-1-linux"),
+            module("nvidia-open-lts", "linux-lts", "620").module("6.18.3-1-linux-lts"),
+            pkg("nvidia-utils", "620-1"),
+            pkg("lib32-nvidia-utils", "620-1").depends("nvidia-utils=620"),
+        ])
+        .repo(
+            "extra",
+            [
+                offered(pkg("linux", "7.4.2-1"), age),
+                offered(pkg("linux-lts", "6.18.9-1"), 1),
+                offered(module("nvidia-open", "linux", "625"), 1),
+                offered(module("nvidia-open-lts", "linux-lts", "625"), 1),
+                offered(pkg("nvidia-utils", "625-1"), 1),
+                offered(
+                    pkg("lib32-nvidia-utils", "625-1").depends("nvidia-utils=625"),
+                    1,
+                ),
+            ],
+        )
+}
+
+/// What installs on `machine` with `kept`, from either place.
+fn installed_with(machine: &Machine, kept: &[KeptArch<'_>]) -> Vec<String> {
+    let mut local = Local {
+        kept: kept_arch(kept),
+        ..Local::default()
+    };
+    let plan = machine.plan_settled(&Rules::default(), &mut Recorded::new(), &mut local);
+    let older = archived_versions(&plan).into_iter().map(|(name, _)| name);
+    let mut names: Vec<String> = older
+        .chain(installed_by(&plan))
+        .map(str::to_owned)
+        .collect();
+    names.sort();
+    names
+}
+
+/// A fault here starts a computer with no graphics or no network.
+#[test]
+fn a_kernel_its_modules_and_their_driver_install_only_as_a_set_that_fits() {
+    const NEW: &str = "7.4.1-1-linux";
+    const LINUX: KeptArch<'_> = ("linux", "7.4.1-1", 16, "", NEW);
+    const DRIVER: KeptArch<'_> = ("nvidia-utils", "621-1", 16, "", "");
+    const LIB32: KeptArch<'_> = ("lib32-nvidia-utils", "621-1", 16, "nvidia-utils=621", "");
+    const LTS: KeptArch<'_> = (
+        "nvidia-open-lts",
+        "621-1",
+        16,
+        "linux-lts nvidia-utils=621",
+        "6.18.3-1-linux-lts",
+    );
+    let same_driver = |age, release| {
+        let needs = "linux nvidia-utils=620";
+        ("nvidia-open", "620-9", age, needs, release)
+    };
+    let next_driver = |release| {
+        let needs = "linux nvidia-utils=621";
+        ("nvidia-open", "621-1", 16, needs, release)
+    };
+
+    for (why, kept, installs) in [
+        (
+            "the module is for that kernel",
+            vec![LINUX, same_driver(16, NEW)],
+            vec!["linux", "nvidia-open"],
+        ),
+        (
+            "a module built again for a later kernel leaves the one before",
+            vec![
+                LINUX,
+                same_driver(16, NEW),
+                (
+                    "nvidia-open",
+                    "620-10",
+                    9,
+                    "linux nvidia-utils=620",
+                    "7.4.2-1-linux",
+                ),
+            ],
+            vec!["linux", "nvidia-open"],
+        ),
+        ("no module is kept", vec![LINUX], vec![]),
+        (
+            "the module is for another build of the kernel",
+            vec![LINUX, same_driver(16, "7.4.0-1-linux")],
+            vec![],
+        ),
+        (
+            "the module's file was not read",
+            vec![LINUX, same_driver(16, "")],
+            vec![],
+        ),
+        (
+            "the kernel's file was not read",
+            vec![("linux", "7.4.1-1", 16, "", ""), same_driver(16, NEW)],
+            vec![],
+        ),
+        (
+            "the module's own wait is not over",
+            vec![LINUX, same_driver(5, NEW)],
+            vec![],
+        ),
+        (
+            "the module needs a driver that is not kept",
+            vec![LINUX, next_driver(NEW)],
+            vec![],
+        ),
+        (
+            "the driver leaves the other kernel's module behind",
+            vec![LINUX, next_driver(NEW), DRIVER, LIB32],
+            vec![],
+        ),
+        (
+            "the driver leaves its 32-bit libraries behind",
+            vec![LINUX, next_driver(NEW), DRIVER, LTS],
+            vec![],
+        ),
+        (
+            "both modules fit the driver, one on the kernel that stays",
+            vec![LINUX, next_driver(NEW), DRIVER, LIB32, LTS],
+            vec![
+                "lib32-nvidia-utils",
+                "linux",
+                "nvidia-open",
+                "nvidia-open-lts",
+                "nvidia-utils",
+            ],
+        ),
+        (
+            "the driver alone moves, with a module for each kernel installed",
+            vec![next_driver("7.3.8-1-linux"), DRIVER, LIB32, LTS],
+            vec![
+                "lib32-nvidia-utils",
+                "nvidia-open",
+                "nvidia-open-lts",
+                "nvidia-utils",
+            ],
+        ),
+    ] {
+        assert_eq!(installed_with(&arch_machine(1), &kept), installs, "{why}");
+    }
+}
+
+/// The kernel offered has waited, and a newer module, for a newer driver, is a
+/// day old.
+#[test]
+fn a_kernel_offered_installs_with_the_module_kept_for_it() {
+    let needs = "linux nvidia-utils=620";
+    let kept = |release| {
+        kept_arch(&[
+            ("linux", "7.4.2-1", 16, "", "7.4.2-1-linux"),
+            ("nvidia-open", "620-9", 16, needs, release),
+        ])
+    };
+    let plan = |release, picks: Option<Vec<Pick>>| {
+        let mut local = Local {
+            kept: kept(release),
+            picks,
+            ..Local::default()
+        };
+        let rules = Rules::default();
+        arch_machine(16).plan_settled(&rules, &mut Recorded::new(), &mut local)
+    };
+    let installs = |plan: &Plan| (installed_by(plan).len(), archived_versions(plan).len());
+
+    let recommended = plan("7.4.2-1-linux", None);
+    assert_eq!(installed_by(&recommended), ["linux"]);
+    assert_eq!(archived_versions(&recommended), [("nvidia-open", "620-9")]);
+    assert_eq!(installs(&plan("7.4.1-1-linux", None)), (0, 0));
+
+    let pick = |name: &str, version: &str| Pick {
+        name: name.to_owned(),
+        version: version.to_owned(),
+        reasons: Vec::new(),
+        provider: None,
+    };
+    let both = vec![pick("linux", "7.4.2-1"), pick("nvidia-open", "620-9")];
+    for (picks, installed) in [(both.clone(), (1, 1)), (both[..1].to_vec(), (0, 0))] {
+        assert_eq!(installs(&plan("7.4.2-1-linux", Some(picks))), installed);
+    }
+}
+
+/// A kernel of CachyOS's, whose module says which build of it and of the driver
+/// it needs, beside Arch's.
+#[test]
+fn a_driver_moves_only_with_the_modules_of_every_kernel() {
+    let cachyos = |version: &str, driver: &str| kernel("linux-a", version, Some(driver));
+    let machine = arch_machine(1)
+        .installed(cachyos("7.3.8-1", "620"))
+        .repo("cachyos", offered(cachyos("7.4.2-1", "625"), days_ago(1)));
+    let installs = |builds: &[KeptArch<'_>]| {
+        let mut kept = kept_arch(builds);
+        for build in cachyos("7.4.1-1", "621") {
+            kept.add(KeptBuild {
+                build: ArchivedBuild {
+                    name: build.name().to_owned(),
+                    version: "7.4.1-1".to_owned(),
+                    repository: "cachyos".to_owned(),
+                    url: format!("https://mirror.example/{}", build.file_name()),
+                    published: days_ago(16),
+                    size: Some(1),
+                },
+                base: "linux-a".to_owned(),
+                depends: match build.name() {
+                    "linux-a-nvidia" => names_in("linux-a=7.4.1-1 nvidia-utils=621"),
+                    "linux-a-headers" => names_in("linux-a"),
+                    _ => Vec::new(),
+                },
+                provides: Vec::new(),
+                kernels: KernelFiles::default(),
+            });
+        }
+        let mut local = Local {
+            kept,
+            ..Local::default()
+        };
+        let plan = machine.plan_settled(&Rules::default(), &mut Recorded::new(), &mut local);
+        archived_versions(&plan).len()
+    };
+    let (needs, lts_needs) = ("linux nvidia-utils=621", "linux-lts nvidia-utils=621");
+    let builds = [
+        ("nvidia-utils", "621-1", 16, "", ""),
+        ("lib32-nvidia-utils", "621-1", 16, "nvidia-utils=621", ""),
+        ("nvidia-open", "621-1", 16, needs, "7.3.8-1-linux"),
+        (
+            "nvidia-open-lts",
+            "621-1",
+            16,
+            lts_needs,
+            "6.18.3-1-linux-lts",
+        ),
+    ];
+
+    assert_eq!(installs(&builds), 7);
+    assert_eq!(installs(&builds[..3]), 0);
 }
 
 #[test]
-fn no_older_build_leaves_a_module_that_may_not_load() {
-    let settle = |machine: &Machine, kept: &Kept| {
-        let mut local = Local {
-            kept: kept.clone(),
-            ..Local::default()
-        };
-        let plan = machine.plan_at(
-            &Rules::default(),
-            &mut Recorded::new(),
-            &mut local,
-            days_ago(0),
-        );
-        (plan, local.worth_keeping)
+fn a_kernel_with_a_module_from_the_aur_takes_no_older_build() {
+    let linux = ("linux", "7.4.1-1", 16, "", "7.4.1-1-linux");
+    let machine = |others: Vec<Pkg>| {
+        let offered = pkg("linux", "7.4.2-1").without_files().built(days_ago(1));
+        Machine::new()
+            .installed([pkg("linux", "7.3.8-1").kernel()])
+            .installed(others)
+            .repo("extra", [offered])
     };
-    let (machine, kept) = arch_machine(
-        pkg("nvidia-open", "620-1")
-            .depends("linux")
-            .depends("nvidia-utils=620")
-            .module("7.3.8-1-linux"),
-    );
-    let (without_module, _) = arch_machine(pkg("firmware", "1-1"));
-    let (from_the_aur, _) = arch_machine(pkg("r8168", "1-1").module("7.3.8-1-linux"));
+    let from_the_aur = machine(vec![pkg("r8168", "1-1").module("7.3.8-1-linux")]);
     // Neither has a module for the kernel that waits.
-    let for_others = without_module.clone().installed([
+    let for_others = machine(vec![
         pkg("linux-lts", "6.18.3-1").kernel(),
         pkg("r8168-lts", "1-1").module("6.18.3-1-linux-lts"),
         pkg("linux-mainline", "7.5.0-1").kernel(),
     ]);
 
-    let (plan, worth_keeping) = settle(&machine, &kept);
+    assert_eq!(installed_with(&from_the_aur, &[linux]), [""; 0]);
+    assert_eq!(installed_with(&for_others, &[linux]), ["linux"]);
+}
 
-    assert_eq!(archived_versions(&plan), []);
-    assert_eq!(plan.upcoming(), []);
-    let names = |builds: Vec<KeptBuild>| -> Vec<String> {
-        builds.into_iter().map(|kept| kept.build.name).collect()
-    };
-    assert_eq!(names(worth_keeping), ["nvidia-utils"]);
-    let of_kernel = |machine| {
-        let (plan, _) = settle(machine, &kept);
-        let builds = archived_versions(&plan).into_iter();
-        let kernel = builds.filter(|(name, _)| *name == "linux");
-        kernel
-            .map(|(_, version)| version.to_owned())
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(of_kernel(&from_the_aur), [""; 0]);
-    for machine in [without_module, for_others] {
-        assert_eq!(
-            archived_versions(&settle(&machine, &kept).0),
-            [("nvidia-utils", "621-1"), ("linux", "7.4.1-1")]
-        );
-    }
+#[test]
+fn a_kernel_s_whole_set_is_worth_keeping() {
+    let mut local = Local::default();
+    arch_machine(1).plan_settled(&Rules::default(), &mut Recorded::new(), &mut local);
+
+    let names = local.worth_keeping.iter().map(|kept| &*kept.build.name);
+    assert_eq!(
+        names.collect::<Vec<_>>(),
+        [
+            "lib32-nvidia-utils",
+            "linux",
+            "linux-lts",
+            "nvidia-open",
+            "nvidia-open-lts",
+            "nvidia-utils",
+        ]
+    );
 }
 
 /// Arch's kernel, its graphics module and the driver, each with a new build
@@ -2574,15 +2805,9 @@ fn a_package_with_no_module_leaves_the_kernel_its_older_builds() {
             "extra",
             [pkg("linux", "7.4.2-1").without_files().built(days_ago(1))],
         );
-    let (_, kept) = arch_machine(pkg("firmware", "1-1"));
-    let mut local = Local {
-        kept,
-        ..Local::default()
-    };
+    let kept = [("linux", "7.4.1-1", 16, "", "7.4.1-1-linux")];
 
-    let plan = machine.plan_settled(&Rules::default(), &mut Recorded::new(), &mut local);
-
-    assert_eq!(archived_versions(&plan), [("linux", "7.4.1-1")]);
+    assert_eq!(installed_with(&machine, &kept), ["linux"]);
 }
 
 #[test]

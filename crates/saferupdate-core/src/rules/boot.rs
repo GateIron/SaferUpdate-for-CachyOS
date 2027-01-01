@@ -63,10 +63,14 @@ impl BootRules {
         self.packages.iter().any(|named| named == package)
     }
 
+    /// The releases of what starts the machine, and of the modules made for its
+    /// kernels: a build of either that is kept counts its days from when it was
+    /// offered.
     pub(super) fn offered(&self, graph: &Graph<'_>) -> impl Iterator<Item = Release> {
+        let ready_built: Vec<&str> = graph.ready_built().iter().map(|built| built.name).collect();
         graph
             .nodes()
-            .filter(|node| self.starts_machine(node))
+            .filter(move |node| self.starts_machine(node) || ready_built.contains(&node.name()))
             .map(Node::release)
     }
 

@@ -33,6 +33,7 @@ use crate::rules::{self, Deciding, Decisions, Graph, Needs, Rules, Ties};
 use crate::sources::{Acknowledged, Maintainers, Sources};
 use alpm::{Dep, Depend, Version, vercmp};
 use alpm_utils::depends::satisfies_dep;
+use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
@@ -203,6 +204,35 @@ pub struct InstalledBuild {
     pub provides: Vec<String>,
     /// What it conflicts with.
     pub conflicts: Vec<String>,
+    /// What it has of kernels.
+    pub kernels: KernelFiles,
+}
+
+/// What a build has of kernels, by their releases, as its files tell.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KernelFiles {
+    /// The release of the kernel it installs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kernel: Option<String>,
+    /// The releases of the kernels it has modules for, if it installs none.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub modules: BTreeSet<String>,
+}
+
+impl KernelFiles {
+    /// Whether it has modules that load with the kernel `other` installs: a
+    /// module loads only with the release it was built for.
+    #[must_use]
+    pub fn fit(&self, other: &Self) -> bool {
+        let release = other.kernel.as_ref();
+        release.is_some_and(|release| self.modules.contains(release))
+    }
+
+    /// Whether nothing is known of them, or there are none.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.kernel.is_none() && self.modules.is_empty()
+    }
 }
 
 /// What says whether an installed package may be removed.
@@ -401,7 +431,7 @@ pub fn plan(
         installed.is_none_or(|now| vercmp(version, now.version.as_str()) != Ordering::Less)
     });
     let Pending { offers, kept } = pending;
-    let graph = Graph::new(&offers, &kept);
+    let graph = Graph::new(&offers, &kept, &local.kept);
     rules.note_offers(&graph, &mut local.first_offered, now);
     let mut planning = Planning {
         manager,

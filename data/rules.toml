@@ -80,8 +80,10 @@ excluded_phrases = ["secure boot", "boot-time"]
 # The packages named above choose first, then each kernel takes the newest
 # build that fits the driver. What needs one of them at its exact version and
 # is built apart from it, as the driver's 32-bit libraries are, takes its own
-# archived build with it. The archive is asked only for packages from these
-# repositories.
+# archived build with it. A module that needs its kernel at no version, as
+# Arch's nvidia-open does, takes the newest build kept whose files are for that
+# kernel's, or the kernel and the driver stay. The archive is asked only for
+# packages from these repositories.
 [boot.archive]
 url = "https://archive.cachyos.org/archive/"
 repositories = ["cachyos", "cachyos-v3", "cachyos-v4"]

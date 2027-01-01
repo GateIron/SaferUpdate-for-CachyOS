@@ -6,9 +6,10 @@
 //! waits.
 
 use super::Deciding;
+use crate::kept::Kept as KeptBuilds;
 use crate::offered::Release;
 use crate::plan::HoldReason;
-use crate::planner::{InstalledBuild, Kept, Offer, Relations};
+use crate::planner::{InstalledBuild, Kept, KernelFiles, Offer, Relations};
 use alpm::{Dep, DepModVer, Depend, Version};
 use alpm_utils::depends::satisfies;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
@@ -56,11 +57,29 @@ pub(super) struct Build {
     depends: Vec<Depend>,
     provides: Vec<Depend>,
     conflicts: Vec<Depend>,
+    kernels: KernelFiles,
+}
+
+/// An installed package with ready-built modules of installed kernels that it
+/// needs at no version, as Arch's `nvidia-open` needs `linux`, though each
+/// build of it is made for one build of its kernel.
+pub(super) struct ReadyBuilt<'g, 'a> {
+    pub(super) name: &'a str,
+    pub(super) installed: &'g Build,
+    /// None when it has no new build.
+    pub(super) node: Option<&'g Node<'a>>,
+    /// The packages of those kernels.
+    pub(super) kernels: Vec<&'a str>,
 }
 
 impl<'a> Graph<'a> {
-    pub(crate) fn new(offers: &'a [Offer], kept: &'a [Kept]) -> Self {
-        let mut nodes: Vec<Node<'a>> = offers.iter().map(Node::new).collect();
+    /// `waiting` says what of the builds offered was downloaded already, which
+    /// tells the kernels they are for: a repository does not.
+    pub(crate) fn new(offers: &'a [Offer], kept: &'a [Kept], waiting: &KeptBuilds) -> Self {
+        let mut nodes: Vec<Node<'a>> = offers
+            .iter()
+            .map(|offer| Node::new(offer, waiting))
+            .collect();
         nodes.sort_by(|a, b| a.name().cmp(b.name()));
         let kept_modules = kept
             .iter()
@@ -162,12 +181,41 @@ impl<'a> Graph<'a> {
             .any(|(module, _)| module.foreign && module.modules.contains(kernel))
     }
 
-    /// The installed builds with modules of an installed kernel.
-    pub(super) fn installed_modules(&self) -> impl Iterator<Item = &Build> {
-        let offered = self.nodes().filter(|node| node.offer.modules);
-        offered
-            .filter_map(Node::installed)
-            .chain(self.kept_modules.iter().map(|(_, build)| build))
+    /// The installed packages of ready-built modules that a repository has.
+    pub(super) fn ready_built(&self) -> Vec<ReadyBuilt<'_, 'a>> {
+        let foreign = self.kept_modules.iter().filter(|(kept, _)| kept.foreign);
+        let foreign: BTreeSet<&str> = foreign.map(|(kept, _)| kept.name.as_str()).collect();
+        let installed: Vec<(&'a str, &Build, Option<&Node<'a>>)> = self
+            .nodes()
+            .filter_map(|node| Some((node.name(), node.installed()?, Some(node))))
+            .chain(self.kept().map(|(name, build)| (name, build, None)))
+            .filter(|(name, ..)| !foreign.contains(name))
+            .collect();
+        let kernels: Vec<(&'a str, &Build)> = installed
+            .iter()
+            .filter(|(_, build, _)| build.kernels.kernel.is_some())
+            .map(|&(name, build, _)| (name, build))
+            .collect();
+        installed
+            .iter()
+            .filter(|(_, build, _)| !build.kernels.modules.is_empty())
+            .filter_map(|&(name, build, node)| {
+                let kernels: Vec<&'a str> = kernels
+                    .iter()
+                    .filter(|(kernel, kernel_build)| {
+                        !build.pins(kernel)
+                            && (build.needs_any(kernel) || build.kernels.fit(&kernel_build.kernels))
+                    })
+                    .map(|&(kernel, _)| kernel)
+                    .collect();
+                (!kernels.is_empty()).then_some(ReadyBuilt {
+                    name,
+                    installed: build,
+                    node,
+                    kernels,
+                })
+            })
+            .collect()
     }
 
     /// Each package offered with modules for a kernel that is offered too,
@@ -289,7 +337,7 @@ impl<'a> Graph<'a> {
                 .chain(same_group)
                 .filter(|(node, _)| !deciding.leaves(node.name(), held.name()));
             let links: Vec<_> = released_with_it
-                .chain(with_modules(held, &modules))
+                .chain(with_modules(held, &modules, keeps))
                 .chain(built_on_it)
                 .chain(kept_needs)
                 .collect();
@@ -473,12 +521,15 @@ fn needed_by_kept<'g, 'a>(
         .collect()
 }
 
-/// What waits with `held` among `modules` and the kernels they are for.
+/// What waits with `held` among `modules` and the kernels they are for. A
+/// kernel does not wait with a module that has, in `keeps`, a build for it.
 fn with_modules<'g, 'a>(
     held: &Node<'a>,
     modules: &[(&'g Node<'a>, &'g Node<'a>)],
+    keeps: &Keeps<'_>,
 ) -> impl Iterator<Item = (&'g Node<'a>, HoldReason)> {
-    modules.iter().filter_map(|&(module, kernel)| {
+    let kept = keeps.get(held.name()).copied();
+    modules.iter().filter_map(move |&(module, kernel)| {
         let waits_for = held.name().to_owned();
         let dependency = kernel.name().to_owned();
         if kernel.name() == held.name() {
@@ -488,7 +539,8 @@ fn with_modules<'g, 'a>(
             };
             return Some((module, reason));
         }
-        (module.name() == held.name()).then(|| {
+        let fits = kept.is_some_and(|kept| kept.kernels.fit(&kernel.offered.kernels));
+        (module.name() == held.name() && !fits).then(|| {
             let reason = HoldReason::NeededByHeld {
                 waits_for,
                 dependency,
@@ -499,10 +551,13 @@ fn with_modules<'g, 'a>(
 }
 
 impl<'a> Node<'a> {
-    fn new(offer: &'a Offer) -> Self {
+    fn new(offer: &'a Offer, waiting: &KeptBuilds) -> Self {
+        let package = &offer.package;
+        let kernels = waiting.kernels(&package.repository, &package.name, &package.version);
+        let kernels = kernels.cloned().unwrap_or_default();
         Self {
             offer,
-            offered: Build::offered(&offer.package.version, &offer.relations),
+            offered: Build::offered(&package.version, &offer.relations).with(kernels),
             installed: offer.installed.as_ref().map(Build::installed),
         }
     }
@@ -596,6 +651,7 @@ impl Build {
             depends: parse(depends),
             provides: parse(provides),
             conflicts: parse(conflicts),
+            kernels: KernelFiles::default(),
         }
     }
 
@@ -604,6 +660,7 @@ impl Build {
             &build.version,
             [&build.depends, &build.provides, &build.conflicts],
         )
+        .with(build.kernels.clone())
     }
 
     /// The build of a repository or an archive.
@@ -616,6 +673,17 @@ impl Build {
                 &relations.conflicts,
             ],
         )
+    }
+
+    /// With what its file has of kernels.
+    pub(super) fn with(mut self, kernels: KernelFiles) -> Self {
+        self.kernels = kernels;
+        self
+    }
+
+    /// What it has of kernels: nothing when its file was not read.
+    pub(super) fn kernels(&self) -> &KernelFiles {
+        &self.kernels
     }
 
     /// Whether this build says that it conflicts with `build` of `other`.

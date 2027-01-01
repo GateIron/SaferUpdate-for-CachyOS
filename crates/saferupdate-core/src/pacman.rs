@@ -8,12 +8,12 @@ use crate::modules::Kernels;
 use crate::passive::is_passive;
 use crate::plan::{Change, KeptFor, Need, PendingUpgrade};
 use crate::planner::{
-    Attempt, InstalledBuild, Kept, Offer, PackageManager, Pending, Problem, Relations, Replacement,
-    Satisfiers, Standing,
+    Attempt, InstalledBuild, Kept, KernelFiles, Offer, PackageManager, Pending, Problem, Relations,
+    Replacement, Satisfiers, Standing,
 };
 use crate::{Error, elf};
 use alpm::{
-    Alpm, AlpmList, Db, Dep, Depend, Package, PackageReason, PrepareData, Question, SigLevel,
+    Alpm, AlpmList, Db, Dep, Depend, Package, PackageReason, Pkg, PrepareData, Question, SigLevel,
     TransFlag, Usage,
 };
 use pacmanconf::Config;
@@ -836,6 +836,7 @@ fn installed_build(package: &Package) -> InstalledBuild {
         depends: strings(package.depends()),
         provides: strings(package.provides()),
         conflicts: strings(package.conflicts()),
+        kernels: kernel_files(package),
     }
 }
 
@@ -865,6 +866,24 @@ fn modules_for(package: &Package, kernels: &Kernels) -> BTreeSet<String> {
         .filter_map(|release| kernels.get(release))
         .cloned()
         .collect()
+}
+
+/// What `package`, installed or read from its file, has of kernels.
+pub(crate) fn kernel_files(package: &Pkg) -> KernelFiles {
+    let files = package.files();
+    let paths = || {
+        let files = files.files().iter();
+        files.filter_map(|file| str::from_utf8(file.name()).ok())
+    };
+    let kernel = paths().find_map(kernel_release).map(str::to_owned);
+    let modules = match kernel {
+        Some(_) => BTreeSet::new(),
+        None => paths()
+            .filter_map(module_release)
+            .map(str::to_owned)
+            .collect(),
+    };
+    KernelFiles { kernel, modules }
 }
 
 /// The release of the kernel that `path` is a module for, if it is one.

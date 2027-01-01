@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 GateIron, LLC
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Keeping the builds of what starts the machine while they wait: each is
-//! downloaded the night it is first offered, and deleted once it can install
+//! Keeping the builds of what starts the machine, and of the modules made for
+//! its kernels, while they wait: each is downloaded the night it is first offered, and deleted once it can install
 //! no more.
 
 use super::handle::Handle;
@@ -11,7 +11,7 @@ use super::{Run, Stopped, now, watch};
 use crate::Error;
 use crate::kept::{Kept, KeptBuild, Standing, file_of};
 use crate::offered::FirstOffered;
-use crate::pacman::configured_alpm;
+use crate::pacman::{configured_alpm, kernel_files};
 use pacmanconf::Config;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -130,6 +130,7 @@ impl Run<'_> {
         }
         let mut kept = waiting.clone();
         url.clone_into(&mut kept.build.url);
+        kept.kernels = kernel_files(&package);
         kept.build.size = Some(path.metadata().map_err(|_| alpm::Error::System)?.len());
         Ok(kept)
     }

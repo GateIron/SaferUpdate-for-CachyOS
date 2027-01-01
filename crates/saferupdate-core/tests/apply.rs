@@ -829,8 +829,9 @@ fn a_plan_says_whether_an_archived_build_is_downloaded() {
     assert!(downloaded());
 }
 
-/// A kernel and its module, offered ten days, and then replaced on the mirror
-/// by builds a day old.
+/// A kernel, its own module and one from another source that needs it at no
+/// version, offered ten days, and then replaced on the mirror by builds a day
+/// old.
 #[test]
 #[ignore = "installs packages: root in a throwaway container only"]
 fn a_build_kept_while_it_waited_installs_once_the_mirror_has_moved_on() {
@@ -841,6 +842,10 @@ fn a_build_kept_while_it_waited_installs_once_the_mirror_has_moved_on() {
             pkg("linux-test-module", version)
                 .base("linux-test")
                 .depends(&format!("linux-test={version}"))
+                .built(days_ago(age)),
+            pkg("network-module", version)
+                .depends("linux-test")
+                .module(&format!("{version}-linux-test"))
                 .built(days_ago(age)),
         ]
     };
@@ -867,7 +872,8 @@ fn a_build_kept_while_it_waited_installs_once_the_mirror_has_moved_on() {
                 .iter()
                 .map(move |version| format!("{name}-{version}-any.pkg.tar.zst"))
         };
-        of("linux-test").chain(of("linux-test-module")).collect()
+        let names = ["linux-test", "linux-test-module", "network-module"];
+        names.into_iter().flat_map(of).collect()
     };
     assert_eq!(keep(), files(&["2-1"]));
 
@@ -891,7 +897,8 @@ fn a_build_kept_while_it_waited_installs_once_the_mirror_has_moved_on() {
         record.installed,
         [
             installed("linux-test", Some("1-1"), "2-1"),
-            installed("linux-test-module", Some("1-1"), "2-1")
+            installed("linux-test-module", Some("1-1"), "2-1"),
+            installed("network-module", Some("1-1"), "2-1")
         ]
     );
     assert_eq!(keep(), files(&["3-1"]));

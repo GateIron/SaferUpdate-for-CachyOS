@@ -25,8 +25,8 @@ use saferupdate_core::plan::{
     ArchivedBuild, Change, HoldReason, Need, PendingUpgrade, Plan, Status,
 };
 use saferupdate_core::planner::{
-    self, Attempt, InstalledBuild, Kept, Local, Offer, PackageManager, Pending, Pick, Relations,
-    Replacement, Satisfiers, Standing,
+    self, Attempt, InstalledBuild, Kept, KernelFiles, Local, Offer, PackageManager, Pending, Pick,
+    Relations, Replacement, Satisfiers, Standing,
 };
 use saferupdate_core::rules::Rules;
 use saferupdate_core::sources::{Archive, Issue, News, Sources, Tracker, Unavailable};
@@ -202,6 +202,7 @@ pub fn plan_with_news(
         depends: Vec::new(),
         provides: Vec::new(),
         conflicts: Vec::new(),
+        kernels: KernelFiles::default(),
     };
     let pending = Pending {
         offers: packages
@@ -463,6 +464,7 @@ fn installed_build(build: &Build) -> InstalledBuild {
         depends: build.depends.clone(),
         provides: build.provides.clone(),
         conflicts: Vec::new(),
+        kernels: KernelFiles::default(),
     }
 }
 

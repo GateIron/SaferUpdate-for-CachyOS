@@ -15,6 +15,13 @@
 //! libraries require its exact version too and are built apart from it, so an
 //! archived driver brings their archived build with it.
 //!
+//! A ready-built module that needs its kernel at no version, as Arch's are,
+//! loads only with the build of it that its files are for. It is a set with its
+//! kernel and the driver: where one takes another build, so does the module,
+//! the newest that waited as long as its kernel has to and is for the builds
+//! that the machine then has. Where no build kept is, the kernel and the driver
+//! stay.
+//!
 //! The packages named in the rules choose first, then the kernels. The
 //! combinations are tried in that order of preference, the newest builds first,
 //! and the first that fits is taken. Only builds that qualify count, so there
@@ -22,14 +29,14 @@
 
 use super::boot::BootRules;
 use super::flaws::Fixes;
-use super::graph::{Build, Graph, Keeps, Node};
+use super::graph::{Build, Graph, Keeps, Node, ReadyBuilt};
 use super::release::ReleaseRules;
 use super::reports::OpenProblems;
 use super::{Decisions, early_fix};
 use crate::kept::{Kept, KeptBuild, exact_needs};
 use crate::offered::{FirstOffered, replaces};
 use crate::plan::{ArchivedBuild, HoldReason, Upcoming, UpcomingBuild};
-use crate::planner::Replacement;
+use crate::planner::{KernelFiles, Replacement};
 use crate::sources::{Archive, Issue};
 use alpm::{Dep, Depend, vercmp};
 use std::cmp::Ordering;
@@ -108,6 +115,20 @@ struct Taken<'g> {
     fits: Vec<String>,
 }
 
+/// Which build of a package there is once the upgrade is done.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Lands {
+    /// The one installed.
+    Stays,
+    Offered,
+    /// One between the two.
+    Older,
+}
+
+impl Lands {
+    const ALL: [Self; 3] = [Self::Stays, Self::Offered, Self::Older];
+}
+
 #[derive(Clone, PartialEq, Eq)]
 enum Choice {
     /// The builds offered, which wait no longer.
@@ -143,8 +164,16 @@ impl BootRules {
             .into_iter()
             .map(|members| self.unit(graph, members, &mut builds, known))
             .collect();
+        let modules = graph.ready_built().into_iter().map(|built| {
+            let members = built.node.map(|node| graph.built_together(node));
+            let members = members.filter(|members| may_step_back(members, &decided));
+            let unit = members.map(|members| self.unit(graph, members, &mut builds, known));
+            (built, unit)
+        });
+        let modules = modules.collect();
         let walk = Walk {
             graph,
+            modules,
             nominated,
             decided: &decided,
             expand: &expand,
@@ -195,14 +224,7 @@ impl BootRules {
             .into_iter()
             .filter(|leader| bases.insert(&leader.offer().relations.base))
             .map(|leader| graph.built_together(leader))
-            .filter(|members| {
-                members.iter().all(|member| {
-                    // The steps the news asks for may be for an older build.
-                    holds.get(member.name()).is_some_and(|reason| {
-                        !matches!(reason, HoldReason::Ignored | HoldReason::UnreadNews { .. })
-                    })
-                })
-            })
+            .filter(|members| may_step_back(members, holds))
             .collect()
     }
 
@@ -275,8 +297,9 @@ impl BootRules {
     /// newer than the first one's installed, had for every member, lacking
     /// nothing, and not built again since. A later build of the same version
     /// that needs another exact version of something, as a kernel's module does
-    /// of the driver, was made to fit that, and the earlier one still counts.
-    /// There are none when a module might not load with one.
+    /// of the driver, was made to fit that, and the earlier one still counts. So
+    /// it does when its modules are for another kernel's build. There are none
+    /// when a module might not load with one.
     fn archived(
         &self,
         graph: &Graph<'_>,
@@ -312,6 +335,17 @@ impl BootRules {
                 .collect()
         };
         let own: Vec<&str> = members.iter().map(|member| member.name()).collect();
+        let kept = builds.kept;
+        // A kernel's own build has the modules of its release.
+        let is_kernel = members.iter().any(|member| member.offer().kernel);
+        let made_for = |candidate: &[ArchivedBuild]| -> BTreeSet<&String> {
+            candidate
+                .iter()
+                .filter(|_| !is_kernel)
+                .filter_map(|build| kept.kernels(repository, &build.name, &build.version))
+                .flat_map(|kernels| &kernels.modules)
+                .collect()
+        };
         newer
             .iter()
             .filter_map(|build| {
@@ -324,13 +358,20 @@ impl BootRules {
                     .filter(|other| replaces(other, version));
                 let is_replaced = again.any(|other| {
                     let needs = builds.exact_needs(&candidate, &own);
+                    let since = of_every_member(other);
                     let needs_since = if other == offered {
                         let depends = members.iter().flat_map(|member| member.offered().depends());
                         Some(exact_needs(depends.map(ToString::to_string), &own).collect())
                     } else {
-                        of_every_member(other).and_then(|since| builds.exact_needs(&since, &own))
+                        let since = since.as_deref();
+                        since.and_then(|since| builds.exact_needs(since, &own))
                     };
-                    needs.is_none() || needs_since.is_none() || needs == needs_since
+                    let kernels_since = since.as_deref().map(made_for).unwrap_or_default();
+                    let is_for_others =
+                        !kernels_since.is_empty() && kernels_since != made_for(&candidate);
+                    let fits_others =
+                        needs.is_some() && needs_since.is_some() && needs != needs_since;
+                    !is_for_others && !fits_others
                 });
                 (!is_replaced && !builds.lacks_any(&candidate)).then_some(candidate)
             })
@@ -339,7 +380,8 @@ impl BootRules {
 
     /// The builds `graph` offers that are worth keeping, as `holds` says
     /// they wait: of what starts the machine, with what is built from the
-    /// same source, and of what requires one of them at its exact version.
+    /// same source, of the modules made for its kernels, and of what requires
+    /// one of them at its exact version.
     pub(super) fn worth_keeping(
         &self,
         graph: &Graph<'_>,
@@ -350,9 +392,25 @@ impl BootRules {
                 .iter()
                 .any(|member| holds.get(member.name()) == Some(&HoldReason::Ignored))
         };
-        let units = self.units(graph, holds).into_iter();
-        let waiting: Vec<&Node<'_>> = units
-            .filter(|members| !parts_a_module(graph, members))
+        let ready_built = graph.ready_built();
+        // A kernel stays while a module made for it is ignored.
+        let is_stuck = |member: &&Node<'_>| {
+            ready_built.iter().any(|built| {
+                built.kernels.contains(&member.name())
+                    && holds.get(built.name) == Some(&HoldReason::Ignored)
+            })
+        };
+        let modules = ready_built
+            .iter()
+            .filter_map(|built| built.node)
+            .filter(|node| holds.contains_key(node.name()))
+            .map(|node| graph.built_together(node))
+            .filter(|members| !ignored(members));
+        let waiting: Vec<&Node<'_>> = self
+            .units(graph, holds)
+            .into_iter()
+            .filter(|members| !parts_a_module(graph, members) && !members.iter().any(is_stuck))
+            .chain(modules)
             .flatten()
             .collect();
         let mut worth: BTreeMap<&str, &Node<'_>> =
@@ -382,6 +440,7 @@ impl BootRules {
                     base: offer.relations.base.clone(),
                     depends: offer.relations.depends.clone(),
                     provides: offer.relations.provides.clone(),
+                    kernels: KernelFiles::default(),
                 }
             })
             .collect()
@@ -449,7 +508,9 @@ impl ArchivedBuilds<'_> {
                 let relations = kept
                     .relations(build)
                     .or_else(|| archive.relations(build).ok())?;
-                Some(Build::offered(&build.version, &relations))
+                let kernels = kept.kernels(&build.repository, &build.name, &build.version);
+                let kernels = kernels.cloned().unwrap_or_default();
+                Some(Build::offered(&build.version, &relations).with(kernels))
             })
             .as_ref()
     }
@@ -482,9 +543,13 @@ impl Combination {
 }
 
 /// What every combination of choices is decided from: the packages `nominated`,
-/// what the rules `decided` from them, and how `expand` adds to what waits.
+/// what the rules `decided` from them, the modules made for the kernels, and
+/// how `expand` adds to what waits.
 struct Walk<'w, E> {
     graph: &'w Graph<'w>,
+    /// Each installed package of ready-built modules, with the builds it could
+    /// install unless it is ignored, waits for news or has no new one.
+    modules: Vec<(ReadyBuilt<'w, 'w>, Option<Unit<'w>>)>,
     nominated: &'w BTreeMap<String, HoldReason>,
     decided: &'w BTreeMap<String, HoldReason>,
     expand: &'w E,
@@ -521,7 +586,8 @@ impl<'w, E: Fn(&mut BTreeMap<String, HoldReason>, &Keeps<'_>)> Walk<'w, E> {
                     unit.choices(self.now).into_iter().chain(early).collect()
                 })
                 .collect();
-            let Some((chosen, mut decisions)) = self.first_fit(units, &choices, builds) else {
+            let fit = self.first_fit(self.now, units, &choices, builds);
+            let Some((chosen, mut decisions)) = fit else {
                 continue;
             };
             for (unit, choice) in units.iter().zip(chosen) {
@@ -550,7 +616,7 @@ impl<'w, E: Fn(&mut BTreeMap<String, HoldReason>, &Keeps<'_>)> Walk<'w, E> {
         builds: &mut ArchivedBuilds<'_>,
     ) -> Option<Decisions> {
         let choices: Vec<Vec<&Choice>> = units.iter().map(|unit| unit.choices(now)).collect();
-        let (_, decisions) = self.first_fit(units, &choices, builds)?;
+        let (_, decisions) = self.first_fit(now, units, &choices, builds)?;
         Some(decisions)
     }
 
@@ -565,6 +631,7 @@ impl<'w, E: Fn(&mut BTreeMap<String, HoldReason>, &Keeps<'_>)> Walk<'w, E> {
     ) -> Vec<Upcoming> {
         let ends: BTreeSet<i64> = units
             .iter()
+            .chain(self.modules.iter().filter_map(|(_, unit)| unit.as_ref()))
             .flat_map(|unit| unit.early(self.now))
             .map(|candidate| candidate.qualifies)
             .collect();
@@ -580,8 +647,9 @@ impl<'w, E: Fn(&mut BTreeMap<String, HoldReason>, &Keeps<'_>)> Walk<'w, E> {
                     continue;
                 }
                 seen.push(versions);
+                let names: Vec<String> = combination.names().collect();
                 let builds = combination.older.into_iter().map(|taken| UpcomingBuild {
-                    reason: Self::waits(units, &taken, qualifies),
+                    reason: self.waits(units, &taken, &names, qualifies),
                     build: taken.build,
                     fits: taken.fits,
                     downloaded: false,
@@ -647,6 +715,7 @@ impl<'w, E: Fn(&mut BTreeMap<String, HoldReason>, &Keeps<'_>)> Walk<'w, E> {
                     .installed()
                     .is_some_and(|installed| !installed.pins_fit(name, &build));
                 broken
+                    || self.kernels_of(name).any(|kernel| kernel == node.name())
                     || build.depends().iter().any(|need| {
                         node.offered().satisfies(node.name(), need)
                             && !node
@@ -668,9 +737,23 @@ impl<'w, E: Fn(&mut BTreeMap<String, HoldReason>, &Keeps<'_>)> Walk<'w, E> {
         with
     }
 
-    /// Why the build `taken` waits until `qualifies`.
-    fn waits(units: &[Unit<'w>], taken: &Replacement, qualifies: i64) -> HoldReason {
+    /// Why the build `taken` waits until `qualifies`, as it installs only with
+    /// the others in `names`.
+    fn waits(
+        &self,
+        units: &[Unit<'w>],
+        taken: &Replacement,
+        names: &[String],
+        qualifies: i64,
+    ) -> HoldReason {
         let name = &taken.build.name;
+        let mut kernels = self.kernels_of(name);
+        if let Some(kernel) = kernels.find(|kernel| names.iter().any(|other| other == kernel)) {
+            return HoldReason::DependsOnHeld {
+                waits_for: kernel.to_owned(),
+                dependency: kernel.to_owned(),
+            };
+        }
         let unit = units
             .iter()
             .find(|unit| unit.members.iter().any(|member| member.name() == name));
@@ -692,8 +775,8 @@ impl<'w, E: Fn(&mut BTreeMap<String, HoldReason>, &Keeps<'_>)> Walk<'w, E> {
     }
 
     /// The builds `taken`, those that install only with one another together:
-    /// built from the same source, or fitting the same build of a package
-    /// named, which is not the one installed.
+    /// built from the same source, or a module and its kernel, or fitting the
+    /// same build of a package named, which is not the one installed.
     fn together(&self, units: &[Unit<'w>], taken: &[Replacement]) -> Vec<Vec<Replacement>> {
         let new_needs = |one: &Replacement| -> Vec<String> {
             let is_installed = |fit: &&String| {
@@ -718,7 +801,9 @@ impl<'w, E: Fn(&mut BTreeMap<String, HoldReason>, &Keeps<'_>)> Walk<'w, E> {
             units.iter().any(|unit| {
                 let has = |name: &str| unit.members.iter().any(|member| member.name() == name);
                 has(&one.build.name) && has(&other.build.name)
-            }) || needs.iter().any(|need| others.contains(need))
+            }) || self.is_made_for(&one.build.name, &other.build.name)
+                || self.is_made_for(&other.build.name, &one.build.name)
+                || needs.iter().any(|need| others.contains(need))
                 || names(&needs, &other.build.name)
                 || names(&others, &one.build.name)
         };
@@ -735,12 +820,13 @@ impl<'w, E: Fn(&mut BTreeMap<String, HoldReason>, &Keeps<'_>)> Walk<'w, E> {
         groups
     }
 
-    /// What the rules decide for the first of `choices` that fits, with what
-    /// each unit takes: in order of preference, the first unit's turning
-    /// slowest. Staying everywhere is what the rules decided without the
+    /// What the rules decide at `now` for the first of `choices` that fits,
+    /// with what each unit takes: in order of preference, the first unit's
+    /// turning slowest. Staying everywhere is what the rules decided without the
     /// walkback, and is not among them.
     fn first_fit<'c>(
         &self,
+        now: i64,
         units: &[Unit<'w>],
         choices: &[Vec<&'c Choice>],
         builds: &mut ArchivedBuilds<'_>,
@@ -759,7 +845,7 @@ impl<'w, E: Fn(&mut BTreeMap<String, HoldReason>, &Keeps<'_>)> Walk<'w, E> {
                 continue;
             }
             let chosen: Vec<(&Unit<'_>, &Choice)> = units.iter().zip(taken.clone()).collect();
-            if let Some(decisions) = self.decide(&chosen, builds) {
+            if let Some(decisions) = self.decide(now, &chosen, builds) {
                 return Some((taken, decisions));
             }
         }
@@ -773,6 +859,7 @@ impl<'w, E: Fn(&mut BTreeMap<String, HoldReason>, &Keeps<'_>)> Walk<'w, E> {
     /// ones.
     fn decide(
         &self,
+        now: i64,
         chosen: &[(&Unit<'w>, &Choice)],
         builds: &mut ArchivedBuilds<'_>,
     ) -> Option<Decisions> {
@@ -803,6 +890,9 @@ impl<'w, E: Fn(&mut BTreeMap<String, HoldReason>, &Keeps<'_>)> Walk<'w, E> {
             }
             waiting.extend(&unit.members);
         }
+        let modules = self.modules_for(now, &taken, &released, builds)?;
+        waiting.extend(modules.iter().map(|module| module.node));
+        taken.extend(modules);
         let followers = self.followers(&taken, builds)?;
         waiting.extend(followers.iter().map(|follower| follower.node));
         taken.extend(followers);
@@ -887,11 +977,131 @@ impl<'w, E: Fn(&mut BTreeMap<String, HoldReason>, &Keeps<'_>)> Walk<'w, E> {
         Some(taken.collect())
     }
 
+    /// The packages of the kernels that `package` has ready-built modules for.
+    fn kernels_of(&self, package: &str) -> impl Iterator<Item = &'w str> {
+        let built = self
+            .modules
+            .iter()
+            .filter(move |(built, _)| built.name == package);
+        built.flat_map(|(built, _)| built.kernels.iter().copied())
+    }
+
+    fn is_made_for(&self, module: &str, kernel: &str) -> bool {
+        self.kernels_of(module).any(|made_for| made_for == kernel)
+    }
+
+    /// The build of `name` there is once the upgrade is done, with the older
+    /// builds `taken` and with what is `released` in the build offered.
+    fn after<'b>(
+        &'b self,
+        name: &str,
+        taken: &'b [Taken<'w>],
+        released: &[&Node<'w>],
+    ) -> Option<(&'b Build, Lands)> {
+        if let Some(taken) = taken.iter().find(|taken| taken.node.name() == name) {
+            return Some((&taken.build, Lands::Older));
+        }
+        if let Some(node) = self.graph.nodes().find(|node| node.name() == name) {
+            let is_released = released.iter().any(|other| other.name() == name);
+            return if is_released || !self.decided.contains_key(name) {
+                Some((node.offered(), Lands::Offered))
+            } else {
+                Some((node.installed()?, Lands::Stays))
+            };
+        }
+        let mut kept = self.graph.kept();
+        let (_, build) = kept.find(|(kept, _)| *kept == name)?;
+        Some((build, Lands::Stays))
+    }
+
+    /// The kept builds of ready-built modules that go with the older builds
+    /// `taken` and with what is `released` in the build offered: for each package
+    /// of them that waits and whose installed build no longer fits, the newest
+    /// that does, of those whose waits are over at `now`. Nothing when a package
+    /// is left with modules that do not load.
+    fn modules_for(
+        &self,
+        now: i64,
+        taken: &[Taken<'w>],
+        released: &[&Node<'w>],
+        builds: &mut ArchivedBuilds<'_>,
+    ) -> Option<Vec<Taken<'w>>> {
+        let mut modules: Vec<Taken<'w>> = Vec::new();
+        for (built, unit) in &self.modules {
+            let kernels = built
+                .kernels
+                .iter()
+                .map(|kernel| self.after(kernel, taken, released))
+                .collect::<Option<Vec<_>>>()?;
+            // The repositories offer a kernel with the modules made for it, so
+            // those are not compared with it unless one of them is older.
+            let loads = |build: &Build, needs: &[Lands]| {
+                let mut kernels = kernels.iter().filter(|(_, lands)| needs.contains(lands));
+                kernels.all(|(kernel, _)| build.kernels().fit(kernel.kernels()))
+            };
+            if let Some(chosen) = modules
+                .iter()
+                .find(|chosen| chosen.node.name() == built.name)
+            {
+                // It came with another from its source.
+                if loads(&chosen.build, &Lands::ALL) {
+                    continue;
+                }
+                return None;
+            }
+            let Some(node) = built.node.filter(|_| self.decided.contains_key(built.name)) else {
+                let after = built.node.map_or(built.installed, Node::offered);
+                if loads(after, &[Lands::Older]) {
+                    continue;
+                }
+                return None;
+            };
+            let members = self.graph.built_together(node);
+            let pins_fit = |build: &Build| {
+                self.graph
+                    .nodes()
+                    .filter(|other| {
+                        build.pins(other.name())
+                            && !members.iter().any(|member| member.name() == other.name())
+                    })
+                    .all(|other| {
+                        let after = self.after(other.name(), taken, released);
+                        after.is_some_and(|(after, _)| build.pins_fit(other.name(), after))
+                    })
+            };
+            let installs_as_offered = kernels.iter().all(|(_, lands)| *lands == Lands::Offered)
+                && !self.nominated.contains_key(built.name)
+                && pins_fit(node.offered());
+            let stays = loads(built.installed, &[Lands::Older, Lands::Offered])
+                && pins_fit(built.installed);
+            if installs_as_offered || stays {
+                continue;
+            }
+            let unit = unit.as_ref()?;
+            let chosen = unit
+                .candidates
+                .iter()
+                .filter(|candidate| candidate.qualifies <= now)
+                .filter_map(|candidate| match &candidate.choice {
+                    Choice::Archived(kept) => self.take(&unit.members, kept, builds),
+                    Choice::Offered | Choice::Stay => None,
+                })
+                .find(|members| {
+                    members.iter().all(|member| {
+                        let is_it = member.node.name() == built.name;
+                        pins_fit(&member.build) && (!is_it || loads(&member.build, &Lands::ALL))
+                    })
+                })?;
+            modules.extend(chosen);
+        }
+        Some(modules)
+    }
+
     /// The archived builds that come with those `taken`: of packages from a
     /// source of their own that require one of them at its exact version, and
     /// fit it neither as installed nor as offered. Nothing when one has no
-    /// build that fits, is ignored, or is built with what starts the machine,
-    /// which chooses a build itself, by the days it has been out.
+    /// build that fits, is ignored, or is built with what starts the machine or
+    /// a module made for it, whose build is chosen by the days it has been out.
     fn followers(
         &self,
         taken: &[Taken<'w>],
@@ -914,6 +1124,7 @@ impl<'w, E: Fn(&mut BTreeMap<String, HoldReason>, &Keeps<'_>)> Walk<'w, E> {
             let members = self.graph.built_together(node);
             if members.iter().any(|member| {
                 self.rules.starts_machine(member)
+                    || self.kernels_of(member.name()).next().is_some()
                     || self.decided.get(member.name()) == Some(&HoldReason::Ignored)
             }) {
                 return None;
@@ -933,23 +1144,32 @@ impl<'w, E: Fn(&mut BTreeMap<String, HoldReason>, &Keeps<'_>)> Walk<'w, E> {
     }
 }
 
+/// Whether `members`, built from the same source, may take an older build than
+/// the one offered: all wait, and none is ignored.
+fn may_step_back(members: &[&Node<'_>], holds: &BTreeMap<String, HoldReason>) -> bool {
+    members.iter().all(|member| {
+        // The steps the news asks for may be for an older build.
+        holds.get(member.name()).is_some_and(|reason| {
+            !matches!(reason, HoldReason::Ignored | HoldReason::UnreadNews { .. })
+        })
+    })
+}
+
 /// Whether an older build of `members`, built from the same source, might leave
-/// a module that does not load, with nothing to say so. Arch's modules, such as
-/// `nvidia-open`, are each built for one build of its kernel and need it at no
-/// version. So it is for a kernel with such a module installed, or one that a
-/// package from no repository has a module for, and for such a module.
+/// a module that does not load, with nothing to say so: for a kernel that a
+/// package from no repository has a module for, and for a module that says
+/// which build of a kernel it needs and is not built with it.
 fn parts_a_module(graph: &Graph<'_>, members: &[&Node<'_>]) -> bool {
     let mut kernels = members
         .iter()
         .filter(|member| member.offer().kernel)
         .peekable();
-    if kernels.peek().is_none() {
-        return members.iter().any(|member| member.offer().modules);
+    if kernels.peek().is_some() {
+        return kernels.any(|kernel| graph.has_foreign_module(kernel.name()));
     }
-    kernels.any(|kernel| {
-        let mut modules = graph.installed_modules();
-        graph.has_foreign_module(kernel.name())
-            || modules.any(|module| module.needs_any(kernel.name()))
+    let ready_built = graph.ready_built();
+    members.iter().any(|member| {
+        member.offer().modules && !ready_built.iter().any(|built| built.name == member.name())
     })
 }
 

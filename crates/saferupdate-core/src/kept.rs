@@ -1,15 +1,15 @@
 // SPDX-FileCopyrightText: 2026 GateIron, LLC
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The builds of what starts the machine that wait, kept from when the
-//! repositories offer them, so that each can install as its own wait ends:
-//! a repository offers only its newest build, and CachyOS's archive has only
-//! the last three.
+//! The builds that wait of what starts the machine, and of the modules made for
+//! its kernels, kept from when the repositories offer them, so that each can
+//! install as its own wait ends: a repository offers only its newest build, and
+//! CachyOS's archive has only the last three.
 
 use crate::atomic;
 use crate::offered::replaces;
 use crate::plan::ArchivedBuild;
-use crate::planner::Relations;
+use crate::planner::{KernelFiles, Relations};
 use alpm::vercmp;
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
@@ -35,6 +35,10 @@ pub struct KeptBuild {
     pub depends: Vec<String>,
     /// What it provides.
     pub provides: Vec<String>,
+    /// What it has of kernels, read from its file: nothing until it is
+    /// downloaded.
+    #[serde(default, skip_serializing_if = "KernelFiles::is_empty")]
+    pub kernels: KernelFiles,
 }
 
 /// The builds kept, and where.
@@ -133,6 +137,17 @@ impl Kept {
         })
     }
 
+    /// What `version` of `package` has of kernels, if it is kept as
+    /// `repository` offered it.
+    #[must_use]
+    pub fn kernels(&self, repository: &str, package: &str, version: &str) -> Option<&KernelFiles> {
+        let is_it = |build: &ArchivedBuild| {
+            build.name == package && build.version == version && build.repository == repository
+        };
+        let kept = self.builds.iter().find(|kept| is_it(&kept.build))?;
+        Some(&kept.kernels)
+    }
+
     /// Adds `build`, whose file is in the directory.
     pub fn add(&mut self, build: KeptBuild) {
         self.builds.push(build);
@@ -141,9 +156,10 @@ impl Kept {
     /// Drops the builds that can install no more: of a package `standing`
     /// knows nothing of, no newer than the one installed, newer than the one
     /// offered, which was withdrawn, or built again since for the same exact
-    /// versions of what it needs. Of the versions of a source whose waits
-    /// `is_over` says are over for all that is built from it, the newest
-    /// [`PAST_THEIR_WAIT`] stay.
+    /// versions of what it needs and the same kernels. Of the versions of a
+    /// source whose waits `is_over` says are over for all that is built from
+    /// it, the newest [`PAST_THEIR_WAIT`] stay, and so does each with modules
+    /// for a kernel that stays.
     pub fn prune(
         &mut self,
         standing: impl Fn(&str) -> Option<Standing>,
@@ -174,16 +190,22 @@ impl Kept {
                 over.push(version);
             }
         }
-        self.builds.retain(|kept| {
+        let is_among_newest = |kept: &KeptBuild| {
             over.iter()
                 .filter(|(base, _)| *base == kept.base)
                 .skip(PAST_THEIR_WAIT)
                 .all(|(_, version)| *version != kept.build.version)
+        };
+        let stays = self.builds.iter().filter(|kept| is_among_newest(kept));
+        let kernels: Vec<KernelFiles> = stays.map(|kept| kept.kernels.clone()).collect();
+        self.builds.retain(|kept| {
+            is_among_newest(kept) || kernels.iter().any(|kernel| kept.kernels.fit(kernel))
         });
     }
 
     /// The exact versions each version kept of each source needs of what is
-    /// not built from it.
+    /// not built from it, and the releases of the kernels it has modules for,
+    /// unless a kernel is built from it.
     fn sources(&self) -> BTreeMap<String, BTreeMap<String, BTreeSet<String>>> {
         let mut sources: BTreeMap<String, BTreeMap<String, BTreeSet<String>>> = BTreeMap::new();
         for kept in &self.builds {
@@ -193,12 +215,17 @@ impl Kept {
                 .filter(|other| other.base == kept.base)
                 .map(|other| other.build.name.as_str())
                 .collect();
+            let has_kernel = self
+                .builds
+                .iter()
+                .any(|other| other.base == kept.base && other.kernels.kernel.is_some());
+            let releases = kept.kernels.modules.iter().filter(|_| !has_kernel);
             sources
                 .entry(kept.base.clone())
                 .or_default()
                 .entry(kept.build.version.clone())
                 .or_default()
-                .extend(exact_needs(kept.depends.iter().cloned(), &own));
+                .extend(exact_needs(kept.depends.iter().cloned(), &own).chain(releases.cloned()));
         }
         sources
     }
@@ -243,6 +270,7 @@ impl Kept {
 mod tests {
     use super::{Kept, KeptBuild, Standing};
     use crate::plan::ArchivedBuild;
+    use crate::planner::KernelFiles;
     use std::fs;
     use std::path::Path;
 
@@ -259,6 +287,7 @@ mod tests {
             base: "linux-a".to_owned(),
             depends: vec!["coreutils".to_owned()],
             provides: Vec::new(),
+            kernels: KernelFiles::default(),
         }
     }
 
@@ -409,5 +438,47 @@ mod tests {
         kept.prune(|_| None, |_| false);
 
         assert_eq!(kept.builds, []);
+    }
+
+    /// The modules of three builds whose waits are over, each for a kernel of
+    /// its own, with only the first of those kept.
+    #[test]
+    fn a_module_stays_as_long_as_the_kernel_it_is_for() {
+        let dir = tempfile::tempdir().unwrap();
+        let release = |version: &str| format!("{version}-arch1");
+        let mut kept = keeping(dir.path(), &[]);
+        let mut kernel = build("7.4.0-1");
+        kernel.kernels.kernel = Some(release("7.4.0"));
+        kept.add(kernel);
+        for (version, kernel) in [
+            ("620-1", "7.3.9"),
+            ("620-2", "7.4.0"),
+            ("620-3", "7.4.1"),
+            ("620-4", "7.4.2"),
+        ] {
+            let mut module = build(version);
+            module.build.name = "nvidia-open".to_owned();
+            module.base = "nvidia-open".to_owned();
+            module.kernels.modules.insert(release(kernel));
+            kept.add(module);
+        }
+
+        kept.prune(
+            |name| {
+                let [installed, offered] = match name {
+                    "linux-a" => ["7.3.0-1", "7.4.2-1"],
+                    _ => ["610-1", "620-5"],
+                };
+                Some(Standing {
+                    installed: installed.to_owned(),
+                    offered: offered.to_owned(),
+                })
+            },
+            |_| true,
+        );
+
+        let left = kept.of("cachyos", "nvidia-open");
+        let left: Vec<&str> = left.map(|kept| kept.build.version.as_str()).collect();
+        assert_eq!(left, ["620-4", "620-3", "620-2"]);
     }
 }

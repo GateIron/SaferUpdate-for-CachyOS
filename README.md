@@ -120,13 +120,17 @@ package from when the change was first seen and its build was pushed, whichever
 is later. It lasts that many days to the second, and the window shows when it
 ends.
 
-Kernels and NVIDIA drivers that wait are downloaded each night to
-`/var/cache/saferupdate/kept`, so that each version installs as its own wait
-ends, however many newer ones have come out since. Once a version installs, the
-older ones are deleted. A version its packagers built again, `7.4.0-2` after
-`7.4.0-1`, takes over the wait of the build before it, and is itself out for 7
-days at least; the build before it no longer installs, unless the new one was
-made for another version of the graphics driver.
+Kernels, the module packages made for them and NVIDIA drivers that wait are
+downloaded each night to `/var/cache/saferupdate/kept`, so that each version
+installs as its own wait ends, however many newer ones have come out since. Once
+a version installs, the older ones are deleted. A version its packagers built
+again, `7.4.0-2` after `7.4.0-1`, takes over the wait of the build before it, and
+is itself out for 7 days at least; the build before it no longer installs, unless
+the new one was made for another version of the graphics driver or the kernel.
+
+An earlier kernel installs only with the builds of `nvidia-open`, `r8168` and the
+like whose modules are for it, once those have waited too. A kernel that an AUR
+package has a module for installs in its newest version only.
 
 Arch's and CachyOS's trackers are read for every package. A report counts for
 60 days.

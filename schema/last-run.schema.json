@@ -871,8 +871,11 @@
           "type": "object",
           "properties": {
             "changed_hands": {
-              "description": "Whether that is since it changed hands, and not since it was first seen.",
-              "type": "boolean"
+              "description": "Whether that is since it changed hands, and not since it was first seen, if known.",
+              "type": [
+                "boolean",
+                "null"
+              ]
             },
             "kind": {
               "type": "string",

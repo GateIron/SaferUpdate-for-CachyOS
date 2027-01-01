@@ -179,12 +179,10 @@ pub(crate) fn hold(
         })
         .collect();
     let picks = local.picks.iter().flatten();
-    let tried_again = |update: &ForeignUpdate, reason: &HoldReason| {
-        picks.clone().any(|pick| pick.tries_again(update, reason))
-    };
+    let tried_again = |update: &ForeignUpdate| picks.clone().any(|pick| pick.tries_again(update));
     for (base, reason) in &failing {
         let updates = found.updates.iter().filter(|update| update.base == *base);
-        for update in updates.filter(|update| !tried_again(update, reason)) {
+        for update in updates.filter(|update| !tried_again(update)) {
             let barred = found.barred.entry(update.name.clone());
             barred.or_insert_with(|| reason.clone());
         }

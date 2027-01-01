@@ -144,9 +144,11 @@ QString untrusted(const QJsonObject &reason)
     } else if (kind == u"orphaned") {
         what = i18nc("@info why a package waits", "It has no maintainer, which is a recurring malware risk factor.");
     } else if (kind == u"on_probation") {
-        what = reason.value(u"changed_hands").toBool()
-            ? i18nc("@info why a package waits", "Its maintainers changed recently, which is a recurring malware risk factor.")
-            : i18nc("@info why a package waits; %1 is a date", "SaferUpdate first saw it on %1.", day(reason, u"since"));
+        const QJsonValue changedHands = reason.value(u"changed_hands");
+        what = !changedHands.isBool()
+            ? i18nc("@info why a package waits", "It is new here or its maintainer changed recently, which are recurring malware risk factors.")
+            : changedHands.toBool() ? i18nc("@info why a package waits", "Its maintainers changed recently, which is a recurring malware risk factor.")
+                                    : i18nc("@info why a package waits; %1 is a date", "SaferUpdate first saw it on %1.", day(reason, u"since"));
     } else if (kind == u"record_lost") {
         what = i18nc("@info why a package waits", "Its maintainer history could not be read, so we cannot rule out a recurring malware risk factor.");
     } else {
@@ -226,7 +228,7 @@ Holds::Breakdown Holds::breakDown(const QList<Held> &held)
 bool Holds::isRiskFactor(const QJsonObject &reason)
 {
     static const QSet<QString> factors{u"flagged"_s, u"maintainer_changed"_s, u"co_maintainers_added"_s, u"orphaned"_s};
-    return factors.contains(kind(reason)) || reason.value(u"changed_hands").toBool();
+    return factors.contains(kind(reason)) || (kind(reason) == u"on_probation" && reason.value(u"changed_hands").toBool(true));
 }
 
 bool Holds::isFailedBuild(const QJsonObject &reason)

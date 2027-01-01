@@ -11,9 +11,10 @@ Kirigami.InlineMessage {
 
     required property LastRun lastRun
     required property list<string> problems
+    required property bool restartWithheld
 
     type: {
-        switch (lastRun.outcome) {
+        switch (restartWithheld ? LastRun.Failed : lastRun.outcome) {
         case LastRun.Cancelled:
         case LastRun.Finished:
         case LastRun.Interrupted:

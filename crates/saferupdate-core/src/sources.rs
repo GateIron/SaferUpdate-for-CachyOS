@@ -362,6 +362,10 @@ impl Acknowledged {
 /// maintainers.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Maintainers {
+    /// Whether each probation here says why it began, or that it is not known:
+    /// a version before 0.12 said nothing.
+    #[serde(default)]
+    pub told: bool,
     /// Each package installed, by name.
     pub packages: BTreeMap<String, Seen>,
     /// Each package new to the machine that an update needs, by name, as
@@ -499,12 +503,15 @@ impl Maintainers {
     /// could change hands: only those that share the earliest are surely first
     /// seen.
     fn tell_first_seen(&mut self) {
+        if std::mem::replace(&mut self.told, true) {
+            return;
+        }
         let began: Vec<i64> = self.packages.values().filter_map(|s| s.probation).collect();
         let first = began.iter().min().copied();
         let is_shared = began.iter().filter(|&&at| Some(at) == first).count() > 1;
         for seen in self.packages.values_mut() {
             if seen.probation.is_some() && seen.changed_hands.is_none() {
-                seen.changed_hands = Some(!is_shared || seen.probation != first);
+                seen.changed_hands = (is_shared && seen.probation == first).then_some(false);
             }
         }
     }
@@ -784,9 +791,17 @@ mod tests {
 
         assert_eq!(
             load(&[("a", 100), ("b", 100), ("taken", 90_000)]),
-            [Some(false), Some(false), Some(true)]
+            [Some(false), Some(false), None]
         );
-        assert_eq!(load(&[("alone", 100)]), [Some(true)]);
+        assert_eq!(load(&[("alone", 100)]), [None]);
+
+        load(&[("a", 100), ("b", 100), ("taken", 90_000), ("too", 90_000)]);
+        let mut kept = Maintainers::load(&path);
+        kept.packages.retain(|_, seen| seen.changed_hands.is_none());
+        kept.save(&path).unwrap();
+        let later = Maintainers::load(&path).packages;
+        assert!(later.values().all(|seen| seen.changed_hands.is_none()));
+        assert_eq!(later.len(), 2);
     }
 
     #[test]

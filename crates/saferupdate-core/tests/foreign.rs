@@ -704,6 +704,40 @@ fn an_update_that_did_not_build_waits_until_it_may() {
     }
 }
 
+/// The plan says only that it waits for its maintainer.
+#[test]
+fn a_failed_build_of_one_that_also_waits_is_tried_again_when_picked() {
+    let machine = Machine::new().installed([pkg("app", "1-1")]);
+    let mut recorded = Recorded::new().in_aur("app", "2-1", &[], &[]);
+    let failed = FailedBuild {
+        version: "2-1".to_owned(),
+        at: CREATED - 3_600,
+        times: 1,
+        ..FailedBuild::default()
+    };
+    let seen = Seen {
+        maintainer: Some("before".to_owned()),
+        failed: Some(failed),
+        ..Seen::of(&recorded.aur.packages[0], "1-1")
+    };
+    let mut local = Local::default();
+    let packages = &mut local.maintainers.packages;
+    packages.insert("app".to_owned(), seen);
+    let plan = machine.plan_settled(&Rules::default(), &mut recorded, &mut local);
+    let reason = waits(&plan, "app").clone();
+    assert!(matches!(reason, HoldReason::MaintainerChanged { .. }));
+
+    local.picks = Some(vec![pick_from(&plan, "app", "2-1")]);
+    local.approved = vec![Held {
+        name: "app".to_owned(),
+        version: "2-1".to_owned(),
+        reason,
+    }];
+    let plan = machine.plan_settled(&Rules::default(), &mut recorded, &mut local);
+
+    assert_eq!(*status(&plan, "app"), Status::Install);
+}
+
 /// A person who had Python install without it is not asked again at Python's
 /// next update.
 #[test]
@@ -1598,7 +1632,7 @@ fn a_package_first_seen_is_on_probation_so_a_build_pushed_lately_waits() {
         *waits(&plan, "tool"),
         HoldReason::OnProbation {
             since: CREATED,
-            changed_hands: false,
+            changed_hands: Some(false),
             qualifies: pushed + 14 * 86_400,
         }
     );
@@ -1666,7 +1700,7 @@ fn a_wait_said_to_start_later_starts_now() {
         *waits(&probation, "tool"),
         HoldReason::OnProbation {
             since: CREATED,
-            changed_hands: false,
+            changed_hands: Some(false),
             qualifies: pushed + 14 * 86_400,
         }
     );
@@ -1858,7 +1892,7 @@ fn on_probation_each_new_build_waits_from_when_it_was_pushed() {
         *reason,
         HoldReason::OnProbation {
             since,
-            changed_hands: false,
+            changed_hands: Some(false),
             qualifies: pushed + 14 * 86_400,
         }
     );

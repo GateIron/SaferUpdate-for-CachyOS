@@ -1090,9 +1090,9 @@ pub enum HoldReason {
         /// Since when, in seconds since the Unix epoch.
         since: i64,
         /// Whether that is since it changed hands, and not since it was first
-        /// seen.
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        changed_hands: bool,
+        /// seen, if known.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        changed_hands: Option<bool>,
         /// When it may install, in seconds since the Unix epoch.
         qualifies: i64,
     },
@@ -1463,7 +1463,17 @@ impl fmt::Display for HoldReason {
                 Validating(*qualifies)
             ),
             Self::OnProbation {
-                changed_hands: true,
+                changed_hands: None,
+                qualifies,
+                ..
+            } => write!(
+                f,
+                "It is new here or its maintainer changed recently, which are recurring malware \
+                 risk factors. {}",
+                Validating(*qualifies)
+            ),
+            Self::OnProbation {
+                changed_hands: Some(true),
                 qualifies,
                 ..
             } => write!(

@@ -180,9 +180,13 @@ impl LastRun {
 
     /// What of this record the next one keeps, on a machine last started at
     /// `booted`: not what failed of a package that has installed again since.
-    fn unsettled(self, booted: u64) -> Vec<Earlier> {
+    fn unsettled(mut self, booted: u64) -> Vec<Earlier> {
         if self.finished < booted {
             return Vec::new();
+        }
+        // That it finished is said last, and is no failure.
+        if self.outcome == Outcome::Finished {
+            self.errors.pop();
         }
         let mut earlier = self.earlier;
         for run in &mut earlier {
@@ -401,6 +405,12 @@ mod tests {
         let kept = written(night(now + 5, false, None));
         assert_eq!(kept.earlier.len(), 1, "a newer mesa installed");
         assert_eq!(kept.earlier[0].errors, ["no boot image"]);
+
+        written(LastRun {
+            outcome: Outcome::Finished,
+            ..night(now + 6, true, Some("It was finished at this start."))
+        });
+        assert_eq!(written(night(now + 7, false, None)).earlier.len(), 1);
 
         written(night(now - 20, true, Some("no boot image")));
         assert_eq!(written(night(now, false, None)).earlier, []);

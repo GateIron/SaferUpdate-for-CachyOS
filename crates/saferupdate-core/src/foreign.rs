@@ -728,7 +728,7 @@ fn vetting(
         .probation
         .map(|since| since.min(trust.now))
         .filter(|&since| trust.on_probation(since))?;
-    let changed_hands = seen.changed_hands != Some(false);
+    let changed_hands = seen.changed_hands;
     let qualifies = answer.last_modified.saturating_add(trust.wait);
     let reason = HoldReason::OnProbation {
         since,
@@ -739,7 +739,7 @@ fn vetting(
     // Whoever pushed the build out when it was first seen may have handed the
     // package back since, and a co-maintainer may have pushed and left.
     let is_watched = since < answer.last_modified && seen.comaintainers.is_empty();
-    if updates && !changed_hands && is_watched && trust.is_long_kept(answer, aur) {
+    if updates && changed_hands == Some(false) && is_watched && trust.is_long_kept(answer, aur) {
         seen.probation = None;
         return None;
     }

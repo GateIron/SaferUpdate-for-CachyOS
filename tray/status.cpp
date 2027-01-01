@@ -142,7 +142,7 @@ QString Status::summary() const
         if (!m_client->settingsProblem().isEmpty()) {
             return i18nc("@info:status", "Updates are paused: invalid settings");
         }
-        if (restartNeeded() && restartWithheld()) {
+        if (m_lastRun->outcome() != LastRun::Outcome::Failed && restartNeeded() && restartWithheld()) {
             return i18nc("@info:status", "The last update had problems");
         }
         return m_lastRun->outcome() == LastRun::Outcome::Refused ? i18nc("@info:status", "The last update was refused")
@@ -188,8 +188,12 @@ bool Status::restartWithheld() const
     const auto isOpen = [this](const LastRun::Failure &failure) {
         return !unanswered(failure.errors).isEmpty();
     };
-    return (m_lastRun->outcome() == LastRun::Outcome::Installed && !unanswered(m_lastRun->errors()).isEmpty())
-        || std::ranges::any_of(m_lastRun->earlier(), isOpen);
+    QStringList errors = m_lastRun->errors();
+    // That it finished is said last, and is no failure.
+    if (m_lastRun->outcome() == LastRun::Outcome::Finished && !errors.isEmpty()) {
+        errors.removeLast();
+    }
+    return (m_lastRun->restart() && !unanswered(errors).isEmpty()) || std::ranges::any_of(m_lastRun->earlier(), isOpen);
 }
 
 #include "moc_status.cpp"

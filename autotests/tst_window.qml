@@ -753,6 +753,7 @@ TestCase {
     function test_restartIsNotOfferedOverWhatFailed_data() {
         return [
             {tag: "that night", lastRun: "installed-with-errors.last-run.json", isOfLastRun: true},
+            {tag: "that night, when a build failed too", lastRun: "failed-before-restart.last-run.json", isOfLastRun: true, summary: "The last update failed"},
             {tag: "the next", lastRun: "after-errors.last-run.json", isOfLastRun: false}
         ];
     }
@@ -761,10 +762,10 @@ TestCase {
         waitForLastRun(data.lastRun);
         mock.setRestartNeeded(true);
         tryCompare(backend.status, "kind", Status.Problem);
-        compare(backend.status.summary, "The last update had problems");
+        compare(backend.status.summary, data.summary ?? "The last update had problems");
         verify(!item("restartMessage").visible);
         const heading = item("runErrors").text.split("\n")[0];
-        verify(/^The update on .* had problems:$/.test(heading), heading);
+        verify(/^The update on .* (had problems|failed):$/.test(heading), heading);
         compare(heading.indexOf(backend.lastRun.when) >= 0, data.isOfLastRun, heading);
         item("runErrors").actions[0].trigger();
         tryCompare(item("restartMessage"), "visible", true);

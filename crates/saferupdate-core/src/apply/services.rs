@@ -221,7 +221,8 @@ impl Unit {
                     return Ok(true);
                 }
             }
-            for needs in ["Requires", "BindsTo", "Wants", "Upholds"] {
+            // systemd leaves out what it only wants where that is in the way.
+            for needs in ["Requires", "BindsTo"] {
                 let names = unit.names(connection, needs)?;
                 let others = names.iter().filter_map(find).filter(|other| !other.runs());
                 starting.extend(others.filter(|other| seen.insert(&other.name)));
@@ -443,16 +444,6 @@ mod tests {
         fn binds_to(&self) -> Vec<&str> {
             self.names("BindsTo")
         }
-
-        #[zbus(property)]
-        fn wants(&self) -> Vec<&str> {
-            self.names("Wants")
-        }
-
-        #[zbus(property)]
-        fn upholds(&self) -> Vec<&str> {
-            self.names("Upholds")
-        }
     }
 
     struct Service(Fake);
@@ -594,7 +585,7 @@ mod tests {
         },
         Fake {
             name: "needs-screen.service",
-            names: &[("Wants", "stopped-screen.service")],
+            names: &[("Requires", "stopped-screen.service")],
             ..SERVICE
         },
         Fake {

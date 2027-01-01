@@ -486,7 +486,7 @@ private Q_SLOTS:
             QJsonObject probation = QJsonDocument::fromJson(testData(u"held.plan.json"_s).toUtf8()).object();
             QJsonArray foreign;
             for (const QString &name : {u"tool"_s, u"tool-data"_s}) {
-                const QJsonObject reason{{u"kind"_s, u"on_probation"_s}, {u"qualifies"_s, day.startOfDay().toSecsSinceEpoch()}};
+                const QJsonObject reason{{u"kind"_s, u"on_probation"_s}, {u"changed_hands"_s, false}, {u"qualifies"_s, day.startOfDay().toSecsSinceEpoch()}};
                 foreign << QJsonObject{{u"name"_s, name},
                                        {u"version"_s, u"2-1"_s},
                                        {u"from"_s, u"1-1"_s},
@@ -515,7 +515,9 @@ private Q_SLOTS:
         const auto waitingFor = [this](const QString &kind) {
             load(u"held.plan.json"_s, [&kind](QJsonObject &entry) {
                 if (entry[u"name"] == u"example-codec"_s) {
-                    entry[u"reason"] = QJsonObject{{u"kind"_s, kind}, {u"qualifies"_s, QDate::currentDate().addDays(3).startOfDay().toSecsSinceEpoch()}};
+                    entry[u"reason"] = QJsonObject{{u"kind"_s, kind},
+                                                   {u"changed_hands"_s, false},
+                                                   {u"qualifies"_s, QDate::currentDate().addDays(3).startOfDay().toSecsSinceEpoch()}};
                     entry[u"change"] = u"upgrade"_s;
                     entry[u"from"] = u"0.2-1"_s;
                 }

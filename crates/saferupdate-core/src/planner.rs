@@ -361,13 +361,10 @@ pub struct Pick {
 }
 
 impl Pick {
-    /// Whether it has `update` built again at once though it waits for
-    /// `reason`, as its build failed.
-    pub(crate) fn tries_again(&self, update: &ForeignUpdate, reason: &HoldReason) -> bool {
-        self.name == update.name
-            && self.version == update.version
-            && reason.is_failed_build()
-            && self.reasons.contains(reason)
+    /// Whether it has `update` built again at once though its build failed.
+    /// The plan gave a person one reason it waits, which may be another.
+    pub(crate) fn tries_again(&self, update: &ForeignUpdate) -> bool {
+        self.name == update.name && self.version == update.version && !self.reasons.is_empty()
     }
 }
 

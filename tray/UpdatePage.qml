@@ -281,6 +281,7 @@ Kirigami.ScrollablePage {
             visible: page.idle && problems.length > 0
             lastRun: page.backend.lastRun
             problems: page.backend.status.problems
+            restartWithheld: page.backend.status.restartWithheld
         }
         Kirigami.InlineMessage {
             objectName: "serviceWarnings"

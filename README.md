@@ -189,10 +189,11 @@ planned.
   soname or is gone, when Python, Perl or Ruby changes its version, and, if it
   has a ready-built module, for a new kernel. It is built before that update
   installs, and the two install together, after the rest. If it cannot be built,
-  both wait, and the build is tried again the next day, then once a week. To
-  install the update without it, check the update in the window. A library or
-  language that fixes a flaw used in attacks does not wait for the package.
-  What the build needs is not installed, so no install script of it runs.
+  both wait, and the build is tried again the next day, then once a week. The
+  update also waits for a package that the AUR no longer has. To install it
+  without the package, check the update in the window. A library or language that
+  fixes a flaw used in attacks does not wait for the package. What the build
+  needs is not installed, so no install script of it runs.
 - **Kernel modules:** a module that an installed kernel lacks is built at the
   next update. A build that reads the kernel's version from `uname -r` finds the
   old one.
@@ -211,7 +212,8 @@ The AUR keeps no history of its maintainers, so SaferUpdate keeps its own in
 Until they are on the AUR, SaferUpdate and Logout Screen Plus (`[gateiron]` in
 the rules) update from their newest release on GitHub. SaferUpdate installs
 before anything else, with no password asked, and its new build does the rest;
-a release that needs more than is installed installs with the rest instead.
+a release that needs more than is installed installs with the rest instead. A
+library whose new build either cannot run with waits for a release that can.
 
 A release installs only when it is newer and is signed by GateIron's release
 key (fingerprint `A4AF 4B18 3171 151D CACE CD64 ABAD 5DE9 E09E 9D42`, until

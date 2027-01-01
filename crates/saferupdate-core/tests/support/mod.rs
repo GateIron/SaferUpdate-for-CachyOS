@@ -365,6 +365,8 @@ impl Pkg {
         if repo.is_none() {
             let installed: Vec<String> = self.install_date.iter().map(i64::to_string).collect();
             field("INSTALLDATE", &installed);
+            let size: Vec<String> = self.claimed_size.iter().map(u64::to_string).collect();
+            field("SIZE", &size);
             if self.dependency {
                 field("REASON", &["1".to_owned()]);
             }

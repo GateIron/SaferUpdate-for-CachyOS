@@ -742,7 +742,8 @@ fn plan_text(plan: &Plan) -> String {
             _ => String::new(),
         };
         let mut change = versions(update.installed(), &update.version);
-        if let Some(rebuild) = &update.rebuild {
+        let rebuild = update.rebuild.as_ref();
+        if let Some(rebuild) = rebuild.filter(|_| update.origin == Origin::Aur) {
             change = format!("{change} (rebuilt: {rebuild})");
         }
         lines.push(line(&update.name, &change, &detail, &entry.status));

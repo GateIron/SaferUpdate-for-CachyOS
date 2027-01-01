@@ -22,7 +22,7 @@ use saferupdate_core::apply::{Progress, Step, Update};
 use saferupdate_core::conflicts::{FileConflict, FileConflicts};
 use saferupdate_core::kept::Kept;
 use saferupdate_core::offered::FirstOffered;
-use saferupdate_core::plan::{HoldReason, InTheWay, Need, Unsigned};
+use saferupdate_core::plan::{HoldReason, InTheWay, Need, Plan, Status, Unsigned};
 use saferupdate_core::planner::Pick;
 use saferupdate_core::record::{Held, Installed, LastRun, Outcome, Removed};
 use saferupdate_core::rules::Rules;
@@ -2276,15 +2276,18 @@ fn a_module_an_installed_kernel_lacks_installs_only_if_it_is_for_it() {
 }
 
 /// A program from the AUR: its name, the libraries it links, and what its
-/// PKGBUILD has before the function that packages it.
+/// PKGBUILD has before the function that packages it. One that links none has a
+/// new version there.
 type Program = (&'static str, &'static [&'static str], &'static str);
 
 /// Libraries `foo` and `bar`, whose second versions drop their sonames,
 /// `viewer`, whose builds each link the `foo` of their version and do not say
-/// so, and `editor`, which has an update too, with `programs` that need the
-/// first versions. Each builds to link the second: its PKGBUILD installs what is at
-/// `$files/new`. At `$files/old` is the program installed.
-fn library_sandbox(programs: &[Program]) -> (Sandbox, tempfile::TempDir) {
+/// so, `utils`, which has a file that was `foo`'s, and `editor`, which has an
+/// update too, on `machine` with `programs` that need the first versions. Each
+/// builds to link the second: its PKGBUILD installs what is at `$files/new`, and
+/// reads what comes before that from `$files/how`. At `$files/old` is the program
+/// installed.
+fn library_sandbox(machine: Machine, programs: &[Program]) -> (Sandbox, tempfile::TempDir) {
     let all = |version: u32| {
         let full = format!("{version}-1");
         let (_, files) = support::program_linking(&["foo", "bar"], version);
@@ -2296,15 +2299,24 @@ fn library_sandbox(programs: &[Program]) -> (Sandbox, tempfile::TempDir) {
                 .file(&format!("usr/lib/{soname}.{version}"), file.clone())
         };
         let glibc = pkg("glibc", "1-1").file("usr/lib/libc.so.6", Vec::new());
+        let with_tool = |package: Pkg| package.file("usr/bin/foo-tool", vec![1]);
+        let owner = library("foo", &files[0]);
+        let utils = pkg("utils", &full);
+        let [owner, utils] = if version == 1 {
+            [with_tool(owner), utils]
+        } else {
+            [owner, with_tool(utils)]
+        };
         [
-            library("foo", &files[0]),
+            owner,
             library("bar", &files[1]),
+            utils,
             pkg("viewer", &full).file("usr/bin/viewer", viewer),
             pkg("editor", &full),
             glibc,
         ]
     };
-    let mut sandbox = Machine::new()
+    let mut sandbox = machine
         .installed(all(1))
         .installed(programs.iter().map(|(name, libraries, _)| {
             let program = pkg(name, "1-1").file(&format!("usr/bin/{name}"), Vec::new());
@@ -2323,6 +2335,7 @@ fn library_sandbox(programs: &[Program]) -> (Sandbox, tempfile::TempDir) {
     fs::create_dir_all(&bin).unwrap();
     fs::create_dir_all(&lib).unwrap();
     fs::write(bin.join("viewer"), support::program_linking(&["foo"], 1).0).unwrap();
+    fs::write(bin.join("foo-tool"), [1]).unwrap();
     let (_, files) = support::program_linking(&["foo", "bar"], 1);
     fs::write(lib.join("libfoo.so.1"), &files[0]).unwrap();
     fs::write(lib.join("libbar.so.1"), &files[1]).unwrap();
@@ -2333,11 +2346,14 @@ fn library_sandbox(programs: &[Program]) -> (Sandbox, tempfile::TempDir) {
         fs::create_dir(&files).unwrap();
         fs::write(files.join("old"), old).unwrap();
         fs::write(files.join("new"), support::program_linking(libraries, 2).0).unwrap();
+        fs::write(files.join("how"), before).unwrap();
         let rest = format!(
-            "files={}\n{before}package() {{ install -Dm755 $files/new \"$pkgdir/usr/bin/{name}\"; }}\n",
+            "files={}\nsource $files/how\n\
+             package() {{ install -Dm755 $files/new \"$pkgdir/usr/bin/{name}\"; }}\n",
             files.display()
         );
-        in_local_aur_with(aur.path(), name, "1-1", "1-1", &rest);
+        let version = if libraries.is_empty() { "2-1" } else { "1-1" };
+        in_local_aur_with(aur.path(), name, version, version, &rest);
     }
     (sandbox, aur)
 }
@@ -2356,6 +2372,80 @@ fn transaction_of(sandbox: &Sandbox, event: &str) -> Vec<String> {
     with_it.next().unwrap_or_default().to_vec()
 }
 
+const LSP: &str = "https://github.com/GateIron/Logout-Screen-Plus/releases";
+
+/// Logout Screen Plus, whose builds each link the `foo` of their version and do
+/// not say so.
+fn lsp(version: &str, links: u32) -> Pkg {
+    let (program, _) = support::program_linking(&["foo"], links);
+    pkg("logout-screen-plus", version).file("usr/bin/lsp", program)
+}
+
+/// What the AUR has, as [`programs_in_aur`], and the release `built` of Logout
+/// Screen Plus, which `signer` signed.
+fn with_release(built: &[u8], signer: &Signer) -> Recorded {
+    let latest = format!("{LSP}/latest/download/logout-screen-plus.pkg.tar.zst");
+    let release = format!("{LSP}/download/v0.8.0/logout-screen-plus.pkg.tar.zst");
+    programs_in_aur()
+        .redirect(&latest, &release)
+        .release_file(&release, built.to_vec())
+        .release_file(&format!("{release}.sig"), signer.sign(built))
+}
+
+/// Has the next run try again each build that failed, as if it never did.
+fn forget_failures(sandbox: &Sandbox) {
+    let path = sandbox.target.maintainers();
+    let mut maintainers = Maintainers::load(&path);
+    for seen in maintainers.packages.values_mut() {
+        seen.failed = None;
+    }
+    maintainers.save(&path).unwrap();
+}
+
+/// Whether `program` waits in `plan` as its build for a library failed.
+fn is_not_tried_again(plan: &Plan, program: &str) -> bool {
+    let Status::Hold { reason } = &support::foreign(plan, program).status else {
+        return false;
+    };
+    matches!(reason, HoldReason::BuildFailed { built_for, .. } if built_for.is_some())
+}
+
+const FAILS: &str = "build() { false; }\n";
+
+/// How each program builds, what is under attack, and what is there in its new
+/// build after.
+type Night = (
+    &'static [&'static str],
+    &'static str,
+    &'static [&'static str],
+);
+
+/// Checks what `record` and the plan for the `next` night say of each library
+/// that waits after a night on which the `programs` built as `builds` has it.
+fn assert_libraries_wait(
+    sandbox: &Sandbox,
+    (programs, builds): (&[Program], &[&str]),
+    record: &LastRun,
+    next: &Plan,
+) {
+    for library in ["foo", "bar"] {
+        if sandbox.installed(library).as_deref() == Some("2-1") {
+            continue;
+        }
+        let case = format!("{library}, {programs:?}, {builds:?}: {record:#?}");
+        let held = record.held.iter().find(|held| held.name == library);
+        let reason = &held.unwrap().reason;
+        assert!(matches!(reason, HoldReason::NeededByHeld { .. }), "{case}");
+        // One that waited only for the other can go without it next.
+        let mut each = programs.iter().zip(builds);
+        if each.any(|((_, links, _), how)| !how.is_empty() && links.contains(&library)) {
+            assert_eq!(support::holds(next, library), reason, "{case}");
+        } else {
+            support::installs(next, library);
+        }
+    }
+}
+
 /// A library and the programs from the AUR that link it install together, once
 /// each is built for the new one, or stay as they were; what has nothing to do
 /// with them installs. A library that fixes a flaw under attack installs all
@@ -2363,85 +2453,153 @@ fn transaction_of(sandbox: &Sandbox, event: &str) -> Vec<String> {
 #[test]
 #[ignore = "installs packages: root in a throwaway container only"]
 fn a_library_installs_only_with_every_program_built_for_it() {
-    const FAILS: &str = "build() { false; }\n";
-    const FULL: &str = "build() { echo full > /dev/full; }\n";
     const OTHER_VERSION: &str = "pkgver() { echo 9; }\n";
     const LINKS_OLD: &str = "install() { command install \"${@/%new/old}\"; }\n";
     let _serial = installing();
-    let rules = Rules::default();
-    let of_foo = |before| ("app", &["foo"][..], before);
+    let signer = Signer::new();
+    let rules = signer.rules();
+    let release = lsp("0.8.0-1", 2).build();
+    let app = ("app", &["foo"][..], "");
     let of_both = ("app", &["foo", "bar"][..], "");
-    let failing = |library| ("tool", library, FAILS);
-    let foo = &["foo"][..];
-    let bar = &["bar"][..];
-    // By what is under attack, and what installs.
-    for (programs, attacked, goes) in [
-        (vec![of_foo("")], "", &["foo", "bar", "app"][..]),
-        (vec![of_foo(FAILS)], "", bar),
-        (vec![of_foo(FULL)], "", bar),
-        (vec![of_foo(OTHER_VERSION)], "", bar),
-        (vec![of_foo(LINKS_OLD)], "", bar),
-        (vec![of_foo(""), failing(foo)], "", bar),
-        (vec![of_foo(""), failing(bar)], "", &["foo", "app"]),
-        (vec![of_both, failing(bar)], "", &[]),
-        (vec![of_foo(FAILS)], "foo", &["foo", "bar"]),
+    let of_foo = ("tool", &["foo"][..], "");
+    let of_bar = ("tool", &["bar"][..], "");
+    let sandboxes: [(&[Program], &[Night]); 4] = [
         (
-            vec![of_foo(""), failing(foo)],
-            "foo",
-            &["foo", "bar", "app"],
+            &[app],
+            &[
+                (&[FAILS], "", &["bar"]),
+                (&[OTHER_VERSION], "", &["bar"]),
+                (&[LINKS_OLD], "", &["bar"]),
+                (&[""], "", &["bar", "foo", "app"]),
+            ],
         ),
+        (
+            &[app, of_foo],
+            &[
+                (&[FAILS, ""], "", &["bar"]),
+                (&[FAILS, ""], "foo", &["bar", "foo", "tool"]),
+                (&[FAILS, ""], "", &["bar", "foo", "tool"]),
+            ],
+        ),
+        (
+            &[app, of_bar],
+            &[
+                (&["", FAILS], "", &["foo", "app"]),
+                (&["", FAILS], "bar", &["foo", "app", "bar"]),
+            ],
+        ),
+        (&[of_both, of_bar], &[(&["", FAILS], "", &[])]),
+    ];
+    for (programs, nights) in sandboxes {
+        let machine = Machine::new().installed([lsp("0.7.0-1", 1)]);
+        let (sandbox, aur) = library_sandbox(machine, programs);
+        let (old, _) = support::program_linking(&["foo"], 1);
+        fs::write(sandbox.root().join("usr/bin/lsp"), old).unwrap();
+        for (builds, attacked, goes) in nights {
+            for ((name, ..), how) in programs.iter().zip(*builds) {
+                fs::write(aur.path().join(format!("{name}-files/how")), how).unwrap();
+            }
+            let recorded =
+                || with_release(&release, &signer).flaw("CVE-2026-1", true, attacked, "1-1", "2-1");
+            let is_new = |library: &str| sandbox.installed(library).as_deref() == Some("2-1");
+            let was_new: Vec<&str> = ["foo", "bar"].into_iter().filter(|l| is_new(l)).collect();
+
+            let record = update(&sandbox, &rules).run(recorded().sources());
+
+            let case = format!("{programs:?}, {builds:?}, {attacked} under attack: {record:#?}");
+            assert_follows_schema(&record);
+            let all_built = programs.iter().all(|(name, ..)| goes.contains(name));
+            let outcome = if all_built {
+                Outcome::Installed
+            } else {
+                Outcome::Failed
+            };
+            assert_eq!(record.outcome, outcome, "{case}");
+            assert!(is_new("editor"), "{case}");
+            for other in ["viewer", "utils"] {
+                assert_eq!(is_new(other), is_new("foo"), "{other}, {case}");
+            }
+            let released = sandbox.installed("logout-screen-plus").as_deref() == Some("0.8.0-1");
+            assert_eq!(released, is_new("foo"), "{case}");
+            let next = update(&sandbox, &rules).plan(recorded().sources()).unwrap();
+            for library in ["foo", "bar"] {
+                assert_eq!(
+                    is_new(library),
+                    goes.contains(&library),
+                    "{library}, {case}"
+                );
+            }
+            assert_libraries_wait(&sandbox, (programs, builds), &record, &next);
+            for ((name, links, _), how) in programs.iter().zip(*builds) {
+                let with_it = transaction_of(&sandbox, &format!("reinstalled {name}"));
+                assert_eq!(!with_it.is_empty(), goes.contains(name), "{case}");
+                let library = format!("upgraded {}", links[0]);
+                let has_library = with_it.iter().any(|line| line.starts_with(&library));
+                assert!(with_it.is_empty() || has_library, "{with_it:#?}, {case}");
+                if !how.is_empty() && is_new(links[0]) == was_new.contains(&links[0]) {
+                    assert!(is_not_tried_again(&next, name), "{case}");
+                }
+            }
+            assert!(!sandbox.target.state_dir.join("tree").exists(), "{case}");
+            forget_failures(&sandbox);
+        }
+    }
+}
+
+/// Temporary, with the rules' `[gateiron]`.
+#[test]
+#[ignore = "installs packages: root in a throwaway container only"]
+fn a_release_that_links_what_a_library_drops_holds_that_alone() {
+    let _serial = installing();
+    let signer = Signer::new();
+    let machine = Machine::new().installed([lsp("0.7.0-1", 1)]);
+    let (sandbox, _aur) = library_sandbox(machine, &[]);
+    let (old, _) = support::program_linking(&["foo"], 1);
+    fs::write(sandbox.root().join("usr/bin/lsp"), old).unwrap();
+    let release = lsp("0.8.0-1", 1).build();
+
+    let record = update(&sandbox, &signer.rules()).run(with_release(&release, &signer).sources());
+
+    assert_eq!(record.outcome, Outcome::Installed, "{record:#?}");
+    assert_eq!(sandbox.installed("bar").as_deref(), Some("2-1"));
+    assert_eq!(sandbox.installed("foo").as_deref(), Some("1-1"));
+}
+
+/// What it needs from the AUR fails to build, or there is no room for the files
+/// it is built against.
+#[test]
+#[ignore = "installs packages: root in a throwaway container only"]
+fn a_program_that_could_not_be_tried_is_not_tried_again_that_night() {
+    let _serial = installing();
+    let rules = Rules::default();
+    let app = ("app", &["foo"][..], "");
+    // More than any disk has free.
+    let data = |version| pkg("data", version).claiming(1 << 50);
+    let larger = Machine::new()
+        .installed([data("1-1").depends("foo")])
+        .mirror("extra", [data("2-1").depends("foo>=2")]);
+    for (machine, programs, needs) in [
+        (
+            Machine::new(),
+            &[("helper", &[][..], FAILS), app][..],
+            &["helper>=2"][..],
+        ),
+        (larger, &[app], &[]),
     ] {
-        let (sandbox, _aur) = library_sandbox(&programs);
-        let recorded = || programs_in_aur().flaw("CVE-2026-1", true, attacked, "1-1", "2-1");
+        let (sandbox, _aur) = library_sandbox(machine, programs);
+        let recorded = || {
+            Recorded::new()
+                .in_aur("app", "1-1", needs, &[])
+                .in_aur("helper", "2-1", &[], &[])
+        };
 
         let record = update(&sandbox, &rules).run(recorded().sources());
 
-        let case = format!("{programs:?}, {attacked} under attack: {record:#?}");
-        assert_follows_schema(&record);
-        let all_built = programs.iter().all(|(name, ..)| goes.contains(name));
-        let outcome = if all_built {
-            Outcome::Installed
-        } else {
-            Outcome::Failed
-        };
-        assert_eq!(record.outcome, outcome, "{case}");
-        assert_eq!(
-            sandbox.installed("editor").as_deref(),
-            Some("2-1"),
-            "{case}"
-        );
+        assert_eq!(record.outcome, Outcome::Failed, "{record:#?}");
+        assert_eq!(sandbox.installed("bar").as_deref(), Some("2-1"));
+        assert_eq!(sandbox.installed("foo").as_deref(), Some("1-1"));
         let next = update(&sandbox, &rules).plan(recorded().sources()).unwrap();
-        assert_eq!(
-            sandbox.installed("viewer"),
-            sandbox.installed("foo"),
-            "{case}"
-        );
-        for library in ["foo", "bar"] {
-            let is_new = sandbox.installed(library).as_deref() == Some("2-1");
-            assert_eq!(is_new, goes.contains(&library), "{library}, {case}");
-            if is_new {
-                continue;
-            }
-            let held = record.held.iter().find(|held| held.name == library);
-            let reason = &held.unwrap().reason;
-            assert!(matches!(reason, HoldReason::NeededByHeld { .. }), "{case}");
-            // One that waited only for the other can go without it next.
-            let is_failed = |(_, libraries, before): &Program| {
-                !before.is_empty() && libraries.contains(&library)
-            };
-            if programs.iter().any(is_failed) {
-                assert_eq!(support::holds(&next, library), reason, "{case}");
-            } else {
-                support::installs(&next, library);
-            }
-        }
-        for (name, ..) in &programs {
-            let with_it = transaction_of(&sandbox, &format!("reinstalled {name}"));
-            assert_eq!(!with_it.is_empty(), goes.contains(name), "{case}");
-            let foo = with_it.iter().any(|line| line.starts_with("upgraded foo"));
-            assert!(with_it.is_empty() || foo, "{with_it:#?}, {case}");
-        }
-        assert!(!sandbox.target.state_dir.join("tree").exists(), "{case}");
+        assert!(is_not_tried_again(&next, "app"), "{next:#?}");
     }
 }
 
@@ -2818,7 +2976,7 @@ fn a_library_a_run_could_not_finish_installs_with_the_next() {
         } else {
             ""
         };
-        let (sandbox, aur) = library_sandbox(&[("app", &["foo"], before)]);
+        let (sandbox, aur) = library_sandbox(Machine::new(), &[("app", &["foo"], before)]);
         if let Some(outcome) = ended {
             let (sender, progress) = mpsc::channel();
             let update = update(&sandbox, &rules).with_progress(sender);
@@ -2848,16 +3006,54 @@ fn a_library_a_run_could_not_finish_installs_with_the_next() {
         assert_eq!(sandbox.installed("editor").as_deref(), Some("2-1"));
         assert_eq!(sandbox.installed("foo").as_deref(), Some("1-1"));
         assert_eq!(transaction_of(&sandbox, "reinstalled app").len(), 0);
-        let tree = sandbox.target.state_dir.join("tree");
-        fs::create_dir_all(tree.join("usr")).unwrap();
+        let trees = ["tree", "kernel"].map(|name| sandbox.target.state_dir.join(name));
+        for tree in &trees {
+            fs::create_dir_all(tree.join("usr")).unwrap();
+        }
 
         let record = update(&sandbox, &rules).run(programs_in_aur().sources());
 
         assert_eq!(record.outcome, Outcome::Installed, "{record:#?}");
         assert_eq!(sandbox.installed("foo").as_deref(), Some("2-1"));
         assert_ne!(transaction_of(&sandbox, "reinstalled app").len(), 0);
-        assert!(!tree.exists());
+        assert!(!trees.iter().any(|tree| tree.exists()));
     }
+}
+
+/// Another install would replace the record that the next start finishes it
+/// from.
+#[test]
+#[ignore = "installs packages: root in a throwaway container only"]
+fn a_library_that_failed_partway_is_finished_before_anything_else_installs() {
+    let _serial = installing();
+    let rules = Rules::default();
+    let programs = [("app", &["foo"][..], ""), ("tool", &[], "")];
+    let (sandbox, _aur) = library_sandbox(Machine::new(), &programs);
+    let recorded = || {
+        Recorded::new()
+            .in_aur("app", "1-1", &[], &[])
+            .in_aur("tool", "2-1", &[], &[])
+    };
+    let obstacle = sandbox.db().join("local/viewer-2-1");
+    fs::write(&obstacle, "not a folder").unwrap();
+
+    let record = update(&sandbox, &rules).run(recorded().sources());
+
+    assert_eq!(record.outcome, Outcome::Failed, "{record:#?}");
+    assert_eq!(sandbox.installed("foo").as_deref(), Some("2-1"));
+    assert_eq!(sandbox.installed("tool").as_deref(), Some("1-1"));
+    assert_eq!(record.held, [], "what is half installed does not wait");
+
+    fs::remove_file(&obstacle).unwrap();
+    let record = finish(&sandbox);
+
+    assert_eq!(record.outcome, Outcome::Finished, "{record:#?}");
+    assert_eq!(sandbox.installed("viewer").as_deref(), Some("2-1"));
+    assert_ne!(transaction_of(&sandbox, "reinstalled app").len(), 0);
+
+    let record = update(&sandbox, &rules).run(recorded().sources());
+    assert_eq!(record.outcome, Outcome::Installed, "{record:#?}");
+    assert_eq!(sandbox.installed("tool").as_deref(), Some("2-1"));
 }
 
 fn finish(sandbox: &Sandbox) -> LastRun {

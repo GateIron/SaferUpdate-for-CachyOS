@@ -33,7 +33,7 @@ mod walkback;
 pub(crate) use flaws::{FlawRules, fixing_attacked};
 pub(crate) use foreign::foreign;
 pub(crate) use graph::{Graph, Ties};
-pub(crate) use needs::{Needs, built_on, dependents, needing, needs, sets};
+pub(crate) use needs::{Needs, built_on, dependents, needing, needs, sets, together};
 pub(crate) use reports::ArchReports;
 pub use waits::{Wait, WaitFor, set_waits};
 

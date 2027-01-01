@@ -94,6 +94,9 @@ pub(crate) struct Found {
     pub held: BTreeMap<String, HoldReason>,
     pub dropped: BTreeSet<DroppedSoname>,
     pub warnings: Vec<String>,
+    /// What to warn of a library, by name, should it install all the same as
+    /// a package waits for one that nobody can build again.
+    pub left: Vec<(String, String)>,
     /// The installed packages that no repository has and the AUR, which was
     /// read, does not have either.
     pub delisted: BTreeSet<String>,
@@ -145,21 +148,22 @@ pub(crate) fn updates(
             missing,
         } = rebuilds;
         let Some(answer) = answers.iter().find(|answer| answer.name == kept.name) else {
-            for cause in &causes {
+            let undeclared = undeclared(causes);
+            for cause in &undeclared {
                 if let Rebuild::Dropped {
-                    library,
-                    soname,
-                    declared: false,
+                    library, soname, ..
                 } = cause
                 {
-                    found.warnings.push(format!(
+                    let warning = format!(
                         "{} needs {soname}, which the new {library} no longer provides, and the \
                          AUR does not have it to build again: build it again by hand after the \
                          update",
                         kept.name
-                    ));
+                    );
+                    found.left.push((library.clone(), warning));
                 }
             }
+            found.hold_for(&undeclared, kept);
             found.hold_for(&kernels, kept);
             found.delisted.insert(kept.name.clone());
             continue;
@@ -215,6 +219,39 @@ pub(crate) fn updates(
     local.maintainers.lost = false;
     add_new_dependencies(&mut found, pending, manager, rules, aur, local, &trust);
     found
+}
+
+/// Those of `causes` that the package does not declare: what it declares,
+/// libalpm refuses to drop, unless the package makes way.
+fn undeclared(mut causes: Vec<Rebuild>) -> Vec<Rebuild> {
+    causes.retain(|cause| !matches!(cause, Rebuild::Dropped { declared: true, .. }));
+    causes
+}
+
+/// Ties each library to the next release of GateIron's packages that link what
+/// it drops, or has it wait until there is one. Temporary, with the rules'
+/// `[gateiron]`.
+pub(crate) fn tie_releases(
+    found: &mut Found,
+    pending: &Pending,
+    manager: &impl PackageManager,
+    rules: &Rules,
+) {
+    let dropped = dropped(&pending.offers);
+    let kept = pending.kept.iter();
+    for kept in kept.filter(|kept| kept.foreign && rules.is_gateiron(&kept.name)) {
+        let causes = broken(kept, &dropped, manager);
+        let mut updates = found.updates.iter_mut();
+        if let Some(release) = updates.find(|update| update.name == kept.name) {
+            let declared = causes.iter().filter_map(|r| r.declared_by(&kept.name));
+            found.dropped.extend(declared);
+            let mut causes = causes.into_iter();
+            release.rebuild = causes.next();
+            release.also_for = causes.collect();
+        } else {
+            found.hold_for(&undeclared(causes), kept);
+        }
+    }
 }
 
 impl Found {
@@ -713,8 +750,9 @@ struct Checks<'p, M> {
     dropped: Vec<Dropped<'p>>,
     /// The file names of every library installed, and of those installing.
     libraries: BTreeSet<String>,
-    /// Each language's version installed, or installing.
-    languages: Vec<(&'static Language, String)>,
+    /// Each language's version installed, or installing, and whether it is
+    /// installed already.
+    languages: Vec<(&'static Language, String, bool)>,
     kernels: Kernels,
     /// What installs in place of a kernel installed, by its release.
     replaced: BTreeMap<String, &'p PendingUpgrade>,
@@ -744,9 +782,21 @@ impl<'p, M: PackageManager> Checks<'p, M> {
                     Some(kept.build.version.clone())
                 })
         };
+        let installed = |name: &str| {
+            let mut offers = pending.offers.iter();
+            let Some(offer) = offers.find(|offer| offer.package.name == name) else {
+                return version(name);
+            };
+            Some(offer.installed.as_ref()?.version.clone())
+        };
         let languages = LANGUAGES
             .iter()
-            .filter_map(|language| Some((language, language::series(&version(language.package)?)?)))
+            .filter_map(|language| {
+                let to = language::series(&version(language.package)?)?;
+                let now = installed(language.package).and_then(|now| language::series(&now));
+                let is_installed = now.as_ref() == Some(&to);
+                Some((language, to, is_installed))
+            })
             .collect();
         let kernels = manager.kernels();
         let replaced = kernels
@@ -826,7 +876,7 @@ impl<'p, M: PackageManager> Checks<'p, M> {
 
     fn languages(&self, kept: &Kept) -> Vec<Rebuild> {
         let files = self.manager.files(&kept.name);
-        let other_version = |(language, to): &(&Language, String)| {
+        let other_version = |(language, to, is_installed): &(&Language, String, bool)| {
             let from = files
                 .iter()
                 .filter_map(|file| language.version_of(file))
@@ -835,6 +885,7 @@ impl<'p, M: PackageManager> Checks<'p, M> {
                 package: language.package.to_owned(),
                 from: from.to_owned(),
                 to: to.clone(),
+                installed: *is_installed,
             })
         };
         self.languages.iter().filter_map(other_version).collect()

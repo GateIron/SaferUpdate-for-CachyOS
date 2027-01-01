@@ -178,20 +178,27 @@ impl Plan {
             };
             true
         });
+        // Those from the AUR are built for it, and install apart.
+        part.foreign
+            .retain_mut(|ForeignEntry { update, status, .. }| {
+                let is_release = update.origin == Origin::GateIron && *status == Status::Install;
+                if !is_release || installs(&update.name) {
+                    return true;
+                }
+                let Some(reason) = waiting.get(&update.name) else {
+                    return false;
+                };
+                *status = Status::Hold {
+                    reason: reason.clone(),
+                };
+                true
+            });
         part.archived.retain(|entry| installs(&entry.build.name));
         part.removals.retain(|removal| match &removal.because {
             InTheWay::Conflict { with } | InTheWay::Chosen { with } => installs(with),
             InTheWay::Obsolete { .. } => installs(&removal.name),
         });
         part
-    }
-
-    /// Leaves GateIron's releases out of this part of a plan: they install
-    /// with another.
-    pub(crate) fn without_releases(mut self) -> Self {
-        self.foreign
-            .retain(|entry| entry.update.origin == Origin::Aur);
-        self
     }
 
     /// This plan where the new builds of `updates` install with the rest, so
@@ -987,7 +994,8 @@ pub enum HoldReason {
     BuildFailed {
         /// When it is tried again, in seconds since the Unix epoch.
         again: i64,
-        /// The library's or language's package, or none for a kernel.
+        /// The library's or language's package, the library's file without
+        /// its version when its package is not known, or none for a kernel.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         built_for: Option<String>,
     },
@@ -1747,6 +1755,10 @@ pub enum Rebuild {
         from: String,
         /// The version installed, or installing.
         to: String,
+        /// Whether that one is installed already, so that nothing waits for
+        /// this.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        installed: bool,
     },
     /// It has modules built for the installed build of a kernel that is
     /// replaced.
@@ -1774,8 +1786,13 @@ impl Rebuild {
     pub fn built_for(&self) -> Option<&str> {
         match self {
             Self::Dropped { library, .. } => Some(library),
-            Self::Language { package, .. } | Self::Kernel { package, .. } => Some(package),
-            Self::Unresolved { .. } | Self::MissingModule { .. } => None,
+            Self::Language {
+                package,
+                installed: false,
+                ..
+            }
+            | Self::Kernel { package, .. } => Some(package),
+            Self::Language { .. } | Self::Unresolved { .. } | Self::MissingModule { .. } => None,
         }
     }
 
@@ -1850,10 +1867,19 @@ impl Rebuild {
     /// Why a program waits whose build for this failed, until it is built
     /// `again`.
     pub(crate) fn failed(&self, again: i64) -> HoldReason {
-        let for_kernel = self.kernel().or(self.missing_for()).is_some();
+        let built_for = match self {
+            Self::Dropped { library, .. } => Some(library.as_str()),
+            Self::Language { package, .. } => Some(package.as_str()),
+            // Its package is not known, as that no longer has it.
+            Self::Unresolved { soname } => Some(match soname.find(".so.") {
+                Some(at) => &soname[..at + 3],
+                None => soname,
+            }),
+            Self::Kernel { .. } | Self::MissingModule { .. } => None,
+        };
         HoldReason::BuildFailed {
             again,
-            built_for: self.built_for().filter(|_| !for_kernel).map(str::to_owned),
+            built_for: built_for.map(str::to_owned),
         }
     }
 }
@@ -1865,7 +1891,9 @@ impl fmt::Display for Rebuild {
                 library, soname, ..
             } => write!(f, "the new {library} drops {soname}"),
             Self::Unresolved { soname } => write!(f, "nothing installed provides {soname}"),
-            Self::Language { package, from, to } => write!(f, "{package} {to} replaces {from}"),
+            Self::Language {
+                package, from, to, ..
+            } => write!(f, "{package} {to} replaces {from}"),
             Self::Kernel { package, version } => {
                 write!(f, "it has a module for {package}, and {version} installs")
             }

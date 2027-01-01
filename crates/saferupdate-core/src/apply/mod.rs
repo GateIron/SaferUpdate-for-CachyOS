@@ -974,9 +974,10 @@ impl<'u> Run<'u> {
             return Ok(outcome);
         }
         self.preflight(&config).map_err(Error::Refused)?;
-        // One left by a run cut short while it built.
-        let tree = self.target.tree();
-        remove_if_there(&tree).map_err(|source| Error::State { path: tree, source })?;
+        // One left by a run cut short while it built, by 0.10.0 at the second.
+        for tree in [self.target.tree(), self.target.state_dir.join("kernel")] {
+            remove_if_there(&tree).map_err(|source| Error::State { path: tree, source })?;
+        }
         let (plan, parts) = loop {
             let told = lock(&self.shared).errors.len();
             match self.install_what_starts(&config, &mut sources) {
@@ -1069,11 +1070,28 @@ impl<'u> Run<'u> {
                 }
                 continue;
             }
-            if !self.learn(&lacked)? {
+            if !self.learn(&lacked)? && !self.stop_releases(&plan, &lacked) {
                 break;
             }
         }
         Err(Error::Refused(Refusal::Unprovided(lacked)))
+    }
+
+    /// Has each of GateIron's releases in `plan` wait for what it `lacked`, and
+    /// says whether any does: the planner knows of what an update needs, not
+    /// that another takes it away. Temporary, with the rules' `[gateiron]`.
+    fn stop_releases(&mut self, plan: &Plan, lacked: &[Unprovided]) -> bool {
+        let before = self.stopped.len();
+        for Unprovided { learned, .. } in lacked {
+            if plan.gateiron_installs().any(|u| u.name == learned.package) {
+                let reason = HoldReason::MissingDependency(Need {
+                    dependency: learned.dependency.clone(),
+                    needed_by: learned.package.clone(),
+                });
+                self.stopped.insert(learned.package.clone(), reason);
+            }
+        }
+        self.stopped.len() > before
     }
 
     /// Keeps what packages `lacked` for the plans to come, and says whether any
@@ -1201,11 +1219,17 @@ impl<'u> Run<'u> {
         for set in parts.into_iter().flat_map(|parts| &parts.sets) {
             let programs = set.programs(&order);
             rest.retain(|update| !programs.iter().any(|program| program.name == update.name));
+            if self.is_unfinished() {
+                break;
+            }
             self.build_set(&mut builds, set, &programs, aur);
         }
         self.build_each(&mut builds, plan, &rest, aur);
-        let names = build_only(plan, &builds.undone);
-        self.remove_build_only(config, names, |handle| handle.begin(TransFlag::NONE, plan));
+        // What finishes it removes these.
+        if !self.is_unfinished() {
+            let names = build_only(plan, &builds.undone);
+            self.remove_build_only(config, names, |handle| handle.begin(TransFlag::NONE, plan));
+        }
         if self.cancel.is_requested() {
             return Err(Error::Cancelled);
         }
@@ -1221,6 +1245,12 @@ impl<'u> Run<'u> {
         }
     }
 
+    /// Whether an install failed partway: the next start finishes it, from a
+    /// record that any other install would replace.
+    fn is_unfinished(&self) -> bool {
+        Installing::path(&self.target.state_dir).exists()
+    }
+
     /// Builds and installs the updates in `order`, each as soon as it is
     /// built.
     fn build_each<'p>(
@@ -1231,7 +1261,7 @@ impl<'u> Run<'u> {
         aur: &mut dyn Aur,
     ) {
         for base in sets::bases(order) {
-            if self.cancel.is_requested() {
+            if self.cancel.is_requested() || self.is_unfinished() {
                 builds.undone.extend(base);
                 continue;
             }
@@ -2214,17 +2244,26 @@ fn not_planned(log: &Path, why: &dyn fmt::Display) -> Error {
 }
 
 impl Builds<'_> {
+    fn failed(&self, why: &dyn fmt::Display) -> Error {
+        Error::Build {
+            log: self.log.clone(),
+            source: io::Error::other(why.to_string()),
+        }
+    }
+
     fn not_planned(&self, why: &dyn fmt::Display) -> Error {
         not_planned(&self.log, why)
     }
 
     fn no_module(&self, name: &str, release: &str) -> Error {
-        Error::Build {
-            log: self.log.clone(),
-            source: io::Error::other(format!(
-                "{name} was built with no module for the kernel {release}"
-            )),
-        }
+        self.failed(&format_args!(
+            "{name} was built with no module for the kernel {release}"
+        ))
+    }
+
+    /// What is built against was not all put in `tree`.
+    fn no_tree(&self, tree: &Path, why: &io::Error) -> Error {
+        self.failed(&format_args!("{}: {why}", tree.display()))
     }
 
     /// Why the updates of `base` wait, when they need one that did not

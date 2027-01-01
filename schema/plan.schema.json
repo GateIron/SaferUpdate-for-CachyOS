@@ -856,7 +856,7 @@
               "format": "int64"
             },
             "built_for": {
-              "description": "The library's or language's package, or none for a kernel.",
+              "description": "The library's or language's package, the library's file without its version when its package is not known, or none for a kernel.",
               "type": [
                 "string",
                 "null"
@@ -1797,6 +1797,10 @@
             "from": {
               "description": "The version its files are for, such as `3.13`.",
               "type": "string"
+            },
+            "installed": {
+              "description": "Whether that one is installed already, so that nothing waits for this.",
+              "type": "boolean"
             },
             "kind": {
               "type": "string",

@@ -425,22 +425,6 @@ fn a_library_waits_while_the_package_needing_it_cannot_be_built_again() {
 }
 
 #[test]
-fn a_package_linking_a_dropped_soname_the_aur_lacks_is_a_warning() {
-    let app = pkg("app", "1.0-1").file("usr/bin/app", program_linking_libfoo());
-
-    let plan = libfoo_drops_its_soname(app).plan_with(&Rules::default(), &mut Recorded::new());
-
-    installs(&plan, "libfoo");
-    assert!(
-        plan.warnings()
-            .iter()
-            .any(|warning| warning.contains("app needs libfoo.so=1-64")),
-        "{:?}",
-        plan.warnings()
-    );
-}
-
-#[test]
 fn a_package_declaring_a_dropped_soname_holds_the_library_while_the_aur_is_down() {
     let app = pkg("app", "1.0-1").depends("libfoo.so=1-64");
     let mut recorded = Recorded::new()
@@ -458,11 +442,29 @@ fn a_package_declaring_a_dropped_soname_holds_the_library_while_the_aur_is_down(
     );
 }
 
+/// As once the build of `name` from the AUR for `cause` has failed today.
+fn with_failed_build(name: &str, cause: &str) -> Local {
+    let recorded = Recorded::new().in_aur(name, "1.0-1", &[], &[]);
+    let seen = Seen {
+        failed: Some(FailedBuild {
+            version: "1.0-1".to_owned(),
+            cause: cause.to_owned(),
+            at: CREATED - 3_600,
+            times: 1,
+        }),
+        ..Seen::of(&recorded.aur.packages[0], "1.0-1")
+    };
+    let mut local = Local::default();
+    local.maintainers.packages.insert(name.to_owned(), seen);
+    local
+}
+
 /// A program whose build for a library or a language failed today holds it,
 /// whether it declares what that drops, only links it, or is in the language's
-/// directory, and so does one that cannot be built as the AUR is down. A person
-/// may still pick the library, and a fix for a flaw under attack that installs
-/// only with it does not wait.
+/// directory, and so does one that cannot be built as the AUR is down or does
+/// not have it. A person may still pick the library, and a fix for a flaw under
+/// attack that installs only with it, or with what is built with that, does not
+/// wait.
 #[test]
 fn a_library_waits_for_a_program_not_built_again_unless_picked_or_under_attack() {
     let rules = Rules::default();
@@ -475,57 +477,56 @@ fn a_library_waits_for_a_program_not_built_again_unless_picked_or_under_attack()
         .repo("extra", [pkg("python", "3.14.0-1")]);
     let declares = app().depends("libfoo.so=1-64");
     let links = app().file("usr/bin/app", program_linking_libfoo());
-    for (machine, library, version, drops) in [
+    for (machine, declares, library, version, drops) in [
         (
             libfoo_drops_its_soname(declares),
+            true,
             "libfoo",
             "2-1",
             "libfoo.so=1-64",
         ),
         (
             libfoo_drops_its_soname(links),
+            false,
             "libfoo",
             "2-1",
             "libfoo.so=1-64",
         ),
-        (python, "python", "3.14.0-1", "python=3.13"),
+        (python, false, "python", "3.14.0-1", "python=3.13"),
     ] {
-        // `reader`'s new build, the fix, needs the library's.
+        // `reader`'s new build needs the library's, and `suite` is built with it.
         let reader = pkg("reader", "2-1").depends(&format!("{library}={version}"));
+        let suite = |version| pkg("suite", version).base("reader");
         let machine = machine
-            .installed([pkg("reader", "1-1")])
-            .repo("fixes", [reader]);
+            .installed([pkg("reader", "1-1"), suite("1-1")])
+            .repo("fixes", [reader, suite("2-1")]);
         let cause = drops.replace('=', if library == "python" { " " } else { "=" });
-        let seen = Seen {
-            failed: Some(FailedBuild {
-                version: "1.0-1".to_owned(),
-                cause,
-                at: CREATED - 3_600,
-                times: 1,
-            }),
-            ..Seen::of(
-                &Recorded::new()
-                    .in_aur("app", "1.0-1", &[], &[])
-                    .aur
-                    .packages[0],
-                "1.0-1",
-            )
-        };
-        let mut failed = Local::default();
-        failed.maintainers.packages.insert("app".to_owned(), seen);
-        for (is_down, local) in [(false, failed.clone()), (true, Local::default())] {
-            let which = format!("{drops}, the AUR down: {is_down}");
-            let plan = |flaw: Option<bool>, picks: Option<&Plan>| {
-                let mut recorded = Recorded::new().in_aur("app", "1.0-1", &[], &["gcc"]);
-                if is_down {
+        let failed = with_failed_build("app", &cause);
+        for (why, local) in [
+            ("failed", failed),
+            ("the AUR is down", Local::default()),
+            ("not in the AUR", Local::default()),
+        ] {
+            let which = format!("{drops}, {why}");
+            let is_gone = why == "not in the AUR";
+            // Such a one makes way for the library if a person has it do so.
+            if is_gone && declares {
+                continue;
+            }
+            let plan = |flaw: Option<(&str, bool)>, picks: Option<&Plan>| {
+                let mut recorded = match why {
+                    "not in the AUR" => Recorded::new(),
+                    _ => Recorded::new().in_aur("app", "1.0-1", &[], &["gcc"]),
+                };
+                if why == "the AUR is down" {
                     recorded = recorded.aur_down();
                 }
-                if let Some(exploited) = flaw {
-                    recorded = recorded.flaw("CVE-2026-1", exploited, "reader", "1-1", "2-1");
+                if let Some((fixed, exploited)) = flaw {
+                    recorded = recorded.flaw("CVE-2026-1", exploited, fixed, "1-1", "2-1");
                 }
                 let shown = picks.map(|plan| {
-                    let library = pick_from(plan, library, version);
-                    vec![library, pick_from(plan, "reader", "2-1")]
+                    let others = ["reader", "suite"].map(|name| pick_from(plan, name, "2-1"));
+                    [vec![pick_from(plan, library, version)], others.to_vec()].concat()
                 });
                 let mut local = Local {
                     picks: shown,
@@ -534,26 +535,48 @@ fn a_library_waits_for_a_program_not_built_again_unless_picked_or_under_attack()
                 machine.plan_settled(&rules, &mut recorded, &mut local)
             };
 
-            let waits = plan(Some(false), None);
+            let waits = plan(Some(("reader", false)), None);
             let reason = HoldReason::NeededByHeld {
                 waits_for: "app".to_owned(),
                 dependency: drops.to_owned(),
             };
             assert_eq!(holds(&waits, library), &reason, "{which}");
-            if !is_down {
+            if why == "failed" {
                 let failed = status(&waits, "app");
                 let says = matches!(failed, Status::Hold { reason: HoldReason::BuildFailed {
                     built_for: Some(built_for), .. } } if built_for == library);
                 assert!(says, "{which}: {failed:?}");
             }
 
-            for plan in [plan(None, Some(&waits)), plan(Some(true), None)] {
-                installs(&plan, library);
-                installs(&plan, "reader");
+            for plan in [
+                plan(None, Some(&waits)),
+                plan(Some(("reader", true)), None),
+                plan(Some(("suite", true)), None),
+            ] {
+                for name in [library, "reader", "suite"] {
+                    installs(&plan, name);
+                }
                 assert_eq!(plan.foreign_installs().count(), 0, "{which}");
+                let mut warnings = plan.warnings().iter();
+                let warns = warnings.any(|warning| warning.contains("app needs libfoo.so=1-64"));
+                assert_eq!(warns, is_gone && library == "libfoo", "{which}");
             }
         }
     }
+}
+
+/// A person who had Python install without it is not asked again at Python's
+/// next update.
+#[test]
+fn a_package_left_on_the_python_before_holds_no_update_of_this_one() {
+    let thing = pkg("thing", "1.0-1").file("usr/lib/python3.13/a.py", Vec::new());
+    let machine = Machine::new()
+        .installed([pkg("python", "3.14.0-1"), thing])
+        .repo("core", [pkg("python", "3.14.1-1")]);
+
+    let plan = machine.plan_with(&Rules::default(), &mut Recorded::new());
+
+    installs(&plan, "python");
 }
 
 /// A kernel with an update, and `module`, which no repository has.
@@ -921,6 +944,7 @@ fn a_package_for_the_python_before_is_built_again() {
             package: "python".to_owned(),
             from: "3.13".to_owned(),
             to: "3.14".to_owned(),
+            installed: false,
         })
     );
 }

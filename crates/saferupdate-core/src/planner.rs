@@ -418,6 +418,7 @@ pub fn plan(
     let released = gateiron::updates(&pending, manager, rules, sources.releases);
     found.updates.extend(released.updates);
     found.barred.extend(released.barred);
+    foreign::tie_releases(&mut found, &pending, manager, rules);
     let names = found.updates.iter().map(|update| &update.name);
     found.barred.extend(ignored(names, manager));
     let mut warnings = std::mem::take(&mut found.warnings);
@@ -470,6 +471,9 @@ pub fn plan(
     };
     let dependents = planning.dependents(&settled);
     let dropped = std::mem::take(&mut settled.dropped);
+    let installs = |library: &String| settled.installs.iter().any(|i| i.name == *library);
+    let left = found.left.iter().filter(|(library, _)| installs(library));
+    warnings.extend(left.map(|(_, warning)| warning.clone()));
     local.left_out = left_out;
     local.worth_keeping = worth_keeping;
     let (mut plan, more) = settled.into_plan(&offers, &news, created)?;
@@ -795,9 +799,7 @@ impl<M: PackageManager> Planning<'_, '_, M> {
         if fixing.is_empty() {
             return BTreeMap::new();
         }
-        let needs = rules::needs(self.graph, &self.found.updates, &|dependency| {
-            self.new_for(dependency)
-        });
+        let needs = rules::together(self.graph, self.rules, &self.needs_without(&[]));
         libraries
             .into_iter()
             .map(|library| {
@@ -887,18 +889,54 @@ impl<M: PackageManager> Planning<'_, '_, M> {
         needs.find(|need| !need.options().any(has))
     }
 
+    fn offered(&self) -> BTreeMap<&str, &Offer> {
+        let offers = self.offers.iter();
+        offers
+            .map(|offer| (offer.package.name.as_str(), offer))
+            .collect()
+    }
+
+    /// The other updates each needs, by name, whichever install: what it or
+    /// what it brings in among `installs` has a file of, as installed, too.
+    fn needs_without(&self, installs: &[PendingUpgrade]) -> Needs {
+        let mut needs = rules::needs(self.graph, &self.found.updates, &|dependency| {
+            self.new_for(dependency)
+        });
+        let offers = self.offered();
+        let new: BTreeMap<&str, &str> = installs
+            .iter()
+            .map(|install| (install.name.as_str(), install.version.as_str()))
+            .chain(offers.iter().map(|(&name, o)| (name, &*o.package.version)))
+            .collect();
+        for FileConflict {
+            package,
+            version,
+            with,
+            with_version,
+        } in self.local.conflicts.iter()
+        {
+            let (one, other) = ((package, version), (with, with_version));
+            for ((name, version), (old, old_version)) in [(one, other), (other, one)] {
+                let replaces = offers.get(old.as_str()).is_some_and(|offer| {
+                    let installed = offer.installed.as_ref();
+                    installed.is_some_and(|installed| installed.version == *old_version)
+                });
+                let update = brought_by(name, installs);
+                if replaces && update != old && new.get(name.as_str()) == Some(&&**version) {
+                    let needs = needs.entry(update.to_owned()).or_default();
+                    needs.insert(old.clone());
+                }
+            }
+        }
+        needs
+    }
+
     /// The other updates each needs, by name. Of several that may have what
     /// one was learned to need, those that install with `recommended`, or all
     /// of them when none does.
     fn needs(&self, recommended: &Settled) -> Needs {
-        let mut needs = rules::needs(self.graph, &self.found.updates, &|dependency| {
-            self.new_for(dependency)
-        });
-        let offers: BTreeMap<&str, &Offer> = self
-            .offers
-            .iter()
-            .map(|offer| (offer.package.name.as_str(), offer))
-            .collect();
+        let mut needs = self.needs_without(&recommended.installs);
+        let offers = self.offered();
         for (&name, offer) in &offers {
             for need in self.local.learned.of(name, &offer.package.version) {
                 let options: Vec<Depend> = need.options().collect();

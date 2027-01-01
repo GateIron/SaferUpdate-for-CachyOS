@@ -10,7 +10,6 @@
 //! it is, unless it fixes a flaw under attack.
 
 use super::handle::Handle;
-use super::interrupted::Installing;
 use super::preflight::Room;
 use super::tree::{Tree, remove_if_there};
 use super::verify::Expected;
@@ -63,6 +62,7 @@ pub(super) enum Parted {
 enum Alone {
     Stands,
     Lacks(Vec<links::Unprovided>),
+    Conflicts(Vec<FileConflict>),
     Refused,
 }
 
@@ -112,6 +112,38 @@ fn installing(plan: &Plan) -> impl Iterator<Item = &PlanEntry> {
     entries.filter(|entry| entry.status == Status::Install)
 }
 
+/// The name and version of each package `plan` installs that is not built here.
+fn installing_made(plan: &Plan) -> impl Iterator<Item = (&String, &String)> {
+    let packages = installing(plan).map(|entry| (&entry.package.name, &entry.package.version));
+    packages.chain(plan.gateiron_installs().map(|u| (&u.name, &u.version)))
+}
+
+/// Those of `programs`, each after those it needs, that are built again for
+/// another and go unbuilt as `failed` does.
+fn unbuilt_with<'u>(
+    failed: &'u ForeignUpdate,
+    programs: &[&'u ForeignUpdate],
+) -> Vec<&'u ForeignUpdate> {
+    let is_again = |update: &&ForeignUpdate| update.rebuild.is_some();
+    if is_again(&failed) {
+        return vec![failed];
+    }
+    let mut unbuilt: Vec<&ForeignUpdate> = Vec::new();
+    for &program in programs {
+        let mut needs = program.needs().map(|need| Depend::new(need.as_str()));
+        if program.base == failed.base
+            || needs.any(|need| unbuilt.iter().any(|update| update.answers(&need)))
+        {
+            unbuilt.push(program);
+        }
+    }
+    unbuilt.retain(is_again);
+    if unbuilt.is_empty() {
+        unbuilt.extend(programs.iter().copied().find(is_again));
+    }
+    unbuilt
+}
+
 impl Run<'_> {
     /// Parts `plan`, whose packages are the `downloads`, if it builds programs
     /// for what it installs.
@@ -149,6 +181,11 @@ impl Run<'_> {
         {
             return Ok(Parted::Learned);
         }
+        if let Alone::Conflicts(found) = &alone
+            && self.note_conflicts(found.clone())?
+        {
+            return Ok(Parted::Learned);
+        }
         if !matches!(alone, Alone::Stands) {
             let (urgent, others): (Vec<_>, Vec<_>) = sets.into_iter().partition(|set| set.urgent);
             if !others.is_empty() {
@@ -159,7 +196,9 @@ impl Run<'_> {
             // All of it then installs with the fix for a flaw under attack.
             first = plan.part(|_| false, &later);
             sets = vec![Dependents {
-                packages: installing(plan).map(|e| e.package.name.clone()).collect(),
+                packages: installing_made(plan)
+                    .map(|(name, _)| name.clone())
+                    .collect(),
                 programs: urgent.into_iter().flat_map(|set| set.programs).collect(),
                 urgent: true,
             }];
@@ -172,7 +211,7 @@ impl Run<'_> {
                 let installs = |name: &str| is_in(name) && !for_building.contains(name);
                 let named = names.packages.iter().chain(&names.programs);
                 Set {
-                    plan: plan.part(installs, &later).without_releases(),
+                    plan: plan.part(installs, &later),
                     files: downloads
                         .iter()
                         .filter(|package| is_in(&package.name))
@@ -216,7 +255,7 @@ impl Run<'_> {
                 } else if conflicts.is_empty() {
                     Alone::Stands
                 } else {
-                    Alone::Refused
+                    Alone::Conflicts(conflicts)
                 })
             }
             Err(Error::Refused(_)) => Ok(Alone::Refused),
@@ -253,9 +292,7 @@ impl Run<'_> {
             failed.push((blamed, error));
             let tried = made.len();
             made.retain(|(base, _)| !base.iter().any(|update| update.name == blamed.name));
-            // One cut short is finished at the next start.
-            let was_cut = Installing::path(&self.target.state_dir).exists();
-            if made.len() == tried || was_cut || self.cancel.is_requested() {
+            if made.len() == tried || self.is_unfinished() || self.cancel.is_requested() {
                 break;
             }
         }
@@ -278,7 +315,7 @@ impl Run<'_> {
         };
         let undone = programs.iter().copied().filter(|update| !is_made(update));
         builds.undone.extend(undone);
-        if !is_installed {
+        if !is_installed && !self.is_unfinished() {
             self.hold_set(set, programs, failed[0].0);
             self.drop_unreadable(builds, set);
         }
@@ -289,7 +326,9 @@ impl Run<'_> {
                     version: program.version.clone(),
                     reason,
                 }),
-                BuildError::Failed(error) => self.note_failure(builds, &[program], error),
+                BuildError::Failed(error) => {
+                    self.note_failure(builds, &unbuilt_with(program, programs), error);
+                }
             }
         }
     }
@@ -298,11 +337,11 @@ impl Run<'_> {
     fn hold_set(&mut self, set: &Set, programs: &[&ForeignUpdate], failed: &ForeignUpdate) {
         let programs = [failed].into_iter().chain(programs.iter().copied());
         let mut waits_for = waits(&set.names.packages, programs);
-        let held = installing(&set.plan).filter_map(|PlanEntry { package, .. }| {
+        let held = installing_made(&set.plan).filter_map(|(name, version)| {
             Some(Held {
-                name: package.name.clone(),
-                version: package.version.clone(),
-                reason: waits_for.remove(&package.name)?,
+                name: name.clone(),
+                version: version.clone(),
+                reason: waits_for.remove(name)?,
             })
         });
         self.late_holds.extend(held);
@@ -358,10 +397,8 @@ impl Run<'_> {
                         builds.is_as_planned(&handle, &base, &built)?;
                         self.has_modules(builds, &tree, &base, &built)?;
                         for package in &built.packages {
-                            tree.add(&handle, package).map_err(|source| Error::State {
-                                path: self.target.tree(),
-                                source,
-                            })?;
+                            let added = tree.add(&handle, package);
+                            added.map_err(|error| builds.no_tree(&self.target.tree(), &error))?;
                         }
                         Ok(built)
                     }),
@@ -388,10 +425,6 @@ impl Run<'_> {
         programs: &[&ForeignUpdate],
     ) -> Result<(Handle, Tree), Error> {
         let dir = self.target.tree();
-        let state = |source| Error::State {
-            path: dir.clone(),
-            source,
-        };
         let handle = Handle::open(
             builds.config,
             Path::new(&builds.config.db_path),
@@ -418,12 +451,12 @@ impl Run<'_> {
             room.need(&dir, size);
         }
         room.need(system, self.rules.spare_root());
-        room.check().map_err(Error::Refused)?;
+        room.check().map_err(|why| builds.failed(&why))?;
         let replaced = installing(&set.plan).flat_map(|entry| &entry.package.replaces);
         let removed = set.plan.removals().iter().map(|removal| &removal.name);
         let goes: Vec<&String> = replaced.chain(removed).collect();
-        let tree =
-            Tree::unpack(&handle, system, &dir, &set.files, &goes, is_system).map_err(state)?;
+        let tree = Tree::unpack(&handle, system, &dir, &set.files, &goes, is_system)
+            .map_err(|error| builds.no_tree(&dir, &error))?;
         Ok((handle, tree))
     }
 
@@ -556,9 +589,8 @@ impl Run<'_> {
         Ok(())
     }
 
-    /// Notes that building `base` failed with `error`. A build for another's new
-    /// build that failed the same way before was told of then, and only waits
-    /// now.
+    /// Notes that building `base` failed with `error`. One built again that
+    /// failed the same way before was told of then, and only waits now.
     pub(super) fn note_failure(
         &mut self,
         builds: &mut Builds<'_>,
@@ -569,14 +601,12 @@ impl Run<'_> {
             builds.errors.push(error);
             return;
         }
-        let is_for_another =
-            |rebuild: &Rebuild| rebuild.built_for().or(rebuild.missing_for()).is_some();
-        let for_others: Vec<&ForeignUpdate> = base
+        let again: Vec<&ForeignUpdate> = base
             .iter()
             .copied()
-            .filter(|update| update.rebuild.as_ref().is_some_and(is_for_another))
+            .filter(|update| update.rebuild.is_some())
             .collect();
-        let repeated: Vec<Held> = for_others
+        let repeated: Vec<Held> = again
             .iter()
             .filter_map(|update| {
                 Some(Held {
@@ -586,7 +616,7 @@ impl Run<'_> {
                 })
             })
             .collect();
-        if repeated.is_empty() || repeated.len() < for_others.len() {
+        if repeated.is_empty() || repeated.len() < again.len() {
             builds.errors.push(error);
         } else {
             self.late_holds.extend(repeated);

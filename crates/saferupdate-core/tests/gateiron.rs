@@ -10,7 +10,10 @@ mod support;
 
 use saferupdate_core::plan::{Built, HoldReason, Origin, Plan, Status, Unsigned};
 use saferupdate_core::rules::Rules;
-use support::{Machine, Pkg, Recorded, Signer, days_ago, foreign, pkg, rules_with};
+use support::{
+    Machine, Pkg, Recorded, Signer, days_ago, foreign, holds, installs, pkg, program_linking,
+    rules_with,
+};
 
 const LATEST: &str = "https://github.com/GateIron/Logout-Screen-Plus/releases/latest/download/logout-screen-plus.pkg.tar.zst";
 const RELEASE: &str = "https://github.com/GateIron/Logout-Screen-Plus/releases/download/v0.8.0/logout-screen-plus.pkg.tar.zst";
@@ -110,6 +113,42 @@ fn a_release_the_installed_build_of_a_held_package_does_for_installs() {
     let plan = machine().plan_with(&signer.rules(), &mut signed(&package, &signer));
 
     assert_eq!(status(&plan), &Status::Install);
+}
+
+/// As pacman does to SaferUpdate, which links its library and does not say so.
+#[test]
+fn a_library_waits_for_a_release_of_what_links_it() {
+    let signer = Signer::new();
+    let libfoo = |version: u32| {
+        pkg("libfoo", &format!("{version}-1")).provides(&format!("libfoo.so={version}-64"))
+    };
+    let (program, _) = program_linking(&["foo"], 1);
+    let installed = pkg("logout-screen-plus", "0.7.0-1").file("usr/bin/lsp", program);
+    let declared = installed.clone().depends("libfoo.so=1-64");
+    let package = pkg("logout-screen-plus", "0.8.0-1");
+    for (installed, mut recorded, goes) in [
+        (&installed, signed(&package, &signer), true),
+        (&declared, signed(&package, &signer), true),
+        (&installed, release(&package), false),
+        (&installed, Recorded::new(), false),
+    ] {
+        let machine = Machine::new()
+            .installed([libfoo(1), installed.clone()])
+            .repo("extra", [libfoo(2)]);
+
+        let plan = machine.plan_with(&signer.rules(), &mut recorded);
+
+        assert_eq!(plan.gateiron_installs().count(), usize::from(goes));
+        if goes {
+            installs(&plan, "libfoo");
+        } else {
+            let reason = HoldReason::NeededByHeld {
+                waits_for: "logout-screen-plus".to_owned(),
+                dependency: "libfoo.so=1-64".to_owned(),
+            };
+            assert_eq!(holds(&plan, "libfoo"), &reason);
+        }
+    }
 }
 
 #[test]

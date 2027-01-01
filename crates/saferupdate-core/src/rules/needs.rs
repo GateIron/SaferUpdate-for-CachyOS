@@ -372,7 +372,7 @@ pub(crate) fn sets(
 
 /// What each update needs of the others, those it is built from the same source
 /// as or released together with among them.
-fn together(graph: &Graph<'_>, rules: &Rules, needs: &Needs) -> Needs {
+pub(crate) fn together(graph: &Graph<'_>, rules: &Rules, needs: &Needs) -> Needs {
     let groups = release_groups(graph, rules);
     let mut together = needs.clone();
     let mut tie = |key: String, name: &str, first: &mut HashMap<String, String>| {

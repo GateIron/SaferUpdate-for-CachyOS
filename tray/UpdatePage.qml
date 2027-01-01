@@ -227,8 +227,8 @@ Kirigami.ScrollablePage {
             Layout.fillWidth: true
             type: Kirigami.MessageType.Warning
             visible: page.idle && page.plan.news.length > 0
-            text: KI18n.i18ncp("@info", "A notice was published that may need manual steps before some updates are safe.",
-                               "%1 notices were published that may need manual steps before some updates are safe.", page.plan.news.length)
+            text: KI18n.i18ncp("@info", "A notice was published that may need manual steps before some updates can install.",
+                               "%1 notices were published that may need manual steps before some updates can install.", page.plan.news.length)
             // Not its own action, which covers the text once the window is
             // made narrow.
             bottomPadding: topPadding + readNews.height + Kirigami.Units.smallSpacing

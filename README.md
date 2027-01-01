@@ -117,8 +117,8 @@ security fix never waits longer than another kernel or driver.
 
 A wait counts from when the update reached its repository, or for an AUR
 package from when the change was first seen and its build was pushed, whichever
-is later. It ends as its last day begins, local time. The window shows that
-day.
+is later. It lasts that many days to the second, and the window shows when it
+ends.
 
 Kernels and NVIDIA drivers that wait are downloaded each night to
 `/var/cache/saferupdate/kept`, so that each version installs as its own wait

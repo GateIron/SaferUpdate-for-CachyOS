@@ -46,8 +46,6 @@ use crate::sources::{Acknowledged, News, Sources, Unavailable};
 use boot::BootRules;
 use flaws::Fixes;
 use graph::Keeps;
-use jiff::Timestamp;
-use jiff::tz::TimeZone;
 use news::{Asking, NewsRules};
 use nvidia::NvidiaRules;
 use release::ReleaseRules;
@@ -84,10 +82,6 @@ pub struct Rules {
     /// place in the file.
     #[serde(skip)]
     unrecognized: Vec<String>,
-    /// Where the days begin that waits end with, or none to count to the
-    /// second.
-    #[serde(skip)]
-    zone: Option<TimeZone>,
 }
 
 /// What a person is never offered to remove.
@@ -304,27 +298,6 @@ impl Rules {
                 why,
             });
         }
-    }
-
-    /// These rules with each wait ending as the day it ends on begins in
-    /// `zone`, so that a person can be told the day alone.
-    #[must_use]
-    pub fn counting_days_in(self, zone: TimeZone) -> Self {
-        Self {
-            zone: Some(zone),
-            ..self
-        }
-    }
-
-    /// The moment waits are counted to at `now`: the last of its day when
-    /// waits end with days, so that what ends later that day has ended.
-    pub(crate) fn counted_to(&self, now: i64) -> i64 {
-        let Some(zone) = &self.zone else {
-            return now;
-        };
-        Timestamp::from_second(now)
-            .and_then(|now| now.to_zoned_datetime(zone.clone()).end_of_day())
-            .map_or(now, |end| end.timestamp().as_second())
     }
 
     /// These rules with every wait for time lifted. A build reported not to
@@ -560,7 +533,6 @@ impl Rules {
         news: &[Notice],
         deciding: Deciding<'_>,
     ) -> Decisions {
-        let now = self.counted_to(now);
         // What is ignored still has the rest wait for it while it is new, so
         // it is judged as the others are before its own reason stands.
         let (ignored, mut holds): (BTreeMap<_, _>, BTreeMap<_, _>) = held
@@ -751,7 +723,7 @@ impl Rules {
     ) -> bool {
         let ArchivedBuild { name, version, .. } = build;
         let since = offered.since(name, version).unwrap_or(build.published);
-        self.boot.qualifies(name, version, since, offered) <= self.counted_to(now)
+        self.boot.qualifies(name, version, since, offered) <= now
     }
 
     /// Every reason each package in `graph` waits on its own account as of
@@ -763,7 +735,6 @@ impl Rules {
         offered: &FirstOffered,
         now: i64,
     ) -> Vec<BTreeMap<String, HoldReason>> {
-        let now = self.counted_to(now);
         let issues = self.boot.read_tracker(graph, sources.tracker);
         let mut by_rule = vec![BTreeMap::new(); 4];
         self.nvidia
@@ -1041,18 +1012,6 @@ mod tests {
         );
         let known = rules_from(Some("[boot]\nwait_days = 30\n")).unwrap();
         assert_eq!(rules.boot, known.boot, "the settings beside it still count");
-    }
-
-    #[test]
-    fn a_wait_ends_as_its_day_begins_where_the_machine_is() {
-        let west = jiff::tz::TimeZone::fixed(jiff::tz::offset(-8));
-        let days = Rules::default().counting_days_in(west);
-        let seconds = |moment: &str| moment.parse::<jiff::Timestamp>().unwrap().as_second();
-
-        let end = seconds("2027-01-04T07:59:59Z");
-        assert_eq!(days.counted_to(seconds("2027-01-03T08:00:00Z")), end);
-        assert_eq!(days.counted_to(seconds("2027-01-04T07:00:00Z")), end);
-        assert_eq!(Rules::default().counted_to(5), 5);
     }
 
     #[test]

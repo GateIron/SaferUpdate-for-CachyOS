@@ -38,7 +38,7 @@ QString RunProgress::step() const
     }
     switch (*m_step) {
     case ServiceClient::Step::Planning:
-        return i18nc("@info:status a step of an update", "Working out what to install");
+        return i18nc("@info:status a step of an update", "Analyzing updates...");
     case ServiceClient::Step::Downloading:
         return i18nc("@info:status a step of an update", "Downloading");
     case ServiceClient::Step::TestingMirrors:

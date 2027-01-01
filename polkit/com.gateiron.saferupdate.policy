@@ -15,7 +15,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
   <action id="com.gateiron.saferupdate.check">
     <description>Check for updates</description>
-    <message>Authentication is required to check for updates.</message>
+    <message>Authentication is required for this action.</message>
     <defaults>
       <allow_any>yes</allow_any>
       <allow_inactive>yes</allow_inactive>
@@ -25,7 +25,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
   <action id="com.gateiron.saferupdate.update">
     <description>Install updates</description>
-    <message>Authentication is required to install updates.</message>
+    <message>Authentication is required for this action.</message>
     <defaults>
       <allow_any>auth_admin_keep</allow_any>
       <allow_inactive>auth_admin_keep</allow_inactive>
@@ -36,7 +36,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
   <action id="com.gateiron.saferupdate.cancel">
     <description>Stop installing updates</description>
-    <message>Authentication is required to stop installing updates.</message>
+    <message>Authentication is required for this action.</message>
     <defaults>
       <allow_any>auth_admin_keep</allow_any>
       <allow_inactive>auth_admin_keep</allow_inactive>
@@ -46,7 +46,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
   <action id="com.gateiron.saferupdate.set-schedule">
     <description>Change when updates install by themselves</description>
-    <message>Authentication is required to change when updates install by themselves.</message>
+    <message>Authentication is required for this action.</message>
     <defaults>
       <allow_any>auth_admin_keep</allow_any>
       <allow_inactive>auth_admin_keep</allow_inactive>
@@ -58,7 +58,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
        session it would disturb. -->
   <action id="com.gateiron.saferupdate.postpone">
     <description>Postpone tonight's update</description>
-    <message>Authentication is required to postpone tonight's update.</message>
+    <message>Authentication is required for this action.</message>
     <defaults>
       <allow_any>no</allow_any>
       <allow_inactive>no</allow_inactive>
@@ -70,7 +70,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
        in place of the build that asks. -->
   <action id="com.gateiron.saferupdate.update-itself">
     <description>Update SaferUpdate itself</description>
-    <message>Authentication is required to update SaferUpdate itself.</message>
+    <message>Authentication is required for this action.</message>
     <defaults>
       <allow_any>no</allow_any>
       <allow_inactive>no</allow_inactive>
@@ -81,7 +81,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
   <!-- Its timer's, as root. -->
   <action id="com.gateiron.saferupdate.run-schedule">
     <description>Run the scheduled update</description>
-    <message>Authentication is required to run the scheduled update.</message>
+    <message>Authentication is required for this action.</message>
     <defaults>
       <allow_any>no</allow_any>
       <allow_inactive>no</allow_inactive>
@@ -93,7 +93,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
   <!-- Its unit's, as root, at every start. -->
   <action id="com.gateiron.saferupdate.finish">
     <description>Finish an update cut short</description>
-    <message>Authentication is required to finish an update cut short.</message>
+    <message>Authentication is required for this action.</message>
     <defaults>
       <allow_any>no</allow_any>
       <allow_inactive>no</allow_inactive>
@@ -104,7 +104,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
   <!-- Gives up on what may be half installed: asked every time. -->
   <action id="com.gateiron.saferupdate.discard">
     <description>Discard an update cut short</description>
-    <message>Authentication is required to discard an update cut short that cannot be finished.</message>
+    <message>Authentication is required for this action.</message>
     <defaults>
       <allow_any>auth_admin</allow_any>
       <allow_inactive>auth_admin</allow_inactive>
@@ -114,7 +114,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
   <action id="com.gateiron.saferupdate.revert-settings">
     <description>Revert SaferUpdate's settings to its defaults</description>
-    <message>Authentication is required to revert SaferUpdate's settings to its defaults.</message>
+    <message>Authentication is required for this action.</message>
     <defaults>
       <allow_any>auth_admin_keep</allow_any>
       <allow_inactive>auth_admin_keep</allow_inactive>
@@ -124,7 +124,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
   <action id="com.gateiron.saferupdate.set-waits">
     <description>Change how long updates wait</description>
-    <message>Authentication is required to change how long updates wait.</message>
+    <message>Authentication is required for this action.</message>
     <defaults>
       <allow_any>auth_admin_keep</allow_any>
       <allow_inactive>auth_admin_keep</allow_inactive>
@@ -134,7 +134,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
   <action id="com.gateiron.saferupdate.rank-mirrors">
     <description>Rank the mirrors</description>
-    <message>Authentication is required to rank the mirrors.</message>
+    <message>Authentication is required for this action.</message>
     <defaults>
       <allow_any>auth_admin_keep</allow_any>
       <allow_inactive>auth_admin_keep</allow_inactive>
@@ -145,7 +145,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
   <action id="com.gateiron.saferupdate.test-mirrors">
     <description>Test the mirrors</description>
-    <message>Authentication is required to test the mirrors.</message>
+    <message>Authentication is required for this action.</message>
     <defaults>
       <allow_any>auth_admin_keep</allow_any>
       <allow_inactive>auth_admin_keep</allow_inactive>
@@ -156,7 +156,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
   <action id="com.gateiron.saferupdate.keep-waiting">
     <description>Download updates that wait</description>
-    <message>Authentication is required to download updates that wait.</message>
+    <message>Authentication is required for this action.</message>
     <defaults>
       <allow_any>auth_admin_keep</allow_any>
       <allow_inactive>auth_admin_keep</allow_inactive>
@@ -168,7 +168,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
   <!-- Acknowledging the news lets an update go ahead that it held. -->
   <action id="com.gateiron.saferupdate.acknowledge-news">
     <description>Acknowledge the news that held updates back</description>
-    <message>Authentication is required to acknowledge the news.</message>
+    <message>Authentication is required for this action.</message>
     <defaults>
       <allow_any>auth_admin_keep</allow_any>
       <allow_inactive>auth_admin_keep</allow_inactive>
@@ -180,7 +180,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
        may have a use for: the password is asked each time. -->
   <action id="com.gateiron.saferupdate.install-set-aside">
     <description>Install updates that are held for approval</description>
-    <message>Authentication is required to install updates that are held for approval.</message>
+    <message>Authentication is required for this action.</message>
     <defaults>
       <allow_any>auth_admin</allow_any>
       <allow_inactive>auth_admin</allow_inactive>

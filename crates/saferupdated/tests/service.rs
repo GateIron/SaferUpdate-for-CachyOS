@@ -1379,7 +1379,7 @@ fn picking_asks_for_approval_only_when_something_needs_it() {
 }
 
 #[test]
-fn the_password_is_asked_for_what_is_removed_and_what_installs() {
+fn the_password_is_asked_only_for_a_removal_that_was_offered() {
     let sandbox = editor_sandbox();
     let dir = tempfile::tempdir().unwrap();
     let paths = Running::paths(&dir, &sandbox, 0, "");
@@ -1406,13 +1406,6 @@ fn the_password_is_asked_for_what_is_removed_and_what_installs() {
         panic!("only what is offered is asked for: {asked:?}");
     };
     assert_eq!(asked.action, "com.gateiron.saferupdate.install-set-aside");
-    assert_eq!(
-        asked.message.as_deref(),
-        Some(
-            "Authentication is required to remove mesa-git and update mesa. Also installs \
-             example-loader."
-        )
-    );
 }
 
 #[test]

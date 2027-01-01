@@ -352,7 +352,7 @@ fn acknowledge(service: &SaferUpdate<'static>, answer: Option<NewsAnswer>) -> Re
 /// The news that holds updates, for a person to read.
 fn news_text(plan: &Plan) -> String {
     let asks = match plan.news().len() {
-        1 => "A notice was published that may need manual steps before some updates are safe. \
+        1 => "A notice was published that may need manual steps before some updates can install. \
               Please read it before going on."
             .to_owned(),
         count => format!(
@@ -573,7 +573,7 @@ fn operating(service: &SaferUpdate<'static>) -> Result<()> {
 
 fn step_text(step: &str) -> &str {
     match step {
-        "planning" => "Working out what to install",
+        "planning" => "Analyzing updates...",
         "downloading" => "Downloading",
         "testing_mirrors" => "Testing the mirrors",
         "ranking_mirrors" => "Ranking the mirrors",

@@ -597,6 +597,14 @@ void UpdateChoice::setUpdates(const QList<Update> &updates, const QList<Combinat
         });
     };
     for (Choice &choice : choices) {
+        // What installs together waits for the last of it.
+        QHash<QString, qint64> ends;
+        for (const Update &package : std::as_const(choice.packages)) {
+            for (const QJsonObject &reason : reasons(package)) {
+                qint64 &end = ends[reason.value(u"kind").toString()];
+                end = std::max(end, reason.value(u"qualifies").toInteger());
+            }
+        }
         QList<QPair<Holds::Concern, QString>> lines;
         choice.installs = true;
         choice.selectable = true;
@@ -619,8 +627,11 @@ void UpdateChoice::setUpdates(const QList<Update> &updates, const QList<Combinat
             bool skipsCore = false;
             bool skipsAur = false;
             bool risky = false;
-            const QList<QJsonObject> own = reasons(package);
-            for (const QJsonObject &reason : own) {
+            QList<QJsonObject> own = reasons(package);
+            for (QJsonObject &reason : own) {
+                if (Holds::until(reason).isValid()) {
+                    reason[u"qualifies"] = ends.value(reason.value(u"kind").toString());
+                }
                 choice.awaitsNews = choice.awaitsNews || reason.value(u"kind").toString() == u"unread_news";
                 // What waits only for another of the set is shown with it.
                 const QStringList others = Holds::waitsFor(reason);
@@ -631,7 +642,7 @@ void UpdateChoice::setUpdates(const QList<Update> &updates, const QList<Combinat
                 }
                 const Holds::Concern concern = Holds::concern(reason, why);
                 lines << qMakePair(concern, Holds::describe(name(package), reason, awaited.contains(name(package))));
-                const QDate until = Holds::until(reason);
+                const QDateTime until = Holds::until(reason);
                 if (until.isValid()) {
                     choice.until << until;
                 }
@@ -760,10 +771,10 @@ QString UpdateChoice::updateTitle(const Row &row) const
     return setTitle(names);
 }
 
-// The day its last wait ends on, or the first of all when it waits for none.
-QDate UpdateChoice::waitOver(const Choice &choice)
+// When its last wait ends, or the first of all when it waits for none.
+QDateTime UpdateChoice::waitOver(const Choice &choice)
 {
-    return choice.until.isEmpty() ? QDate() : *std::ranges::max_element(choice.until);
+    return choice.until.isEmpty() ? QDateTime() : *std::ranges::max_element(choice.until);
 }
 
 // Whether each package a person chose among was chosen, and each choice, by
@@ -1343,12 +1354,13 @@ QString UpdateChoice::categoryDetail(Category category) const
         });
         more = ignored ? i18nc("@info why updates are blocked", "By your custom pacman 'IgnorePkg' setting") : QString();
     } else {
-        // Where the days differ, each choice says its own.
-        QSet<QDate> days;
+        // Where they differ, each choice says its own.
+        QSet<QDateTime> ends;
         for (const int choice : choices) {
-            days += m_choices.at(choice).until;
+            ends += m_choices.at(choice).until;
         }
-        more = days.size() == 1 ? i18nc("@info %1 is a date", "Until %1", QLocale().toString(*days.cbegin(), QLocale::ShortFormat)) : QString();
+        more = ends.size() == 1 ? i18nc("@info %1 is a date and time", "Until %1", QLocale().toString(ends.cbegin()->addSecs(59), QLocale::ShortFormat))
+                                : QString();
     }
     const QString count = !isSelectable(category) ? i18ncp("@info", "%1 update", "%1 updates", packages)
                                                   : i18nc("@info how many updates are chosen", "%1 of %2 selected", packagesIn(choices & m_selected), packages);

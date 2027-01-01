@@ -52,7 +52,7 @@ struct Trust {
 impl Trust {
     fn new(rules: &Rules, now: i64) -> Self {
         Self {
-            now: rules.counted_to(now),
+            now,
             wait: i64::from(rules.aur_wait_days()) * 86_400,
             probation: i64::from(rules.aur_probation_days()) * 86_400,
         }
@@ -260,6 +260,10 @@ fn untried(
     !tried
 }
 
+/// How much sooner than its time a failed build is tried again: the nightly
+/// update notes a failure some time after it starts.
+const NIGHTLY_SLACK: i64 = 4 * 3_600;
+
 /// Why the AUR's `answer` is not built again for `rebuild` now, when the last
 /// build of the same for the same kernel, as `seen`, failed.
 fn failed(
@@ -271,7 +275,7 @@ fn failed(
     let failed = seen.failed.as_ref()?;
     let again = failed.again(trust.now);
     let same = failed.version == answer.version && failed.cause == rebuild.cause();
-    (same && trust.now < again).then_some(HoldReason::BuildFailed { again })
+    (same && trust.now < again - NIGHTLY_SLACK).then_some(HoldReason::BuildFailed { again })
 }
 
 /// The foreign packages `pending` keeps that update from the AUR: all but

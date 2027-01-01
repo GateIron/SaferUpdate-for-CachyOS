@@ -80,8 +80,8 @@ Kirigami.Dialog {
 
         QQC2.Label {
             Layout.fillWidth: true
-            text: KI18n.i18ncp("@info", "A notice was published that may need manual steps before some updates are safe. Please read it before going on.",
-                               "%1 notices were published that may need manual steps before some updates are safe. Please read them before going on.", dialog.news.length)
+            text: KI18n.i18ncp("@info", "A notice was published that may need manual steps before some updates can install. Please read it before going on.",
+                               "%1 notices were published that may need manual steps before some updates can install. Please read them before going on.", dialog.news.length)
             wrapMode: Text.Wrap
         }
         Repeater {

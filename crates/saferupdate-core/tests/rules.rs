@@ -133,23 +133,18 @@ const EVERYTHING: [&str; 14] = [
     "systemd-libs",
 ];
 
-/// Not at the hour it was published, and no day sooner.
 #[test]
-fn a_wait_counted_in_days_ends_as_its_last_day_begins() {
-    let machine = desktop(&EVERYTHING).published("kcoreaddons", days_ago(3));
-    let by_the_hour = Rules::default();
-    let by_the_day = Rules::default().counting_days_in(jiff::tz::TimeZone::UTC);
+fn a_wait_lasts_its_days_from_the_release_to_the_second() {
     let ends = days_ago(3) + 7 * DAY;
-    let day = ends - ends % DAY;
-    let held = |rules: &Rules, moment: i64| {
-        let plan = machine.plan_at(rules, &mut Recorded::new(), &mut Local::default(), moment);
+    let machine = desktop(&EVERYTHING).published("kcoreaddons", days_ago(3));
+    let held = |moment: i64| {
+        let rules = Rules::default();
+        let plan = machine.plan_at(&rules, &mut Recorded::new(), &mut Local::default(), moment);
         held_names(&plan).contains(&"kcoreaddons")
     };
 
-    assert!(day < ends, "it was not published at midnight");
-    assert!(held(&by_the_hour, day));
-    assert!(!held(&by_the_day, day));
-    assert!(held(&by_the_day, day - 1));
+    assert!(held(ends - 1));
+    assert!(!held(ends));
 }
 
 #[test]

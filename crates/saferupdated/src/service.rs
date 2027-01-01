@@ -13,7 +13,6 @@ use crate::polkit::{Action, authorize};
 use crate::schedule::Timer;
 use futures_lite::future;
 use jiff::ZonedDateTime;
-use jiff::tz::TimeZone;
 use saferupdate_core::apply::{Progress, Step, Target, Update, services_outdated};
 use saferupdate_core::atomic;
 use saferupdate_core::plan::{HoldReason, Plan};
@@ -49,7 +48,7 @@ pub struct Settings {
 
 impl Settings {
     fn rules(&self) -> Result<Rules, saferupdate_core::Error> {
-        Rules::with_overrides(&self.config).map(|rules| rules.counting_days_in(TimeZone::system()))
+        Rules::with_overrides(&self.config)
     }
 
     /// Writes `wanted` in the administrator's changes to the rules, through a
@@ -386,8 +385,7 @@ impl Service {
         } else {
             None
         };
-        let message = chose.as_ref().map(asks_to_remove);
-        authorize(connection, &header, action, message.as_deref()).await?;
+        authorize(connection, &header, action).await?;
         self.install_shown(&emitter, approved, Some(picks), chose)
             .await
     }
@@ -670,7 +668,7 @@ impl Service {
         action: Action,
     ) -> Result<Call, Error> {
         let call = self.lifetime.call();
-        authorize(connection, header, action, None).await?;
+        authorize(connection, header, action).await?;
         Ok(call)
     }
 
@@ -1097,31 +1095,6 @@ impl Picked {
             removes: self.name.clone(),
             conflict: conflict.clone(),
         })
-    }
-}
-
-/// What a person is asked the password for, should they have chosen `chose`.
-fn asks_to_remove(chose: &ChosenRemoval) -> String {
-    let ChosenRemoval { removes, conflict } = chose;
-    let stays = conflict.keeps(removes);
-    let choice = conflict.choices.iter().find(|c| c.removes == *removes);
-    let installs = || choice.into_iter().flat_map(|choice| &choice.installs);
-    let brings = choice.into_iter().flat_map(|choice| choice.brings.keys());
-    let does = if installs().next().is_some() {
-        "update"
-    } else {
-        "keep"
-    };
-    let also: Vec<&str> = installs()
-        .filter(|name| *name != stays)
-        .chain(brings)
-        .map(String::as_str)
-        .collect();
-    let asks = format!("Authentication is required to remove {removes} and {does} {stays}.");
-    if also.is_empty() {
-        asks
-    } else {
-        format!("{asks} Also installs {}.", also.join(", "))
     }
 }
 

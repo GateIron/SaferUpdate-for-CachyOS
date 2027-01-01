@@ -9,8 +9,8 @@ use crate::record::Held;
 use crate::sources::NewsItem;
 use alpm::{Dep, Depend};
 use alpm_utils::depends::{satisfies_dep, satisfies_provide};
+use jiff::Timestamp;
 use jiff::tz::TimeZone;
-use jiff::{Timestamp, ZonedDateTime};
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -1254,15 +1254,15 @@ impl fmt::Display for HoldReason {
                     .collect();
                 let links = listed(&links);
                 let until = qualifies.filter(|&qualifies| !is_over(qualifies));
-                match (until.map(Day), problems.len()) {
-                    (Some(day), 1) => write!(
+                match (until.map(Moment), problems.len()) {
+                    (Some(end), 1) => write!(
                         f,
-                        "Held until {day} due to a problem reported in the version before it: \
+                        "Held until {end} due to a problem reported in the version before it: \
                          {links}."
                     ),
-                    (Some(day), _) => write!(
+                    (Some(end), _) => write!(
                         f,
-                        "Held until {day} due to problems reported in the version before it: \
+                        "Held until {end} due to problems reported in the version before it: \
                          {links}."
                     ),
                     (None, 1) => write!(f, "Held due to a reported problem: {links}."),
@@ -1290,7 +1290,7 @@ impl fmt::Display for HoldReason {
                 if is_over(*again) {
                     write!(f, "at the next check.")
                 } else {
-                    write!(f, "{}.", Day(*again))
+                    write!(f, "{}.", Moment(*again))
                 }
             }
             Self::UnreadNews { title, link } => write!(
@@ -1345,7 +1345,11 @@ impl fmt::Display for HoldReason {
                 if is_over(*qualifies) {
                     write!(f, ". To be installed automatically with the next update.")
                 } else {
-                    write!(f, ". Holding it until {} to validate it.", Day(*qualifies))
+                    write!(
+                        f,
+                        ". Holding it until {} to validate it.",
+                        Moment(*qualifies)
+                    )
                 }
             }
             Self::RecordLost { qualifies } => write!(
@@ -1445,7 +1449,7 @@ pub fn listed(items: &[impl AsRef<str>]) -> String {
 }
 
 /// What is done about a package from the AUR that is yet to be trusted, until
-/// that day.
+/// that moment.
 struct Validating(i64);
 
 impl fmt::Display for Validating {
@@ -1453,12 +1457,12 @@ impl fmt::Display for Validating {
         if is_over(self.0) {
             write!(f, "{VALIDATED}")
         } else {
-            write!(f, "Holding update until {} to validate it.", Day(self.0))
+            write!(f, "Holding update until {} to validate it.", Moment(self.0))
         }
     }
 }
 
-/// What is done about a build that is new, until that day.
+/// What is done about a build that is new, until that moment.
 struct Validation(i64);
 
 impl fmt::Display for Validation {
@@ -1466,7 +1470,7 @@ impl fmt::Display for Validation {
         if is_over(self.0) {
             write!(f, "{VALIDATED}")
         } else {
-            write!(f, "Held for safety validation until {}.", Day(self.0))
+            write!(f, "Held for safety validation until {}.", Moment(self.0))
         }
     }
 }
@@ -1476,28 +1480,16 @@ const VALIDATED: &str = "It has been validated, and installs automatically with 
 
 /// Whether a wait until `qualifies` is over by now.
 fn is_over(qualifies: i64) -> bool {
-    Timestamp::from_second(qualifies).is_ok_and(|moment| {
-        moment.to_zoned_datetime(TimeZone::system()).date() <= ZonedDateTime::now().date()
-    })
+    qualifies <= Timestamp::now().as_second()
 }
 
-/// The day a moment in seconds since the Unix epoch falls on, local: a wait
-/// is over as its last day begins.
-struct Day(i64);
-
-impl fmt::Display for Day {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        local(f, self.0, "%Y-%m-%d")
-    }
-}
-
-/// A moment in seconds since the Unix epoch, shown in local time to the
-/// minute.
+/// A moment in seconds since the Unix epoch, shown in local time as the
+/// minute by which it has come.
 struct Moment(i64);
 
 impl fmt::Display for Moment {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        local(f, self.0, "%Y-%m-%d %H:%M")
+        local(f, self.0.saturating_add(59), "%Y-%m-%d %H:%M")
     }
 }
 

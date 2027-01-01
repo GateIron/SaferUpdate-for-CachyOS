@@ -58,13 +58,11 @@ impl Action {
 }
 
 /// Asks polkit whether the sender of the call `header` heads may do `action`.
-/// It may ask the person for a password only when the call allows it, and says
-/// what for with `message`, if there is one, in place of the action's own.
+/// It may ask the person for a password only when the call allows it.
 pub async fn authorize(
     connection: &Connection,
     header: &Header<'_>,
     action: Action,
-    message: Option<&str>,
 ) -> Result<(), Error> {
     let sender = header
         .sender()
@@ -81,10 +79,7 @@ pub async fn authorize(
         .check_authorization(
             &Subject::bus_name(sender),
             action.id(),
-            message
-                .map(|message| ("polkit.message", message))
-                .into_iter()
-                .collect(),
+            HashMap::new(),
             u32::from(interactive) * ALLOW_USER_INTERACTION,
             "",
         )

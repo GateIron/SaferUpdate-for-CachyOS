@@ -98,7 +98,7 @@ QString describe(ServiceClient::Operation operation, const QDBusError &error)
         return i18nc("@info", "Another check or update is running. Try again once it ends.");
     }
     if (name == errorPrefix + u"Refused") {
-        return i18nc("@info %1 is why, as the service says it", "The update was refused before anything changed: %1", error.message());
+        return error.message();
     }
     if (name == errorPrefix + u"Failed") {
         return i18nc("@info %1 is what failed, as the service says it", "%1. The system journal says why: journalctl -u saferupdated", error.message());

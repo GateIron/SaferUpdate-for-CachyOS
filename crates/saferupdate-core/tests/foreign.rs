@@ -636,20 +636,17 @@ fn a_module_an_installed_kernel_lacks_is_built_and_holds_no_kernel() {
     let plan = machine("7.4-1", "7.5-1").plan_with(&rules, &mut Recorded::new());
     installs(&plan, "linux");
 
-    // The same build makes the tools. It is tried again on the next day, which
-    // began 20 minutes ago an hour east of UTC.
+    // The same build makes the tools. The next night's update tries it again,
+    // though less than a day after the last one failed.
     let machine = machine("7.4-1", "7.4-1").installed([pkg("r8168-tools", "8.054-1")]);
-    let by_the_day = rules
-        .clone()
-        .counting_days_in(jiff::tz::TimeZone::fixed(jiff::tz::offset(1)));
-    for (rules, builds) in [(rules, 0), (by_the_day, 2)] {
+    for (hours_ago, builds) in [(3, 0), (23, 2)] {
         let mut recorded = Recorded::new()
             .in_aur("r8168", "8.055-1", &[], &[])
             .in_aur("r8168-tools", "8.055-1", &[], &[])
             .based_on("r8168-tools", "r8168");
         let mut local = Local::default();
         let packages = &mut local.maintainers.packages;
-        packages.insert("r8168".to_owned(), failed_for("linux 7.4-1", 1, 3));
+        packages.insert("r8168".to_owned(), failed_for("linux 7.4-1", 1, hours_ago));
 
         let plan = machine.plan_settled(&rules, &mut recorded, &mut local);
 

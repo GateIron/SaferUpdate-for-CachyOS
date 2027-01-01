@@ -966,6 +966,7 @@ impl<'u> Run<'u> {
         }
         self.preflight(&config).map_err(Error::Refused)?;
         let (plan, parts) = loop {
+            let told = lock(&self.shared).errors.len();
             match self.install_what_starts(&config, &mut sources) {
                 Ok(installed) => break installed,
                 Err(error) => {
@@ -973,6 +974,8 @@ impl<'u> Run<'u> {
                     if !is_untouched || !self.drop_damaged(&config)? {
                         return Err(error);
                     }
+                    // What the failed try said is put right.
+                    lock(&self.shared).errors.truncate(told);
                 }
             }
         };

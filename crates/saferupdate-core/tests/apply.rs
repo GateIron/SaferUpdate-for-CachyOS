@@ -1016,6 +1016,7 @@ fn damage_each(
             [installed("tool", Some(&before), &now)],
             "{case}"
         );
+        assert_eq!(record.errors, Vec::<String>::new(), "{case}");
         assert!(!Kept::load(&kept).has(part, "2-1"), "{case}");
         assert!(!file.exists(), "{case}");
     }

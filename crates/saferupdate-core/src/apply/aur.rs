@@ -718,24 +718,6 @@ mod tests {
     }
 
     #[test]
-    fn servers_that_do_not_answer_are_asked_all_the_same() {
-        let dir = tempfile::tempdir().unwrap();
-        let (builder, _) = builder(&dir, Duration::from_secs(60), Cancel::new());
-        // One no one listens at, and more that say nothing than curl asks at
-        // once by itself.
-        let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let mut urls = vec!["https://127.0.0.1:1/a".to_owned()];
-        urls.resize(99, format!("https://{}/b", silent.local_addr().unwrap()));
-
-        let sizes = builder.ask_sizes(&urls).unwrap();
-
-        assert_eq!(sizes, [None; 99]);
-        silent.set_nonblocking(true).unwrap();
-        let asked = std::iter::from_fn(|| silent.accept().ok()).count();
-        assert_eq!(asked, 98, "none waits for another");
-    }
-
-    #[test]
     fn a_link_left_in_the_build_s_directory_is_replaced() {
         let dir = tempfile::tempdir().unwrap();
         let elsewhere = tempfile::tempdir().unwrap();
@@ -822,5 +804,27 @@ mod tests {
         assert_eq!(info.version(), "1:2.1-3");
         assert_eq!(info.keys, ["0123456789ABCDEF0123456789ABCDEF01234567"]);
         assert_eq!(Srcinfo::parse("pkgver = 2\npkgrel = 1\n").version(), "2-1");
+    }
+
+    mod tier2 {
+        use super::*;
+
+        #[test]
+        fn servers_that_do_not_answer_are_asked_all_the_same() {
+            let dir = tempfile::tempdir().unwrap();
+            let (builder, _) = builder(&dir, Duration::from_secs(60), Cancel::new());
+            // One no one listens at, and more that say nothing than curl asks at
+            // once by itself.
+            let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let mut urls = vec!["https://127.0.0.1:1/a".to_owned()];
+            urls.resize(99, format!("https://{}/b", silent.local_addr().unwrap()));
+
+            let sizes = builder.ask_sizes(&urls).unwrap();
+
+            assert_eq!(sizes, [None; 99]);
+            silent.set_nonblocking(true).unwrap();
+            let asked = std::iter::from_fn(|| silent.accept().ok()).count();
+            assert_eq!(asked, 98, "none waits for another");
+        }
     }
 }

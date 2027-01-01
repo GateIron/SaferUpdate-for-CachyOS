@@ -2530,6 +2530,14 @@ fn a_library_installs_only_with_every_program_built_for_it() {
                 );
             }
             assert_libraries_wait(&sandbox, (programs, builds), &record, &next);
+            if next
+                .package("foo")
+                .is_some_and(|foo| foo.status != Status::Install)
+            {
+                let reason = support::holds(&next, "utils");
+                assert_eq!(reason.waits_for(), Some("foo"), "{case}");
+                assert_eq!(next.conflicts(), [], "{case}");
+            }
             for ((name, links, _), how) in programs.iter().zip(*builds) {
                 let with_it = transaction_of(&sandbox, &format!("reinstalled {name}"));
                 assert_eq!(!with_it.is_empty(), goes.contains(name), "{case}");

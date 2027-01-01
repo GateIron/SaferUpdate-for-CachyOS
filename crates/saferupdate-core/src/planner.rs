@@ -1093,9 +1093,19 @@ impl<M: PackageManager> Planning<'_, '_, M> {
                 .map(|i| (i.name.as_str(), i.version.as_str())),
         );
         after.retain(|name, _| !resolution.removals.contains_key(*name));
+        let conflicts = &self.local.conflicts;
+        let offered = self.versions().collect();
         let mut waits = BTreeMap::new();
-        for conflict in self.local.conflicts.among(&after) {
-            for (package, reason) in conflict.sides() {
+        for conflict in conflicts.among(&after) {
+            let mut sides = conflict.sides().to_vec();
+            if let Some((new, old)) = conflicts.moved(conflict, &offered) {
+                let reason = HoldReason::DependsOnHeld {
+                    waits_for: old.to_owned(),
+                    dependency: old.to_owned(),
+                };
+                sides = vec![(new, reason)];
+            }
+            for (package, reason) in sides {
                 let cause = if resolution.additions.contains_key(package) {
                     package
                 } else {

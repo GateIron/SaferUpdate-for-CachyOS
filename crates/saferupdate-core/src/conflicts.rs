@@ -93,6 +93,32 @@ impl FileConflicts {
         })
     }
 
+    /// The one of `conflict` with a file that was the other's, and that other,
+    /// if the build `offered` of it has that no more.
+    pub(crate) fn moved<'c>(
+        &self,
+        conflict: &'c FileConflict,
+        offered: &BTreeMap<&str, &str>,
+    ) -> Option<(&'c str, &'c str)> {
+        let FileConflict {
+            package,
+            version,
+            with,
+            with_version,
+        } = conflict;
+        let (one, other) = ((package, version), (with, with_version));
+        let mut sides = [(one, other), (other, one)].into_iter();
+        let ((new, _), (old, _)) = sides.find(|((new, version), (old, old_version))| {
+            offered.get(old.as_str()).is_some_and(|&next| {
+                let both = BTreeMap::from([(new.as_str(), version.as_str()), (old, next)]);
+                next != *old_version
+                    && offered.get(new.as_str()) == Some(&version.as_str())
+                    && self.among(&both).next().is_none()
+            })
+        })?;
+        Some((new, old))
+    }
+
     /// Forgets those with a build that `may_be_installed`, asked by name and
     /// version, says never will be again.
     pub(crate) fn keep(&mut self, may_be_installed: impl Fn(&str, &str) -> bool) {

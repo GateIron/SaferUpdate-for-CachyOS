@@ -23,7 +23,10 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
-    container: archlinux:latest
+    # The install tests make files in /tmp that the container's overlayfs refuses.
+    container:
+      image: archlinux:latest
+      options: --tmpfs /tmp:exec
     timeout-minutes: 30
     # The runner's disk has little room beside the container: leave out what
     # only a later build or a debugger would read.

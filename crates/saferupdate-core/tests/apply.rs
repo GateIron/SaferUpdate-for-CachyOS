@@ -6,11 +6,13 @@
 //! sandboxed downloader.
 //!
 //! Installing takes root: those tests are ignored unless asked for, and fail
-//! outside a throwaway container. To run them, from the repository:
+//! outside a throwaway container, whose own file system cannot have the files
+//! that stand for hidden ones: `/tmp` has to be another. To run them, from the
+//! repository:
 //!
 //! ```sh
-//! podman run --rm -v "$PWD":/src:ro,Z -w /src -e CARGO_TARGET_DIR=/tmp/target \
-//!     archlinux:latest sh -c 'pacman -Syu --noconfirm --needed base-devel rust \
+//! podman run --rm --tmpfs /tmp:exec -v "$PWD":/src:ro,Z -w /src \
+//!     -e CARGO_TARGET_DIR=/target archlinux:latest sh -c 'pacman -Syu --noconfirm --needed base-devel rust \
 //!     && cargo test --locked --test apply -- --include-ignored'
 //! ```
 

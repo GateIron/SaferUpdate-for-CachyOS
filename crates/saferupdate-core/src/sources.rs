@@ -424,6 +424,11 @@ pub struct FailedBuild {
 /// early enough for that night's update when the one before ran by evening.
 const AHEAD_OF_THE_DAY: i64 = 18 * 3_600;
 
+/// Whether `at` is another day's try than `before`, which may have run late.
+pub(crate) const fn is_another_day(before: i64, at: i64) -> bool {
+    at.saturating_sub(before) >= AHEAD_OF_THE_DAY
+}
+
 impl FailedBuild {
     /// When it is tried again, as of `now`: the next night, as what it could
     /// not download may be there by then, and after that each week.
@@ -437,7 +442,7 @@ impl FailedBuild {
     /// Its `times` once it has failed again `at`: a person's own update the
     /// day after a night's does not bring the week on.
     pub(crate) fn times_by(&self, at: i64) -> u32 {
-        let another_day = at.saturating_sub(self.at) >= AHEAD_OF_THE_DAY;
+        let another_day = is_another_day(self.at, at);
         self.times.saturating_add(u32::from(another_day)).max(1)
     }
 }

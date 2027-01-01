@@ -20,6 +20,7 @@ use saferupdate_core::planner::{ChosenRemoval, Pick};
 use saferupdate_core::record::{Held, LastRun, Outcome};
 use saferupdate_core::rules::{self, Rules, Wait, WaitFor};
 use saferupdate_core::sources::Acknowledged;
+use saferupdate_core::unplanned;
 use saferupdate_core::web::Web;
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -35,9 +36,11 @@ use zbus::object_server::SignalEmitter;
 use zbus::{Connection, interface};
 
 /// The longest the scheduled update waits for a check to end.
-/// How old the plan kept is once three nights in a row could make none.
-const NO_PLAN_FOR: Duration = Duration::from_secs(60 * 60 * 60);
 const CHECK_ENDS_WITHIN: Duration = Duration::from_secs(30 * 60);
+
+/// On how many days no plan could be made before a person is told: one without
+/// a network is no trouble.
+const DAYS_UNPLANNED: u32 = 3;
 
 pub struct Settings {
     pub target: Target,
@@ -649,22 +652,21 @@ impl Service {
         Error::Refused(why)
     }
 
-    /// Records that no plan could be made, for `error`, once none could for
-    /// so long that it is no passing trouble.
+    /// Counts a failure to plan, for `error`, and records it once it is no
+    /// passing trouble.
     async fn note_no_plan(&self, error: &Error, emitter: &SignalEmitter<'_>) {
         let now = now();
-        let since = Plan::read(&self.settings.target.plan()).map(|plan| plan.created());
-        let lasted = since.map(|since| Duration::from_secs(now.saturating_sub(since)));
-        let why = match lasted {
-            Ok(lasted) if lasted < NO_PLAN_FOR => return,
-            Ok(lasted) => {
-                let days = (lasted.as_secs() + 43_200) / 86_400;
-                format!("Checking for updates has failed for {days} days: {error}")
+        let path = self.settings.target.unplanned();
+        let at = i64::try_from(now).unwrap_or(i64::MAX);
+        match blocking::unblock(move || unplanned::count(&path, at)).await {
+            Ok(days) if days < DAYS_UNPLANNED => {}
+            Ok(days) => {
+                let why = format!("Checking for updates has failed on {days} days: {error}");
+                let record = LastRun::unplanned(now, why);
+                self.keep_record(record, emitter).await;
             }
-            Err(_) => format!("Checking for updates failed: {error}"),
-        };
-        self.keep_record(LastRun::unplanned(now, why), emitter)
-            .await;
+            Err(error) => eprintln!("cannot count the failures to plan: {error}"),
+        }
     }
 
     async fn keep_record(&self, record: LastRun, emitter: &SignalEmitter<'_>) {
@@ -769,19 +771,26 @@ impl Service {
             })
             .await
             .map_err(Error::from);
-        if let Err(error) = &planned
-            && !matches!(error, Error::Cancelled)
-        {
-            self.note_no_plan(error, emitter).await;
+        let path = self.settings.target.plan();
+        let planned = planned.and_then(|plan| {
+            let kept = plan.write(&path).map_err(|error| {
+                Error::failed(
+                    "cannot keep the plan",
+                    format!("{}: {error}", path.display()),
+                )
+            });
+            kept.map(|()| plan)
+        });
+        match &planned {
+            Ok(_) => {
+                if let Err(error) = unplanned::clear(&self.settings.target.unplanned()) {
+                    eprintln!("cannot clear the count of failures to plan: {error}");
+                }
+            }
+            Err(Error::Cancelled) => {}
+            Err(error) => self.note_no_plan(error, emitter).await,
         }
         let plan = planned?;
-        let path = self.settings.target.plan();
-        plan.write(&path).map_err(|error| {
-            Error::failed(
-                "cannot keep the plan",
-                format!("{}: {error}", path.display()),
-            )
-        })?;
         self.plan_invalidate(emitter).await?;
         Ok(plan)
     }

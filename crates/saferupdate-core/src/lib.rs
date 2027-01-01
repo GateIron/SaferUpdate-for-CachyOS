@@ -27,6 +27,7 @@ pub mod planner;
 pub mod record;
 pub mod rules;
 pub mod sources;
+pub mod unplanned;
 pub mod web;
 
 pub use error::Error;

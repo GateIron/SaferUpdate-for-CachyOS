@@ -861,22 +861,30 @@ fn the_third_night_without_a_plan_is_recorded_as_a_failure() {
     service.check().unwrap();
     let conf = &sandbox.target.pacman_conf;
     let gone = "\n[gone]\nSigLevel = Never\nServer = file:///nowhere\n";
-    fs::write(conf, fs::read_to_string(conf).unwrap() + gone).unwrap();
-    let path = sandbox.target.plan();
-    let mut plan: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    let checked = plan["created"].as_u64().unwrap();
+    let as_it_was = fs::read_to_string(conf).unwrap();
+    fs::write(conf, format!("{as_it_was}{gone}")).unwrap();
+    let path = sandbox.target.unplanned();
+    let a_day_passes = || {
+        let mut count: serde_json::Value =
+            serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        count["at"] = (count["at"].as_i64().unwrap() - 86_400).into();
+        fs::write(&path, count.to_string()).unwrap();
+    };
 
-    for (nights, is_told) in [(2, false), (3, true)] {
-        plan["created"] = (checked - nights * 86_400).into();
-        fs::write(&path, plan.to_string()).unwrap();
+    for night in 1..=3 {
         service.run_schedule().unwrap_err();
-
+        service.check().unwrap_err();
         let run = service.last_run().unwrap();
-        assert_eq!(!run.is_empty(), is_told, "{nights} nights: {run}");
+        assert_eq!(!run.is_empty(), night == 3, "night {night}: {run}");
+        a_day_passes();
     }
     let run: LastRun = serde_json::from_str(&service.last_run().unwrap()).unwrap();
     assert_eq!(run.outcome, Outcome::Failed);
-    assert!(run.errors[0].contains("for 3 days"), "{:?}", run.errors);
+    assert!(run.errors[0].contains("on 3 days"), "{:?}", run.errors);
+
+    fs::write(conf, as_it_was).unwrap();
+    service.check().unwrap();
+    assert!(!path.exists());
 }
 
 #[test]

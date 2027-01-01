@@ -8,7 +8,7 @@
 
 use super::graph::{Build, Graph};
 use super::{Rules, foreign};
-use crate::plan::{ForeignUpdate, HoldReason, Set};
+use crate::plan::{Dependents, ForeignUpdate, HoldReason, Rebuild, Set};
 use crate::planner::Relations;
 use alpm::{Dep, Depend};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -198,8 +198,8 @@ pub(crate) fn needs(graph: &Graph<'_>, updates: &[ForeignUpdate], new: NewFor<'_
                 add(&update.name, needed);
             }
         }
-        let built_for = update.rebuild.as_ref().and_then(|r| r.built_for());
-        if let Some(package) = built_for.filter(|package| graph.offers(package)) {
+        let built_for = update.rebuilds().filter_map(Rebuild::built_for);
+        for package in built_for.filter(|package| graph.offers(package)) {
             add(package, &update.name);
             if update.installed() == Some(&update.version) {
                 add(&update.name, package);
@@ -209,24 +209,93 @@ pub(crate) fn needs(graph: &Graph<'_>, updates: &[ForeignUpdate], new: NewFor<'_
     needs
 }
 
-/// The updates `names`, and those that need any of them.
-pub(crate) fn needing(
-    graph: &Graph<'_>,
-    updates: &[ForeignUpdate],
-    names: &BTreeSet<&str>,
-    new: NewFor<'_>,
+/// The updates that need any of `names`, by `needs`, and those themselves.
+pub(crate) fn needing<'n>(
+    names: impl IntoIterator<Item = &'n str>,
+    needs: &'n Needs,
 ) -> BTreeSet<String> {
-    if names.is_empty() {
-        return BTreeSet::new();
+    let mut needed_by: HashMap<&str, Vec<&str>> = HashMap::new();
+    for (name, needed) in needs {
+        for other in needed {
+            needed_by.entry(other).or_default().push(name);
+        }
     }
-    let needs = needs(graph, updates, new);
-    let needing = needs
-        .keys()
-        .filter(|name| !reached_from(name, &needs).is_disjoint(names));
-    needing
-        .cloned()
-        .chain(names.iter().map(|&name| name.to_owned()))
-        .collect()
+    let mut needing: BTreeSet<&str> = names.into_iter().collect();
+    let mut queue: Vec<&str> = needing.iter().copied().collect();
+    while let Some(name) = queue.pop() {
+        for &other in needed_by.get(name).into_iter().flatten() {
+            if needing.insert(other) {
+                queue.push(other);
+            }
+        }
+    }
+    needing.into_iter().map(str::to_owned).collect()
+}
+
+/// What installs only with the programs among the `building` updates that are
+/// built again for it, by `needs`, what that is built or released with, and
+/// what needs any of it. What shares anything is one. `is_urgent` says whether
+/// a library or language installs all the same: never with a kernel, which
+/// would lack its module.
+pub(crate) fn dependents(
+    graph: &Graph<'_>,
+    building: &[ForeignUpdate],
+    rules: &Rules,
+    needs: &Needs,
+    is_urgent: impl Fn(&str) -> bool,
+) -> Vec<Dependents> {
+    let together = together(graph, rules, needs);
+    let mut all: Vec<Dependents> = Vec::new();
+    for program in building {
+        let built_for: Vec<&str> = program
+            .rebuilds()
+            .filter_map(Rebuild::built_for)
+            .filter(|package| graph.offers(package))
+            .collect();
+        if built_for.is_empty() {
+            continue;
+        }
+        let needed = reached_from(&program.name, needs);
+        let needed: BTreeSet<&str> = building
+            .iter()
+            .filter(|update| needed.contains(update.name.as_str()))
+            .map(|update| update.base.as_str())
+            .collect();
+        let mut dependents = Dependents {
+            urgent: built_for.iter().any(|package| is_urgent(package)),
+            packages: needing(built_for, &together),
+            // One build makes all that is of one source.
+            programs: building
+                .iter()
+                .filter(|update| needed.contains(update.base.as_str()))
+                .map(|update| update.name.clone())
+                .collect(),
+        };
+        let (shared, apart) = all.into_iter().partition(|other| {
+            !other.packages.is_disjoint(&dependents.packages)
+                || !other.programs.is_disjoint(&dependents.programs)
+        });
+        all = apart;
+        for Dependents {
+            packages,
+            programs,
+            urgent,
+        } in shared
+        {
+            dependents.packages.extend(packages);
+            dependents.programs.extend(programs);
+            dependents.urgent |= urgent;
+        }
+        all.push(dependents);
+    }
+    for dependents in &mut all {
+        let mut programs = building
+            .iter()
+            .filter(|update| dependents.programs.contains(&update.name));
+        let has_module = programs.any(|program| program.rebuilds().any(|r| r.kernel().is_some()));
+        dependents.urgent &= !has_module;
+    }
+    all
 }
 
 /// The updates each is built on, by name, but for those that wait in `waits`:
@@ -273,35 +342,8 @@ pub(crate) fn sets(
         .map(|node| (node.name(), node.base()))
         .chain(updates.iter().map(|u| (u.name.as_str(), u.base.as_str())))
         .collect();
-    let groups: BTreeMap<&str, Vec<&str>> = graph
-        .nodes()
-        .map(|node| {
-            let groups = node.offer().relations.groups.iter().map(String::as_str);
-            let released = groups.filter(|group| rules.is_release_group(group));
-            (node.name(), released.collect())
-        })
-        .collect();
-    let mut together = needs.clone();
-    let mut tie = |key: String, name: &str, first: &mut HashMap<String, String>| {
-        let first = first.entry(key).or_insert_with(|| name.to_owned());
-        if first != name {
-            together
-                .entry(name.to_owned())
-                .or_default()
-                .insert(first.clone());
-            together
-                .entry(first.clone())
-                .or_default()
-                .insert(name.to_owned());
-        }
-    };
-    let mut first = HashMap::new();
-    for node in graph.nodes() {
-        tie(format!("source {}", node.base()), node.name(), &mut first);
-        for group in &groups[node.name()] {
-            tie(format!("group {group}"), node.name(), &mut first);
-        }
-    }
+    let groups = release_groups(graph, rules);
+    let together = together(graph, rules, needs);
     let reached: BTreeMap<&str, BTreeSet<&str>> = together
         .keys()
         .map(|name| (name.as_str(), reached_from(name, &together)))
@@ -326,6 +368,46 @@ pub(crate) fn sets(
         }
     }
     sets
+}
+
+/// What each update needs of the others, those it is built from the same source
+/// as or released together with among them.
+fn together(graph: &Graph<'_>, rules: &Rules, needs: &Needs) -> Needs {
+    let groups = release_groups(graph, rules);
+    let mut together = needs.clone();
+    let mut tie = |key: String, name: &str, first: &mut HashMap<String, String>| {
+        let first = first.entry(key).or_insert_with(|| name.to_owned());
+        if first != name {
+            together
+                .entry(name.to_owned())
+                .or_default()
+                .insert(first.clone());
+            together
+                .entry(first.clone())
+                .or_default()
+                .insert(name.to_owned());
+        }
+    };
+    let mut first = HashMap::new();
+    for node in graph.nodes() {
+        tie(format!("source {}", node.base()), node.name(), &mut first);
+        for group in &groups[node.name()] {
+            tie(format!("group {group}"), node.name(), &mut first);
+        }
+    }
+    together
+}
+
+/// The groups each update is released in.
+fn release_groups<'g>(graph: &'g Graph<'_>, rules: &Rules) -> BTreeMap<&'g str, Vec<&'g str>> {
+    graph
+        .nodes()
+        .map(|node| {
+            let groups = node.offer().relations.groups.iter().map(String::as_str);
+            let released = groups.filter(|group| rules.is_release_group(group));
+            (node.name(), released.collect())
+        })
+        .collect()
 }
 
 /// `start` and everything it needs, and what that needs.

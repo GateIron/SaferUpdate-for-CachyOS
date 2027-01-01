@@ -16,7 +16,7 @@
 
 use crate::Error;
 use crate::apply::Cancel;
-use crate::apply::kernel::KernelTree;
+use crate::apply::tree::Tree;
 use crate::foreign::is_component;
 use crate::plan::{ForeignUpdate, HoldReason, Missing};
 use crate::rules::BuildLimits;
@@ -159,7 +159,7 @@ impl Builder {
     /// `planned`, by name and version, keeping what was said in `log`. What
     /// changed since the commit `last`, or the whole build without one, goes
     /// to `changes`, read from the clone before any of the build's own code
-    /// runs. With a `tree`, the build finds a kernel not installed yet. Just
+    /// runs. With a `tree`, the build finds what is not installed yet. Just
     /// after the clone, `recheck` says why it must wait, if the AUR has changed
     /// since the plan.
     #[expect(clippy::too_many_arguments, reason = "each is one thing a build needs")]
@@ -170,7 +170,7 @@ impl Builder {
         last: Option<&str>,
         changes: &Path,
         log: &Path,
-        tree: Option<&KernelTree>,
+        tree: Option<&Tree>,
         recheck: &mut dyn FnMut() -> Option<HoldReason>,
     ) -> Result<Build, Error> {
         let failed = |source| Error::Build {
@@ -189,7 +189,7 @@ impl Builder {
             .open(log)
             .map_err(failed)?;
         let place = Place {
-            mounts: tree.map(KernelTree::mounts).unwrap_or_default(),
+            mounts: tree.map(Tree::mounts).unwrap_or_default(),
             ..self.prepare(&update.base).map_err(failed)?
         };
         let url = format!("{}/{}.git", self.git, update.base);
@@ -250,7 +250,7 @@ impl Builder {
         }
         let mut args = vec!["--noconfirm", "--nocolor", "--noprogressbar"];
         if tree.is_some() {
-            // pacman does not know of the kernel's headers yet.
+            // pacman does not know of what the tree has.
             args.push("--nodeps");
         }
         self.run(&place, &place.repo, MAKEPKG, &args, &output)

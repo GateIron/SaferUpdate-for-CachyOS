@@ -343,7 +343,10 @@ QString Holds::describe(const QString &name, const QJsonObject &reason, bool awa
         return i18nc("@info why a kernel waits; %1 is a package", "Held until %1 can be built for this kernel.", text(reason, u"waits_for"));
     }
     if (kind == u"build_failed") {
-        return note(i18nc("@info why a package waits", "Held because it could not be built for the new kernel."),
+        const QString builtFor = text(reason, u"built_for");
+        return note(builtFor.isEmpty()
+                        ? i18nc("@info why a package waits", "Held because it could not be built for the new kernel.")
+                        : i18nc("@info why a package waits; %1 is a package", "Held because it could not be built for the new %1.", builtFor),
                     end(reason, u"again") <= QDateTime::currentDateTime()
                         ? i18nc("@info", "Trying again at the next check.")
                         : i18nc("@info %1 is a date and time", "Trying again %1.", endTime(reason, u"again")));

@@ -1741,6 +1741,39 @@ fn assert_follows_schema(plan: &Plan) {
     );
 }
 
+/// A program that links each of `libraries` by its soname of this `version`,
+/// `libfoo.so.1` for `foo` and 1, and the files of those, in order.
+pub fn program_linking(libraries: &[&str], version: u32) -> (Vec<u8>, Vec<Vec<u8>>) {
+    let dir = tempfile::tempdir().unwrap();
+    let cc = |args: &[&str]| {
+        let status = std::process::Command::new("cc")
+            .args(args)
+            .current_dir(dir.path())
+            .status()
+            .expect("a C compiler");
+        assert!(status.success(), "cc {args:?}");
+    };
+    let read = |file: &str| fs::read(dir.path().join(file)).unwrap();
+    let mut program = vec!["-o".to_owned(), "app".to_owned(), "app.c".to_owned()];
+    let (mut declared, mut called) = (String::new(), String::new());
+    let mut built = Vec::new();
+    for name in libraries {
+        let (source, file) = (format!("{name}.c"), format!("lib{name}.so.{version}"));
+        let text = format!("int {name}(void) {{ return 1; }}\n");
+        fs::write(dir.path().join(&source), text).unwrap();
+        let soname = format!("-Wl,-soname,{file}");
+        cc(&["-shared", "-fPIC", &soname, "-o", &file, &source]);
+        declared += &["int ", name, "(void);\n"].concat();
+        called += &[" + ", name, "()"].concat();
+        built.push(read(&file));
+        program.push(format!("./{file}"));
+    }
+    let text = format!("{declared}int main(void) {{ return 0{called}; }}\n");
+    fs::write(dir.path().join("app.c"), text).unwrap();
+    cc(&program.iter().map(String::as_str).collect::<Vec<_>>());
+    (read("app"), built)
+}
+
 pub fn names(names: &[&str]) -> Vec<String> {
     names.iter().map(|&name| name.to_owned()).collect()
 }

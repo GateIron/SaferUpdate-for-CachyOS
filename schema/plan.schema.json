@@ -847,13 +847,20 @@
           ]
         },
         {
-          "description": "It could not be built for the kernel it has a module for.",
+          "description": "It could not be built for the kernel it has a module for, or for the new build of a library or a language.",
           "type": "object",
           "properties": {
             "again": {
               "description": "When it is tried again, in seconds since the Unix epoch.",
               "type": "integer",
               "format": "int64"
+            },
+            "built_for": {
+              "description": "The library's or language's package, or none for a kernel.",
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "kind": {
               "type": "string",

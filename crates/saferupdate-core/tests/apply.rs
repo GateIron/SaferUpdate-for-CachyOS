@@ -2267,11 +2267,181 @@ fn a_module_an_installed_kernel_lacks_installs_only_if_it_is_for_it() {
         assert_eq!(record.outcome, Outcome::NothingToInstall, "{record:#?}");
         assert_eq!(record.errors, [""; 0]);
         let held = record.held.iter().find(|held| held.name == "r8168");
-        let HoldReason::BuildFailed { again } = held.unwrap().reason else {
+        let HoldReason::BuildFailed { again, .. } = held.unwrap().reason else {
             panic!("{held:?}");
         };
         let until_that_night = 7 * 86_400 - 18 * 3_600;
         assert!((again - until_that_night).abs_diff(record.finished.try_into().unwrap()) < 60);
+    }
+}
+
+/// A program from the AUR: its name, the libraries it links, and what its
+/// PKGBUILD has before the function that packages it.
+type Program = (&'static str, &'static [&'static str], &'static str);
+
+/// Libraries `foo` and `bar`, whose second versions drop their sonames,
+/// `viewer`, whose builds each link the `foo` of their version and do not say
+/// so, and `editor`, which has an update too, with `programs` that need the
+/// first versions. Each builds to link the second: its PKGBUILD installs what is at
+/// `$files/new`. At `$files/old` is the program installed.
+fn library_sandbox(programs: &[Program]) -> (Sandbox, tempfile::TempDir) {
+    let all = |version: u32| {
+        let full = format!("{version}-1");
+        let (_, files) = support::program_linking(&["foo", "bar"], version);
+        let (viewer, _) = support::program_linking(&["foo"], version);
+        let library = |name: &str, file: &Vec<u8>| {
+            let soname = format!("lib{name}.so");
+            pkg(name, &full)
+                .provides(&format!("{soname}={version}-64"))
+                .file(&format!("usr/lib/{soname}.{version}"), file.clone())
+        };
+        let glibc = pkg("glibc", "1-1").file("usr/lib/libc.so.6", Vec::new());
+        [
+            library("foo", &files[0]),
+            library("bar", &files[1]),
+            pkg("viewer", &full).file("usr/bin/viewer", viewer),
+            pkg("editor", &full),
+            glibc,
+        ]
+    };
+    let mut sandbox = Machine::new()
+        .installed(all(1))
+        .installed(programs.iter().map(|(name, libraries, _)| {
+            let program = pkg(name, "1-1").file(&format!("usr/bin/{name}"), Vec::new());
+            let needs = libraries
+                .iter()
+                .map(|library| format!("lib{library}.so=1-64"));
+            needs.fold(program, |program, need| program.depends(&need))
+        }))
+        .repo("core", all(1))
+        .mirror("core", all(2))
+        .sandbox(&[None], &[]);
+    build_account(&sandbox);
+    let aur = empty_aur(&mut sandbox);
+    let bin = sandbox.root().join("usr/bin");
+    let lib = sandbox.root().join("usr/lib");
+    fs::create_dir_all(&bin).unwrap();
+    fs::create_dir_all(&lib).unwrap();
+    fs::write(bin.join("viewer"), support::program_linking(&["foo"], 1).0).unwrap();
+    let (_, files) = support::program_linking(&["foo", "bar"], 1);
+    fs::write(lib.join("libfoo.so.1"), &files[0]).unwrap();
+    fs::write(lib.join("libbar.so.1"), &files[1]).unwrap();
+    for (name, libraries, before) in programs {
+        let (old, _) = support::program_linking(libraries, 1);
+        fs::write(bin.join(name), &old).unwrap();
+        let files = aur.path().join(format!("{name}-files"));
+        fs::create_dir(&files).unwrap();
+        fs::write(files.join("old"), old).unwrap();
+        fs::write(files.join("new"), support::program_linking(libraries, 2).0).unwrap();
+        let rest = format!(
+            "files={}\n{before}package() {{ install -Dm755 $files/new \"$pkgdir/usr/bin/{name}\"; }}\n",
+            files.display()
+        );
+        in_local_aur_with(aur.path(), name, "1-1", "1-1", &rest);
+    }
+    (sandbox, aur)
+}
+
+fn programs_in_aur() -> Recorded {
+    Recorded::new()
+        .in_aur("app", "1-1", &[], &[])
+        .in_aur("tool", "1-1", &[], &[])
+}
+
+/// What the transaction that had `event` in pacman's log did.
+fn transaction_of(sandbox: &Sandbox, event: &str) -> Vec<String> {
+    let log = sandbox.alpm_log();
+    let transactions = log.split(|line| line.starts_with("transaction started"));
+    let mut with_it = transactions.filter(|lines| lines.iter().any(|line| line.starts_with(event)));
+    with_it.next().unwrap_or_default().to_vec()
+}
+
+/// A library and the programs from the AUR that link it install together, once
+/// each is built for the new one, or stay as they were; what has nothing to do
+/// with them installs. A library that fixes a flaw under attack installs all
+/// the same, with what was built.
+#[test]
+#[ignore = "installs packages: root in a throwaway container only"]
+fn a_library_installs_only_with_every_program_built_for_it() {
+    const FAILS: &str = "build() { false; }\n";
+    const FULL: &str = "build() { echo full > /dev/full; }\n";
+    const OTHER_VERSION: &str = "pkgver() { echo 9; }\n";
+    const LINKS_OLD: &str = "install() { command install \"${@/%new/old}\"; }\n";
+    let _serial = installing();
+    let rules = Rules::default();
+    let of_foo = |before| ("app", &["foo"][..], before);
+    let of_both = ("app", &["foo", "bar"][..], "");
+    let failing = |library| ("tool", library, FAILS);
+    let foo = &["foo"][..];
+    let bar = &["bar"][..];
+    // By what is under attack, and what installs.
+    for (programs, attacked, goes) in [
+        (vec![of_foo("")], "", &["foo", "bar", "app"][..]),
+        (vec![of_foo(FAILS)], "", bar),
+        (vec![of_foo(FULL)], "", bar),
+        (vec![of_foo(OTHER_VERSION)], "", bar),
+        (vec![of_foo(LINKS_OLD)], "", bar),
+        (vec![of_foo(""), failing(foo)], "", bar),
+        (vec![of_foo(""), failing(bar)], "", &["foo", "app"]),
+        (vec![of_both, failing(bar)], "", &[]),
+        (vec![of_foo(FAILS)], "foo", &["foo", "bar"]),
+        (
+            vec![of_foo(""), failing(foo)],
+            "foo",
+            &["foo", "bar", "app"],
+        ),
+    ] {
+        let (sandbox, _aur) = library_sandbox(&programs);
+        let recorded = || programs_in_aur().flaw("CVE-2026-1", true, attacked, "1-1", "2-1");
+
+        let record = update(&sandbox, &rules).run(recorded().sources());
+
+        let case = format!("{programs:?}, {attacked} under attack: {record:#?}");
+        assert_follows_schema(&record);
+        let all_built = programs.iter().all(|(name, ..)| goes.contains(name));
+        let outcome = if all_built {
+            Outcome::Installed
+        } else {
+            Outcome::Failed
+        };
+        assert_eq!(record.outcome, outcome, "{case}");
+        assert_eq!(
+            sandbox.installed("editor").as_deref(),
+            Some("2-1"),
+            "{case}"
+        );
+        let next = update(&sandbox, &rules).plan(recorded().sources()).unwrap();
+        assert_eq!(
+            sandbox.installed("viewer"),
+            sandbox.installed("foo"),
+            "{case}"
+        );
+        for library in ["foo", "bar"] {
+            let is_new = sandbox.installed(library).as_deref() == Some("2-1");
+            assert_eq!(is_new, goes.contains(&library), "{library}, {case}");
+            if is_new {
+                continue;
+            }
+            let held = record.held.iter().find(|held| held.name == library);
+            let reason = &held.unwrap().reason;
+            assert!(matches!(reason, HoldReason::NeededByHeld { .. }), "{case}");
+            // One that waited only for the other can go without it next.
+            let is_failed = |(_, libraries, before): &Program| {
+                !before.is_empty() && libraries.contains(&library)
+            };
+            if programs.iter().any(is_failed) {
+                assert_eq!(support::holds(&next, library), reason, "{case}");
+            } else {
+                support::installs(&next, library);
+            }
+        }
+        for (name, ..) in &programs {
+            let with_it = transaction_of(&sandbox, &format!("reinstalled {name}"));
+            assert_eq!(!with_it.is_empty(), goes.contains(name), "{case}");
+            let foo = with_it.iter().any(|line| line.starts_with("upgraded foo"));
+            assert!(with_it.is_empty() || foo, "{with_it:#?}, {case}");
+        }
+        assert!(!sandbox.target.state_dir.join("tree").exists(), "{case}");
     }
 }
 
@@ -2501,6 +2671,9 @@ const CUT_AUR: &str = "SAFERUPDATE_TEST_CUT_AUR";
 /// Set there when that process finishes a run cut short rather than updates.
 const CUT_FINISHING: &str = "SAFERUPDATE_TEST_CUT_FINISHING";
 
+/// For [`CUT_AT`]: as what was built for a library starts to install with it.
+const BUILT: &str = "what was built";
+
 /// Kills the process running it, the run, the first time only.
 const CUT: &str = "[ -e /cut ] || { echo > /cut; kill -9 $PPID; }";
 
@@ -2557,6 +2730,13 @@ fn cut_short(sandbox: &Sandbox, at: Option<&str>) {
 
 /// As [`cut_short`], or `finishing` a run cut short.
 fn cut_short_in(sandbox: &Sandbox, at: Option<&str>, finishing: bool) {
+    killed(sandbox, at, finishing);
+    assert!(sandbox.path("state/installing.json").exists());
+    assert!(sandbox.db().join("db.lck").exists());
+}
+
+/// As [`cut_short_in`], whatever the run had begun.
+fn killed(sandbox: &Sandbox, at: Option<&str>, finishing: bool) {
     use std::os::unix::process::ExitStatusExt;
     let mut child = Command::new(std::env::current_exe().unwrap());
     if finishing {
@@ -2581,8 +2761,6 @@ fn cut_short_in(sandbox: &Sandbox, at: Option<&str>, finishing: bool) {
         Some(9),
         "the run was to be killed: {status}"
     );
-    assert!(sandbox.path("state/installing.json").exists());
-    assert!(sandbox.db().join("db.lck").exists());
 }
 
 /// Not a test of its own: what [`cut_short`] runs in its own process.
@@ -2595,8 +2773,13 @@ fn cut_short_run() {
     let at = std::env::var(CUT_AT).unwrap_or_default();
     let (sender, progress) = mpsc::channel();
     thread::spawn(move || {
+        let mut has_built = false;
         for event in progress {
-            if matches!(&event, Progress::Package { name, .. } if *name == at) {
+            has_built |= matches!(event, Progress::Step(Step::Building));
+            let installs_built = has_built && matches!(event, Progress::Step(Step::Installing));
+            if matches!(&event, Progress::Package { name, .. } if *name == at)
+                || at == BUILT && installs_built
+            {
                 let _ = rustix::process::kill_process(
                     rustix::process::getpid(),
                     rustix::process::Signal::KILL,
@@ -2608,7 +2791,7 @@ fn cut_short_run() {
     let mut target = support::target_in(Path::new(&dir));
     target.aur_git = std::env::var(CUT_AUR).ok();
     let mut recorded = match target.aur_git {
-        Some(_) => modules_in_aur(),
+        Some(_) => modules_in_aur().in_aur("app", "1-1", &[], &[]),
         None => Recorded::new(),
     };
     let update = Update::new(target, &rules).with_progress(sender);
@@ -2618,6 +2801,61 @@ fn cut_short_run() {
         Some(update.run(recorded.sources()))
     };
     panic!("the run was to be cut short, and ended: {record:#?}");
+}
+
+#[test]
+#[ignore = "installs packages: root in a throwaway container only"]
+fn a_library_a_run_could_not_finish_installs_with_the_next() {
+    let _serial = installing();
+    let rules = Rules::default();
+    // Cut short ends with no record.
+    for ended in [Some(Outcome::Cancelled), Some(Outcome::Failed), None] {
+        // The first build goes on until it is stopped.
+        let before = if ended == Some(Outcome::Cancelled) {
+            "build() { [ -e $files/stopped ] || sleep 60; }\n"
+        } else {
+            ""
+        };
+        let (sandbox, aur) = library_sandbox(&[("app", &["foo"], before)]);
+        if let Some(outcome) = ended {
+            let (sender, progress) = mpsc::channel();
+            let update = update(&sandbox, &rules).with_progress(sender);
+            let cancel = update.cancel();
+            let library = sandbox.path("cache/foo-2-1-any.pkg.tar.zst");
+            let watcher = thread::spawn(move || {
+                for event in progress {
+                    if !matches!(event, Progress::Step(Step::Building)) {
+                        continue;
+                    }
+                    if outcome == Outcome::Failed {
+                        Damage::Bytes.of(&library);
+                    } else {
+                        thread::sleep(Duration::from_secs(3));
+                        cancel.request();
+                    }
+                }
+            });
+            let record = update.run(programs_in_aur().sources());
+            drop(update);
+            watcher.join().unwrap();
+            assert_eq!(record.outcome, outcome, "{record:#?}");
+        } else {
+            killed(&sandbox, Some(BUILT), false);
+        }
+        fs::write(aur.path().join("app-files/stopped"), "").unwrap();
+        assert_eq!(sandbox.installed("editor").as_deref(), Some("2-1"));
+        assert_eq!(sandbox.installed("foo").as_deref(), Some("1-1"));
+        assert_eq!(transaction_of(&sandbox, "reinstalled app").len(), 0);
+        let tree = sandbox.target.state_dir.join("tree");
+        fs::create_dir_all(tree.join("usr")).unwrap();
+
+        let record = update(&sandbox, &rules).run(programs_in_aur().sources());
+
+        assert_eq!(record.outcome, Outcome::Installed, "{record:#?}");
+        assert_eq!(sandbox.installed("foo").as_deref(), Some("2-1"));
+        assert_ne!(transaction_of(&sandbox, "reinstalled app").len(), 0);
+        assert!(!tree.exists());
+    }
 }
 
 fn finish(sandbox: &Sandbox) -> LastRun {
@@ -2648,7 +2886,10 @@ fn a_run_finished_after_a_cut_keeps_nothing_only_building_needed() {
             ),
         );
         cut_short(&sandbox, None);
-        assert!(sandbox.installed("linux-headers").is_some());
+        // What is built before its kernel installs is built without them
+        // installed.
+        let headers = sandbox.installed("linux-headers");
+        assert_eq!(headers.is_some(), installed == "2-1");
 
         let record = finish(&sandbox);
 

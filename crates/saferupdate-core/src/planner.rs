@@ -24,9 +24,10 @@ use crate::kept::{Kept as KeptBuilds, KeptBuild};
 use crate::learned::{Learned, LearnedNeed};
 use crate::offered::FirstOffered;
 use crate::plan::{
-    ArchivedBuild, ArchivedEntry, Change, ConflictChoice, ForeignEntry, ForeignUpdate, HoldReason,
-    InTheWay, KeptFor, Need, Notice, PackageConflict, PendingUpgrade, Picking, Plan, PlanEntry,
-    Provider, Rebuild, Removal, Set, Status, Upcoming, WouldRemove,
+    ArchivedBuild, ArchivedEntry, Change, ConflictChoice, Dependents, DroppedSoname, ForeignEntry,
+    ForeignUpdate, HoldReason, InTheWay, KeptFor, Need, Notice, Origin, PackageConflict,
+    PendingUpgrade, Picking, Plan, PlanEntry, Provider, Rebuild, Removal, Set, Status, Upcoming,
+    WouldRemove,
 };
 use crate::record::Held;
 use crate::rules::{self, Deciding, Decisions, Graph, Needs, Rules, Ties};
@@ -450,8 +451,10 @@ pub fn plan(
         found: &found,
         news: &news,
         now,
+        fixes: BTreeMap::new(),
         at_most: None,
     };
+    planning.fixes = planning.fixes(&mut warnings);
     let mut settled = planning.settle(&Choice::Recommended)?;
     let ready = planning.ready(&settled);
     planning.at_most = planning.settle(&Choice::Everything { ready }).ok();
@@ -465,19 +468,12 @@ pub fn plan(
         let conflicts = planning.conflicts(&picking, &settled);
         Some((picking, sets, conflicts))
     };
-    let kernels: BTreeSet<&str> = settled
-        .foreign
-        .iter()
-        .filter(|entry| entry.status == Status::Install)
-        .filter_map(|entry| entry.update.rebuild.as_ref()?.kernel())
-        .collect();
-    let needing_kernels = rules::needing(&graph, &found.updates, &kernels, &|dependency| {
-        planning.new_for(dependency)
-    });
+    let dependents = planning.dependents(&settled);
+    let dropped = std::mem::take(&mut settled.dropped);
     local.left_out = left_out;
     local.worth_keeping = worth_keeping;
     let (mut plan, more) = settled.into_plan(&offers, &news, created)?;
-    plan = plan.with_needing_kernels(needing_kernels);
+    plan = plan.with_dependents(dependents, dropped);
     if let Some((picking, sets, conflicts)) = picking {
         plan = plan.with_picking(picking, sets).with_conflicts(conflicts);
     }
@@ -540,10 +536,10 @@ impl Choice {
         }
     }
 
-    /// Whether a kernel installs without the module `package` has for it. Only
-    /// a person has one do so, by picking the kernel while the package waits:
-    /// nobody may ever build that again.
-    fn leaves_module(&self, package: &str) -> bool {
+    /// Whether a library, a language or a kernel installs without the build of
+    /// `package` for it. Only a person has one do so, by picking it while the
+    /// package waits: nobody may ever build that again.
+    fn leaves(&self, package: &str) -> bool {
         match self {
             Self::Recommended | Self::Trying(_) => false,
             Self::Everything { .. } => true,
@@ -568,6 +564,9 @@ struct Planning<'p, 's, M> {
     found: &'p foreign::Found,
     news: &'p [Notice],
     now: i64,
+    /// The libraries and languages that foreign packages are built again for,
+    /// each with the fixes for a flaw under attack that install only with it.
+    fixes: BTreeMap<String, BTreeSet<String>>,
     /// What installs when a person picks all they can. Should it not settle,
     /// what waits stays as it is recommended.
     at_most: Option<Settled>,
@@ -580,6 +579,7 @@ struct Settled {
     archived: Vec<ArchivedEntry>,
     upcoming: Vec<Upcoming>,
     foreign: Vec<ForeignEntry>,
+    dropped: BTreeSet<DroppedSoname>,
     warnings: Vec<String>,
 }
 
@@ -672,15 +672,15 @@ impl Settled {
 impl<M: PackageManager> Planning<'_, '_, M> {
     fn settle(&mut self, choice: &Choice) -> Result<Settled, Error> {
         let updates = &self.found.updates;
-        let mut held = self.found.held.clone();
         let names = self.offers.iter().map(|offer| &offer.package.name);
+        let mut held = self.local.stopped.clone();
         held.extend(ignored(names, self.manager));
-        for (kernel, reason) in &self.local.stopped {
-            held.entry(kernel.clone()).or_insert_with(|| reason.clone());
-        }
         if let Choice::Recommended | Choice::Trying(_) = choice {
-            for (kernel, reason) in &self.found.kernels {
-                held.entry(kernel.clone()).or_insert_with(|| reason.clone());
+            for (package, reason) in &self.found.held {
+                if !self.is_urgent(package, &held) {
+                    held.entry(package.clone())
+                        .or_insert_with(|| reason.clone());
+                }
             }
         }
         if let Choice::Picked { rest, .. } = choice {
@@ -688,14 +688,11 @@ impl<M: PackageManager> Planning<'_, '_, M> {
                 held.entry(name.clone()).or_insert_with(|| reason.clone());
             }
         }
-        // A soname a rebuilt package declares is taken as installed while the
-        // library that drops it installs, as the rebuild comes after.
-        let mut assumed: BTreeSet<String> = updates
-            .iter()
-            .filter(|update| !held.contains_key(&update.name))
-            .filter_map(|update| update.rebuild.as_ref()?.declared_soname())
-            .map(str::to_owned)
-            .collect();
+        // A soname a foreign package declares is taken as installed while the
+        // library that drops it installs: that waits if the package cannot be
+        // built again, and installs without it only when it is meant to.
+        let dropped = &self.found.dropped;
+        let assumed: BTreeSet<String> = dropped.iter().map(|d| d.soname.clone()).collect();
         let mut decisions = self.decide(choice, &held);
         let mut resolution = self.resolution(choice, &decisions);
         let mut refused = None;
@@ -722,7 +719,9 @@ impl<M: PackageManager> Planning<'_, '_, M> {
                         self.news,
                         choice.deciding().ties(),
                     );
-                    let unbuilt = unbuilt(&foreign, &resolution.holds, choice);
+                    let unbuilt = unbuilt(&foreign, &resolution.holds, |program, package| {
+                        choice.leaves(program) || self.is_urgent(package, &resolution.holds)
+                    });
                     let unfit = resolution.may_unfit(&decisions, self.offers)
                         || choice.is_a_persons()
                             && self
@@ -740,17 +739,13 @@ impl<M: PackageManager> Planning<'_, '_, M> {
                             upcoming: decisions.upcoming,
                             resolution,
                             installs,
+                            dropped: dropped.clone(),
                             warnings: decisions.warnings,
                         });
                     }
                     held.clone_from(&resolution.holds);
                     held.extend(unmet);
-                    if let Some((package, reason)) = unbuilt {
-                        if let HoldReason::NeededByHeld { dependency, .. } = &reason {
-                            assumed.remove(dependency);
-                        }
-                        held.insert(package, reason);
-                    }
+                    held.extend(unbuilt);
                 }
                 Attempt::Refused(problems) => {
                     let computer_needs = self.needed_among(&problems);
@@ -772,6 +767,64 @@ impl<M: PackageManager> Planning<'_, '_, M> {
             resolution = self.resolution(choice, &decisions);
         }
         Err(refused.map_or(Error::Unsettled(MAX_ATTEMPTS), Error::Unresolved))
+    }
+
+    /// Whether a library or a language installs whatever program cannot be built
+    /// for it, as a fix for a flaw under attack installs only with it, with what
+    /// waits in `holds`.
+    fn is_urgent(&self, package: &str, holds: &BTreeMap<String, HoldReason>) -> bool {
+        let mut fixes = self.fixes.get(package).into_iter().flatten();
+        fixes.any(|fix| !holds.contains_key(fix))
+    }
+
+    /// What [`Self::fixes`] holds.
+    fn fixes(&mut self, warnings: &mut Vec<String>) -> BTreeMap<String, BTreeSet<String>> {
+        let rebuilds = self.found.updates.iter().flat_map(ForeignUpdate::rebuilds);
+        let libraries: BTreeSet<&str> = rebuilds
+            .filter(|rebuild| rebuild.kernel().is_none())
+            .filter_map(Rebuild::built_for)
+            .chain(self.found.held.iter().filter_map(|(package, reason)| {
+                let is_kernel = matches!(reason, HoldReason::NeedsModule { .. });
+                (!is_kernel).then_some(package.as_str())
+            }))
+            .collect();
+        if libraries.is_empty() {
+            return BTreeMap::new();
+        }
+        let fixing = rules::fixing_attacked(self.graph, self.sources.flaws, warnings);
+        if fixing.is_empty() {
+            return BTreeMap::new();
+        }
+        let needs = rules::needs(self.graph, &self.found.updates, &|dependency| {
+            self.new_for(dependency)
+        });
+        libraries
+            .into_iter()
+            .map(|library| {
+                let needing = rules::needing([library], &needs);
+                let fixes = needing.intersection(&fixing).cloned().collect();
+                (library.to_owned(), fixes)
+            })
+            .collect()
+    }
+
+    /// What installs with `settled` only together with programs built for it.
+    fn dependents(&self, settled: &Settled) -> Vec<Dependents> {
+        let building: Vec<ForeignUpdate> = settled
+            .foreign
+            .iter()
+            .filter(|entry| entry.status == Status::Install)
+            .map(|entry| entry.update.clone())
+            .filter(|update| update.origin == Origin::Aur)
+            .collect();
+        let mut built_for = building.iter().flat_map(ForeignUpdate::rebuilds);
+        if !built_for.any(|rebuild| rebuild.built_for().is_some()) {
+            return Vec::new();
+        }
+        let needs = self.needs(settled);
+        rules::dependents(self.graph, &building, self.rules, &needs, |package| {
+            self.is_urgent(package, &settled.resolution.holds)
+        })
     }
 
     fn decide(&mut self, choice: &Choice, held: &BTreeMap<String, HoldReason>) -> Decisions {
@@ -1360,9 +1413,9 @@ impl<M: PackageManager> Planning<'_, '_, M> {
         // A build again for a library that waits is not among what a person
         // is shown, and comes with the library.
         for update in &self.found.updates {
-            let built_for = update.rebuild.as_ref().and_then(Rebuild::built_for);
+            let mut built_for = update.rebuilds().filter_map(Rebuild::built_for);
             if !shown.contains(update.name.as_str())
-                && built_for.is_some_and(|package| picked.contains(package))
+                && built_for.any(|package| picked.contains(package))
             {
                 picked.insert(&update.name);
             }
@@ -1817,39 +1870,23 @@ fn with_sets(waits: &BTreeMap<String, HoldReason>, sets: &[Set]) -> BTreeMap<Str
     all
 }
 
-/// A package that installs and would leave a foreign one that cannot be built
-/// again without what it needs, by name, and why it waits: a library that drops
-/// a soname, or a kernel.
+/// A package that installs and would leave a foreign one broken that cannot be
+/// built again for it, by name, and why it waits, unless it `leaves` that one
+/// as it is.
 fn unbuilt(
     foreign: &[ForeignEntry],
     holds: &BTreeMap<String, HoldReason>,
-    choice: &Choice,
+    leaves: impl Fn(&str, &str) -> bool,
 ) -> Option<(String, HoldReason)> {
-    foreign
+    let waiting = foreign
         .iter()
-        .find_map(|ForeignEntry { update, status, .. }| {
-            if *status == Status::Install {
-                return None;
-            }
-            let waits_for = update.name.clone();
-            let (package, reason) = match update.rebuild.as_ref()? {
-                Rebuild::Dropped {
-                    library, soname, ..
-                } => {
-                    let dependency = soname.clone();
-                    let reason = HoldReason::NeededByHeld {
-                        waits_for,
-                        dependency,
-                    };
-                    (library, reason)
-                }
-                Rebuild::Kernel { package, .. } if !choice.leaves_module(&waits_for) => {
-                    (package, HoldReason::NeedsModule { waits_for })
-                }
-                _ => return None,
-            };
-            (!holds.contains_key(package)).then(|| (package.clone(), reason))
-        })
+        .filter(|entry| entry.status != Status::Install)
+        .map(|entry| &entry.update);
+    waiting
+        .flat_map(|update| update.rebuilds().map(move |rebuild| (update, rebuild)))
+        .filter_map(|(update, rebuild)| Some((&update.name, rebuild.held_for(&update.name)?)))
+        .find(|(program, (package, _))| !holds.contains_key(*package) && !leaves(program, package))
+        .map(|(_, (package, reason))| (package.to_owned(), reason))
 }
 
 /// The unread news that asks for manual steps, and a warning if it could not
@@ -1905,31 +1942,32 @@ fn unread_news(
 }
 
 /// The foreign updates, without the rebuilds for what waits. One the AUR has
-/// newer stays as an update, and one a kernel waits for stays to say why it
-/// waits itself.
+/// newer stays as an update, and one that something waits for stays to say why
+/// it waits itself.
 fn without_needless_rebuilds(
     entries: Vec<ForeignEntry>,
     holds: &BTreeMap<String, HoldReason>,
 ) -> Vec<ForeignEntry> {
+    let hold = |rebuild: &Rebuild| holds.get(rebuild.built_for()?);
     entries
         .into_iter()
         .filter_map(|mut entry| {
-            let waits = |package: &str| holds.contains_key(package);
-            let rebuild = entry.update.rebuild.as_ref();
-            let kernel_waits_for_it = rebuild.and_then(Rebuild::kernel).is_some_and(|kernel| {
-                holds.get(kernel).and_then(HoldReason::waits_for) == Some(&entry.update.name)
-            });
-            if kernel_waits_for_it && entry.status != Status::Install {
+            let update = &mut entry.update;
+            let waits_for_it = |reason: &HoldReason| reason.waits_for() == Some(&update.name);
+            if entry.status != Status::Install
+                && update.rebuilds().filter_map(hold).any(waits_for_it)
+            {
                 return Some(entry);
             }
-            if rebuild.and_then(Rebuild::built_for).is_some_and(waits) {
-                entry.update.rebuild = None;
-                let newer = entry.update.installed().is_some_and(|from| {
-                    alpm::vercmp(entry.update.version.as_str(), from) == std::cmp::Ordering::Greater
-                });
-                return newer.then_some(entry);
-            }
-            Some(entry)
+            let (needless, needed): (Vec<Rebuild>, Vec<Rebuild>) =
+                update.rebuilds().cloned().partition(|r| hold(r).is_some());
+            let mut needed = needed.into_iter();
+            update.rebuild = needed.next();
+            update.also_for = needed.collect();
+            let is_newer = update.installed().is_some_and(|from| {
+                alpm::vercmp(update.version.as_str(), from) == std::cmp::Ordering::Greater
+            });
+            (needless.is_empty() || update.rebuild.is_some() || is_newer).then_some(entry)
         })
         .collect()
 }

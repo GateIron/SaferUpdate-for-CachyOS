@@ -4,7 +4,7 @@
 //! The flaw rule: a build that fixes a security flaw under attack does not
 //! wait for time, and one that fixes a serious flaw waits less.
 
-use super::graph::Node;
+use super::graph::{Graph, Node};
 use super::pkgver;
 use super::release::is_prerelease;
 use super::values::{DirectoryUrl, FreshMinutes, HttpsUrl};
@@ -12,6 +12,7 @@ use crate::sources::{Flaws, KnownFlaws};
 use alpm::vercmp;
 use serde::Deserialize;
 use std::cmp::Ordering;
+use std::collections::BTreeSet;
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -108,6 +109,23 @@ impl Fixes {
             .filter(|(urgency, _)| *urgency == Urgency::Exploited)
             .map(|(_, id)| id)
     }
+}
+
+/// The updates `graph` offers that fix a flaw under attack, by name.
+pub(crate) fn fixing_attacked(
+    graph: &Graph<'_>,
+    flaws: &mut dyn Flaws,
+    warnings: &mut Vec<String>,
+) -> BTreeSet<String> {
+    let fixes = Fixes::read(flaws, warnings);
+    graph
+        .nodes()
+        .filter(|node| {
+            let version = &node.offer().package.version;
+            fixes.under_attack(node, version).is_some()
+        })
+        .map(|node| node.name().to_owned())
+        .collect()
 }
 
 /// Arch's kernel that follows the same releases as `name`: the long-term one

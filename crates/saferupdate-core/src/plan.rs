@@ -71,10 +71,35 @@ pub struct Plan {
     /// read.
     #[serde(default)]
     warnings: Vec<String>,
-    /// The kernels that install with a module built here, and what needs
-    /// them, by name.
+    /// What installs only with programs built here for it.
     #[serde(skip)]
-    needing_kernels: BTreeSet<String>,
+    dependents: Vec<Dependents>,
+    #[serde(skip)]
+    dropped: BTreeSet<DroppedSoname>,
+}
+
+/// A soname that a foreign package declares and a library's new build drops.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct DroppedSoname {
+    pub library: String,
+    pub soname: String,
+    /// The foreign package.
+    pub program: String,
+}
+
+/// Updates that install together or not at all, as some of them are built
+/// here for the others: a library, a language or a kernel, all that needs its
+/// new build, and the programs from the AUR that do not work with it until
+/// they are built again.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Dependents {
+    /// The packages from the repositories, by name.
+    pub packages: BTreeSet<String>,
+    /// What is built here, by name.
+    pub programs: BTreeSet<String>,
+    /// Whether the packages install though a program cannot be built, as one
+    /// of them fixes a flaw under attack.
+    pub urgent: bool,
 }
 
 fn format_version_schema(_: &mut SchemaGenerator) -> Schema {
@@ -113,47 +138,68 @@ impl Plan {
             sets: Vec::new(),
             news,
             warnings: Vec::new(),
-            needing_kernels: BTreeSet::new(),
+            dependents: Vec::new(),
+            dropped: BTreeSet::new(),
         }
     }
 
-    pub(crate) fn with_needing_kernels(mut self, names: BTreeSet<String>) -> Self {
-        self.needing_kernels = names;
+    pub(crate) fn with_dependents(
+        mut self,
+        dependents: Vec<Dependents>,
+        dropped: BTreeSet<DroppedSoname>,
+    ) -> Self {
+        self.dependents = dependents;
+        self.dropped = dropped;
         self
     }
 
-    pub(crate) fn needing_kernels(&self) -> &BTreeSet<String> {
-        &self.needing_kernels
+    pub(crate) fn dependents(&self) -> &[Dependents] {
+        &self.dependents
     }
 
-    /// This plan in two: all but the packages in `later`, which wait for
-    /// `module`, and then those, with what goes for them. What builds here is
-    /// in both.
-    pub(crate) fn split(&self, later: &BTreeSet<String>, module: &str) -> (Self, Self) {
-        let is_later = |name: &String| later.contains(name);
-        let mut first = self.clone();
-        for entry in &mut first.packages {
-            if entry.status == Status::Install && is_later(&entry.package.name) {
-                let waits_for = module.to_owned();
-                entry.status = Status::Hold {
-                    reason: HoldReason::NeedsModule { waits_for },
-                };
+    /// The part of this plan that installs only the packages it `installs`, by
+    /// name. Of the others, those in `waiting` wait in it for the reason there.
+    pub(crate) fn part(
+        &self,
+        installs: impl Fn(&str) -> bool,
+        waiting: &BTreeMap<String, HoldReason>,
+    ) -> Self {
+        let mut part = self.clone();
+        part.packages.retain_mut(|entry| {
+            let name = &entry.package.name;
+            if entry.status != Status::Install || installs(name) {
+                return true;
             }
-        }
-        let goes_later = |removal: &Removal| match &removal.because {
-            InTheWay::Conflict { with } | InTheWay::Chosen { with } => is_later(with),
-            InTheWay::Obsolete { .. } => false,
-        };
-        first.archived.retain(|entry| !is_later(&entry.build.name));
-        first.removals.retain(|removal| !goes_later(removal));
-        let mut last = self.clone();
-        last.packages
-            .retain(|entry| entry.status != Status::Install || is_later(&entry.package.name));
-        last.archived.retain(|entry| is_later(&entry.build.name));
-        last.removals.retain(goes_later);
-        last.foreign
+            let Some(reason) = waiting.get(name) else {
+                return false;
+            };
+            entry.status = Status::Hold {
+                reason: reason.clone(),
+            };
+            true
+        });
+        part.archived.retain(|entry| installs(&entry.build.name));
+        part.removals.retain(|removal| match &removal.because {
+            InTheWay::Conflict { with } | InTheWay::Chosen { with } => installs(with),
+            InTheWay::Obsolete { .. } => installs(&removal.name),
+        });
+        part
+    }
+
+    /// Leaves GateIron's releases out of this part of a plan: they install
+    /// with another.
+    pub(crate) fn without_releases(mut self) -> Self {
+        self.foreign
             .retain(|entry| entry.update.origin == Origin::Aur);
-        (first, last)
+        self
+    }
+
+    /// This plan where the new builds of `updates` install with the rest, so
+    /// that nothing those drop is needed for them.
+    pub(crate) fn with_built(mut self, updates: &[&ForeignUpdate]) -> Self {
+        let is_built = |program: &str| updates.iter().any(|update| update.name == program);
+        self.dropped.retain(|dropped| !is_built(&dropped.program));
+        self
     }
 
     pub(crate) fn with_upcoming(mut self, upcoming: Vec<Upcoming>) -> Self {
@@ -297,14 +343,20 @@ impl Plan {
     }
 
     /// The dependencies libalpm takes as installed while the plan installs:
-    /// the sonames that foreign packages rebuilt with it declare, which the
-    /// libraries it upgrades no longer provide.
+    /// the sonames that foreign packages declare, which the libraries it
+    /// upgrades no longer provide.
     #[must_use]
     pub fn assumed(&self) -> Vec<String> {
-        self.foreign_installs()
-            .filter_map(|update| update.rebuild.as_ref()?.declared_soname())
-            .map(str::to_owned)
-            .collect()
+        let installs = |library: &str| {
+            self.package(library)
+                .is_some_and(|entry| entry.status == Status::Install)
+        };
+        let dropped = self.dropped.iter();
+        let sonames: BTreeSet<&String> = dropped
+            .filter(|dropped| installs(&dropped.library))
+            .map(|dropped| &dropped.soname)
+            .collect();
+        sonames.into_iter().cloned().collect()
     }
 
     /// What could not be checked or honoured while planning.
@@ -930,10 +982,14 @@ pub enum HoldReason {
         /// The package with the module.
         waits_for: String,
     },
-    /// It could not be built for the kernel it has a module for.
+    /// It could not be built for the kernel it has a module for, or for the
+    /// new build of a library or a language.
     BuildFailed {
         /// When it is tried again, in seconds since the Unix epoch.
         again: i64,
+        /// The library's or language's package, or none for a kernel.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        built_for: Option<String>,
     },
     /// Every other package is built on one that waits.
     EverythingWaits {
@@ -1302,10 +1358,11 @@ impl fmt::Display for HoldReason {
             Self::NeedsModule { waits_for } => {
                 write!(f, "Held until {waits_for} can be built for this kernel.")
             }
-            Self::BuildFailed { again } => {
+            Self::BuildFailed { again, built_for } => {
+                let built_for = built_for.as_deref().unwrap_or("kernel");
                 write!(
                     f,
-                    "Held because it could not be built for the new kernel. Trying again "
+                    "Held because it could not be built for the new {built_for}. Trying again "
                 )?;
                 if is_over(*again) {
                     write!(f, "at the next check.")
@@ -1576,6 +1633,9 @@ pub struct ForeignUpdate {
     /// Why it is built again, when it is.
     #[serde(default)]
     pub rebuild: Option<Rebuild>,
+    /// Why else it is: one build is for everything that installs.
+    #[serde(skip)]
+    pub also_for: Vec<Rebuild>,
     /// Its maintainer in the AUR, or none when it is orphaned.
     #[serde(default)]
     pub maintainer: Option<String>,
@@ -1618,6 +1678,11 @@ impl ForeignUpdate {
     /// What building it needs: its dependencies and build dependencies.
     pub fn needs(&self) -> impl Iterator<Item = &String> {
         self.depends.iter().chain(&self.make_depends)
+    }
+
+    /// Everything it is built again for.
+    pub fn rebuilds(&self) -> impl Iterator<Item = &Rebuild> {
+        self.rebuild.iter().chain(&self.also_for)
     }
 
     /// The version installed now, unless it is new to the machine.
@@ -1714,6 +1779,25 @@ impl Rebuild {
         }
     }
 
+    /// The package whose new build leaves `program` broken unless it is
+    /// built again, and why that waits while it cannot be.
+    pub(crate) fn held_for(&self, program: &str) -> Option<(&str, HoldReason)> {
+        let waits_for = program.to_owned();
+        let dependency = match self {
+            Self::Dropped { soname, .. } => soname.clone(),
+            Self::Language { package, from, .. } => format!("{package}={from}"),
+            Self::Kernel { package, .. } => {
+                return Some((package, HoldReason::NeedsModule { waits_for }));
+            }
+            Self::Unresolved { .. } | Self::MissingModule { .. } => return None,
+        };
+        let reason = HoldReason::NeededByHeld {
+            waits_for,
+            dependency,
+        };
+        Some((self.built_for()?, reason))
+    }
+
     /// What it is built again to cure, as a key: the soname, the language's
     /// directory, or the kernel.
     #[must_use]
@@ -1746,16 +1830,30 @@ impl Rebuild {
         }
     }
 
-    /// The soname it declares that the library drops, when it does.
-    #[must_use]
-    pub fn declared_soname(&self) -> Option<&str> {
+    /// The soname that `program`, built again for this, declares and the
+    /// library drops.
+    pub(crate) fn declared_by(&self, program: &str) -> Option<DroppedSoname> {
         match self {
             Self::Dropped {
+                library,
                 soname,
                 declared: true,
-                ..
-            } => Some(soname),
+            } => Some(DroppedSoname {
+                library: library.clone(),
+                soname: soname.clone(),
+                program: program.to_owned(),
+            }),
             _ => None,
+        }
+    }
+
+    /// Why a program waits whose build for this failed, until it is built
+    /// `again`.
+    pub(crate) fn failed(&self, again: i64) -> HoldReason {
+        let for_kernel = self.kernel().or(self.missing_for()).is_some();
+        HoldReason::BuildFailed {
+            again,
+            built_for: self.built_for().filter(|_| !for_kernel).map(str::to_owned),
         }
     }
 }

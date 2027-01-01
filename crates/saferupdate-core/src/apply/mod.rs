@@ -25,15 +25,16 @@ mod inhibit;
 mod interrupted;
 mod itself;
 mod keep;
-mod kernel;
 mod links;
 mod mirrors;
 mod preflight;
 mod progress;
 mod restart;
+mod sets;
 mod sizes;
 mod snapshots;
 mod sync;
+mod tree;
 mod verify;
 
 pub use cancel::Cancel;
@@ -65,13 +66,13 @@ use cancel::{Stopped, watch};
 use handle::{Handle, Shared, Transaction, lock};
 use inhibit::Inhibitor;
 use interrupted::{Boot, FileId, Found, Installing, Lock};
-use kernel::{KernelTree, Parted, Parts};
 use mirrors::{Candidate, Pace};
 use pacmanconf::Config;
 use preflight::Room;
 use progress::Reporter;
 use rustix::fs::{FlockOperation, flock};
 use rustix::process::{Pid, Signal, kill_process_group};
+use sets::{Parted, Parts};
 use sizes::Sizes;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -84,6 +85,7 @@ use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use sync::{BareLock, Replaced, Swap};
+use tree::{Tree, remove_if_there};
 use verify::Expected;
 
 /// How long a check reads what updates from the AUR download, before it
@@ -203,10 +205,9 @@ impl Target {
         self.state_dir.join("build")
     }
 
-    /// Where the files of a kernel are while modules are built for it before
-    /// it installs.
-    fn kernel_files(&self) -> PathBuf {
-        self.state_dir.join("kernel")
+    /// Where the files of what installs are while programs are built for it.
+    fn tree(&self) -> PathBuf {
+        self.state_dir.join("tree")
     }
 
     /// Where what changed in each source package's build is kept, by its
@@ -704,8 +705,8 @@ struct Run<'u> {
     running_kernel: Option<String>,
     /// What builds the updates from the AUR, or what is missing for it.
     builder: Result<Builder, Missing>,
-    /// The kernels that cannot install with the modules they need, by name,
-    /// and why.
+    /// The updates that cannot install though the plan would have them, by
+    /// name, and why.
     stopped: BTreeMap<String, HoldReason>,
     /// The updates from the AUR that waited once the run found them changed
     /// there, or one they need not built.
@@ -973,6 +974,9 @@ impl<'u> Run<'u> {
             return Ok(outcome);
         }
         self.preflight(&config).map_err(Error::Refused)?;
+        // One left by a run cut short while it built.
+        let tree = self.target.tree();
+        remove_if_there(&tree).map_err(|source| Error::State { path: tree, source })?;
         let (plan, parts) = loop {
             let told = lock(&self.shared).errors.len();
             match self.install_what_starts(&config, &mut sources) {
@@ -1010,6 +1014,9 @@ impl<'u> Run<'u> {
             self.report(Progress::Warning(why.clone()));
         }
         lock(&self.shared).errors.append(&mut self.left_out);
+        if parts.is_some() {
+            tree::load_overlayfs();
+        }
         let first = parts.as_ref().map_or(&plan, |parts| &parts.first);
         let expected = Expected::of(first);
         if !expected.is_empty() {
@@ -1032,7 +1039,6 @@ impl<'u> Run<'u> {
         config: &Config,
         sources: &mut Sources<'_>,
     ) -> Result<(Plan, Option<Box<Parts>>), Error> {
-        let path = self.target.learned();
         let mut lacked = Vec::new();
         for _ in 0..MAX_PLANS {
             let plan = self.plan(config, sources.reborrow())?;
@@ -1057,21 +1063,31 @@ impl<'u> Run<'u> {
                 }
                 match self.part(config, &plan, &downloads)? {
                     Parted::Whole => return Ok((plan, None)),
-                    Parted::InTwo(parts) => return Ok((plan, Some(parts))),
+                    Parted::InParts(parts) => return Ok((plan, Some(parts))),
                     Parted::Never(waits) => self.stopped.extend(waits),
+                    Parted::Learned => {}
                 }
                 continue;
             }
-            let mut learned = Learned::load(&path);
-            if !learned.add(lacked.iter().map(|lacked| lacked.learned.clone())) {
+            if !self.learn(&lacked)? {
                 break;
             }
-            learned.save(&path).map_err(|source| Error::State {
-                path: path.clone(),
-                source,
-            })?;
         }
         Err(Error::Refused(Refusal::Unprovided(lacked)))
+    }
+
+    /// Keeps what packages `lacked` for the plans to come, and says whether any
+    /// of it is new.
+    fn learn(&self, lacked: &[Unprovided]) -> Result<bool, Error> {
+        let path = self.target.learned();
+        let mut learned = Learned::load(&path);
+        let is_new = learned.add(lacked.iter().map(|lacked| lacked.learned.clone()));
+        if is_new {
+            learned
+                .save(&path)
+                .map_err(|source| Error::State { path, source })?;
+        }
+        Ok(is_new)
     }
 
     /// Keeps the conflicts `found` for the plans to come, and says whether any
@@ -1152,8 +1168,9 @@ impl<'u> Run<'u> {
         Ok((lacked, conflicts))
     }
 
-    /// Builds and installs the plan's updates from the AUR, each after those
-    /// it needs, then removes what only building them needed. One whose
+    /// Builds and installs the plan's updates from the AUR, those that
+    /// something waits for with it before the others, and each after those it
+    /// needs, then removes what only building them needed. One whose
     /// build in the AUR is not the one planned, or that needs one not
     /// built, waits.
     fn build_all(
@@ -1180,15 +1197,13 @@ impl<'u> Run<'u> {
             undone: Vec::new(),
         };
         let order = build_order(plan.builds().collect());
-        match parts {
-            None => self.build_each(&mut builds, plan, &order, aur),
-            Some(parts) => {
-                let [first, modules, last] = parts.phases(order);
-                self.build_each(&mut builds, plan, &first, aur);
-                self.build_modules(&mut builds, parts, &modules, aur);
-                self.build_each(&mut builds, plan, &last, aur);
-            }
+        let mut rest = order.clone();
+        for set in parts.into_iter().flat_map(|parts| &parts.sets) {
+            let programs = set.programs(&order);
+            rest.retain(|update| !programs.iter().any(|program| program.name == update.name));
+            self.build_set(&mut builds, set, &programs, aur);
         }
+        self.build_each(&mut builds, plan, &rest, aur);
         let names = build_only(plan, &builds.undone);
         self.remove_build_only(config, names, |handle| handle.begin(TransFlag::NONE, plan));
         if self.cancel.is_requested() {
@@ -1215,7 +1230,7 @@ impl<'u> Run<'u> {
         order: &[&'p ForeignUpdate],
         aur: &mut dyn Aur,
     ) {
-        for base in kernel::bases(order) {
+        for base in sets::bases(order) {
             if self.cancel.is_requested() {
                 builds.undone.extend(base);
                 continue;
@@ -1251,13 +1266,13 @@ impl<'u> Run<'u> {
         }
     }
 
-    /// Builds the packages of `base`, against a kernel not installed yet if
+    /// Builds the packages of `base`, against what is not installed yet if
     /// `tree` has its files.
     fn build_base(
         &self,
         builds: &Builds<'_>,
         base: &[&ForeignUpdate],
-        tree: Option<&KernelTree>,
+        tree: Option<&Tree>,
         aur: &mut dyn Aur,
     ) -> Result<Made, BuildError> {
         let first = base[0];
@@ -1367,12 +1382,7 @@ impl<'u> Run<'u> {
         transaction
             .prepare(&expected)
             .map_err(|error| match error {
-                Error::Refused(refusal) => Error::Build {
-                    log: self.target.build_log(),
-                    source: io::Error::other(format!(
-                        "what was built is not what was planned: {refusal}"
-                    )),
-                },
+                Error::Refused(refusal) => not_planned(&self.target.build_log(), &refusal),
                 other => other,
             })?;
         let built: Vec<links::Installing> = handle::located(&transaction, &transaction.added())
@@ -1732,6 +1742,12 @@ impl<'u> Run<'u> {
             .filter(installs)
             .filter(|entry| matches!(entry.package.change, Change::Dependency(_)))
             .map(|entry| entry.package.name.clone())
+            .chain(
+                updates
+                    .iter()
+                    .filter(|update| update.installed().is_none())
+                    .map(|update| update.name.clone()),
+            )
             .collect();
         handle.log("Running 'saferupdate update'");
         if !keyrings.is_empty() {
@@ -2190,7 +2206,18 @@ struct Builds<'u> {
     undone: Vec<&'u ForeignUpdate>,
 }
 
+fn not_planned(log: &Path, why: &dyn fmt::Display) -> Error {
+    Error::Build {
+        log: log.to_owned(),
+        source: io::Error::other(format!("what was built is not what was planned: {why}")),
+    }
+}
+
 impl Builds<'_> {
+    fn not_planned(&self, why: &dyn fmt::Display) -> Error {
+        not_planned(&self.log, why)
+    }
+
     fn no_module(&self, name: &str, release: &str) -> Error {
         Error::Build {
             log: self.log.clone(),
@@ -2461,6 +2488,7 @@ mod tests {
             make_depends: list(make_depends),
             provides: Vec::new(),
             rebuild: None,
+            also_for: Vec::new(),
             maintainer: None,
             comaintainers: std::collections::BTreeSet::new(),
             last_modified: 0,

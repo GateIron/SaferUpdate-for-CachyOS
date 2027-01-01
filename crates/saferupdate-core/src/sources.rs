@@ -405,7 +405,7 @@ impl Seen {
     }
 }
 
-/// A build for a kernel that failed.
+/// A build for the new build of a library, a language or a kernel that failed.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FailedBuild {
     /// The version the AUR had.

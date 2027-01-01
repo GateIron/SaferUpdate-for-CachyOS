@@ -186,14 +186,16 @@ planned.
   starts its wait again if it changes hands again. To install one sooner, check
   it in the window or use `saferupdate approve`; `--skip-wait` does not.
 - **Rebuilds:** a package is built again when a library it needs changes its
-  soname or is gone, or when it is for a Python, Perl or Ruby version no longer
-  installed.
-- **Kernel modules:** a package with a ready-built module is built again for a
-  new kernel, and the two install together, after the rest. If it cannot be
-  built, the kernel waits, and the build is tried again the next day, then once
-  a week. To install the kernel without it, check the kernel in the window. A
-  module that an installed kernel lacks is built at the next update. A build
-  that reads the kernel's version from `uname -r` finds the old one.
+  soname or is gone, when Python, Perl or Ruby changes its version, and, if it
+  has a ready-built module, for a new kernel. It is built before that update
+  installs, and the two install together, after the rest. If it cannot be built,
+  both wait, and the build is tried again the next day, then once a week. To
+  install the update without it, check the update in the window. A library or
+  language that fixes a flaw used in attacks does not wait for the package.
+  What the build needs is not installed, so no install script of it runs.
+- **Kernel modules:** a module that an installed kernel lacks is built at the
+  next update. A build that reads the kernel's version from `uname -r` finds the
+  old one.
 - **Dependencies:** what no repository has comes from the AUR, at most 50 new
   packages in one update. When several packages provide what is needed, the one
   most voted for is taken; to have another, install it first.

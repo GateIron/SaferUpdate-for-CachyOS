@@ -18,14 +18,15 @@
 use crate::language::{self, LANGUAGES, Language};
 use crate::modules::{Kernels, lacking, served};
 use crate::plan::{
-    Built, ForeignChange, ForeignUpdate, HoldReason, Need, Origin, PendingUpgrade, Rebuild,
+    Built, DroppedSoname, ForeignChange, ForeignUpdate, HoldReason, Need, Origin, PendingUpgrade,
+    Rebuild,
 };
 use crate::planner::{Kept, Local, Offer, PackageManager, Pending};
 use crate::rules::Rules;
 use crate::sources::{Aur, AurPackage, Maintainers, Seen, Unavailable, Waiting};
 use alpm::{Dep, Depend, vercmp};
 use alpm_utils::depends::{satisfies_dep, satisfies_provide};
-use std::cmp::Ordering;
+use std::cmp::{Ordering, Reverse};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// A soname a library's installed build provides and its new build does
@@ -87,13 +88,11 @@ pub(crate) struct Found {
     /// The updates that wait before anything is planned, by name, and why:
     /// for a builder, until they can be trusted, or as pacman ignores them.
     pub barred: BTreeMap<String, HoldReason>,
-    /// Repository packages that wait for a foreign package that cannot be
-    /// built again, by name, and why.
+    /// The libraries, languages and kernels that wait, unless a person picks
+    /// them, for a foreign package that is not built again for them now, by
+    /// name, and why.
     pub held: BTreeMap<String, HoldReason>,
-    /// The kernels that wait, unless a person picks them, for a foreign
-    /// package with modules for them that is not built again now, by name,
-    /// and why.
-    pub kernels: BTreeMap<String, HoldReason>,
+    pub dropped: BTreeSet<DroppedSoname>,
     pub warnings: Vec<String>,
     /// The installed packages that no repository has and the AUR, which was
     /// read, does not have either.
@@ -141,42 +140,51 @@ pub(crate) fn updates(
     }
     for (kept, rebuilds) in rebuilds {
         let Rebuilds {
-            cure,
+            causes,
             kernels,
             missing,
         } = rebuilds;
         let Some(answer) = answers.iter().find(|answer| answer.name == kept.name) else {
-            if let Some(Rebuild::Dropped {
-                library,
-                soname,
-                declared: false,
-            }) = &cure
-            {
-                found.warnings.push(format!(
-                    "{} needs {soname}, which the new {library} no longer provides, and the \
-                     AUR does not have it to build again: build it again by hand after the \
-                     update",
-                    kept.name
-                ));
+            for cause in &causes {
+                if let Rebuild::Dropped {
+                    library,
+                    soname,
+                    declared: false,
+                } = cause
+                {
+                    found.warnings.push(format!(
+                        "{} needs {soname}, which the new {library} no longer provides, and the \
+                         AUR does not have it to build again: build it again by hand after the \
+                         update",
+                        kept.name
+                    ));
+                }
             }
-            found.hold_kernels(&kernels, kept);
+            found.hold_for(&kernels, kept);
             found.delisted.insert(kept.name.clone());
             continue;
         };
+        let declared = causes.iter().filter_map(|r| r.declared_by(&kept.name));
+        found.dropped.extend(declared);
         if !builds_safely(answer, &mut found.warnings) {
-            found.hold_kernels(&kernels, kept);
+            found.hold_for(&causes, kept);
+            found.hold_for(&kernels, kept);
             continue;
         }
         let seen = local.maintainers.packages.get(&kept.name);
-        let cure = cure.filter(|rebuild| untried(kept, rebuild, seen, &mut found.warnings));
+        let mut causes = causes
+            .into_iter()
+            .filter(|rebuild| untried(kept, rebuild, seen, &mut found.warnings))
+            .collect::<Vec<_>>()
+            .into_iter();
         // One build answers for one kernel, with all else as it is once that
         // has installed: any other kernel it has modules for waits its turn.
         let mut kernels = kernels.into_iter();
         let order = vercmp(answer.version.as_str(), kept.build.version.as_str());
         let missing = missing.filter(|_| order != Ordering::Less);
         // What a kernel lacks already comes last, as nothing waits for it.
-        let rebuild = cure.or_else(|| kernels.next()).or(missing);
-        found.hold_kernels(kernels.as_slice(), kept);
+        let rebuild = causes.next().or_else(|| kernels.next()).or(missing);
+        found.hold_for(kernels.as_slice(), kept);
         let newer = order == Ordering::Greater;
         let vetting = vetting(kept, answer, &mut local.maintainers, &trust)
             .filter(|reason| !local.approves(&kept.name, &answer.version, reason));
@@ -195,7 +203,10 @@ pub(crate) fn updates(
             let change = ForeignChange::Upgrade {
                 from: kept.build.version.clone(),
             };
-            found.updates.push(update(rules, answer, change, rebuild));
+            found.updates.push(ForeignUpdate {
+                also_for: causes.collect(),
+                ..update(rules, answer, change, rebuild)
+            });
         }
     }
     found.bar_failing_bases();
@@ -207,14 +218,11 @@ pub(crate) fn updates(
 }
 
 impl Found {
-    /// Has the kernels `rebuilds` are for wait for `kept`, which is not built
-    /// for them now.
-    fn hold_kernels(&mut self, rebuilds: &[Rebuild], kept: &Kept) {
-        for kernel in rebuilds.iter().filter_map(Rebuild::kernel) {
-            let reason = HoldReason::NeedsModule {
-                waits_for: kept.name.clone(),
-            };
-            self.kernels.entry(kernel.to_owned()).or_insert(reason);
+    /// Has what `rebuilds` are for wait for `kept`, which is not built again
+    /// now.
+    fn hold_for(&mut self, rebuilds: &[Rebuild], kept: &Kept) {
+        for (package, reason) in rebuilds.iter().filter_map(|r| r.held_for(&kept.name)) {
+            self.held.entry(package.to_owned()).or_insert(reason);
         }
     }
 
@@ -261,7 +269,7 @@ fn untried(
 }
 
 /// Why the AUR's `answer` is not built again for `rebuild` now, when the last
-/// build of the same for the same kernel, as `seen`, failed.
+/// build of the same for the same, as `seen`, failed.
 fn failed(
     seen: &Seen,
     answer: &AurPackage,
@@ -271,7 +279,7 @@ fn failed(
     let failed = seen.failed.as_ref()?;
     let again = failed.again(trust.now);
     let same = failed.version == answer.version && failed.cause == rebuild.cause();
-    (same && trust.now < again).then_some(HoldReason::BuildFailed { again })
+    (same && trust.now < again).then(|| rebuild.failed(again))
 }
 
 /// The foreign packages `pending` keeps that update from the AUR: all but
@@ -296,31 +304,24 @@ pub(crate) fn is_component(name: &str) -> bool {
 }
 
 /// What is found when the AUR cannot be read: a warning, and what waits
-/// because a foreign package among `rebuilds` cannot be built again: the
-/// libraries whose new builds drop what it declares, and the kernels it has
-/// modules for.
+/// because a foreign package among `rebuilds` cannot be built again.
 fn unread(rebuilds: &[(&Kept, Rebuilds)], unavailable: &Unavailable) -> Found {
     let mut found = Found::default();
     found.warnings.push(format!(
         "the AUR could not be read, so packages from it were not checked: {unavailable}: {}",
         unavailable.source
     ));
-    for (kept, Rebuilds { cure, kernels, .. }) in rebuilds {
-        found.hold_kernels(kernels, kept);
-        if let Some(Rebuild::Dropped {
-            library,
-            soname,
-            declared: true,
-        }) = cure
-        {
-            found.held.insert(
-                library.clone(),
-                HoldReason::NeededByHeld {
-                    waits_for: kept.name.clone(),
-                    dependency: soname.clone(),
-                },
-            );
-        }
+    for (
+        kept,
+        Rebuilds {
+            causes, kernels, ..
+        },
+    ) in rebuilds
+    {
+        found.hold_for(causes, kept);
+        found.hold_for(kernels, kept);
+        let declared = causes.iter().filter_map(|r| r.declared_by(&kept.name));
+        found.dropped.extend(declared);
     }
     found
 }
@@ -368,6 +369,7 @@ fn update(
             .collect(),
         provides: answer.provides.clone(),
         rebuild,
+        also_for: Vec::new(),
         maintainer: answer.maintainer.clone(),
         comaintainers: answer.comaintainers.clone(),
         last_modified: answer.last_modified,
@@ -695,8 +697,9 @@ fn changed(seen: &Seen, answer: &AurPackage, qualifies: i64) -> Option<HoldReaso
 
 /// What an installed foreign package needs building again for.
 struct Rebuilds {
-    /// What is missing, or will be, whatever kernel runs.
-    cure: Option<Rebuild>,
+    /// What is missing, or will be, whatever kernel runs: one build is for
+    /// all of it.
+    causes: Vec<Rebuild>,
     /// Each kernel that installs in place of one it has modules for.
     kernels: Vec<Rebuild>,
     /// A kernel installed that it had modules for, and has not for this build.
@@ -771,9 +774,11 @@ impl<'p, M: PackageManager> Checks<'p, M> {
 
     fn rebuilds(&self, kept: &Kept) -> Rebuilds {
         Rebuilds {
-            cure: broken(kept, &self.dropped, self.manager)
-                .or_else(|| self.unresolved(kept))
-                .or_else(|| self.language(kept)),
+            causes: broken(kept, &self.dropped, self.manager)
+                .into_iter()
+                .chain(self.unresolved(kept))
+                .chain(self.languages(kept))
+                .collect(),
             kernels: self.modules(kept),
             missing: self.missing(kept),
         }
@@ -819,9 +824,9 @@ impl<'p, M: PackageManager> Checks<'p, M> {
             .map(|soname| Rebuild::Unresolved { soname })
     }
 
-    fn language(&self, kept: &Kept) -> Option<Rebuild> {
+    fn languages(&self, kept: &Kept) -> Vec<Rebuild> {
         let files = self.manager.files(&kept.name);
-        self.languages.iter().find_map(|(language, to)| {
+        let other_version = |(language, to): &(&Language, String)| {
             let from = files
                 .iter()
                 .filter_map(|file| language.version_of(file))
@@ -831,7 +836,8 @@ impl<'p, M: PackageManager> Checks<'p, M> {
                 from: from.to_owned(),
                 to: to.clone(),
             })
-        })
+        };
+        self.languages.iter().filter_map(other_version).collect()
     }
 }
 
@@ -862,13 +868,14 @@ fn dropped(offers: &[Offer]) -> Vec<Dropped<'_>> {
         .collect()
 }
 
-/// The first dropped soname a foreign package needs, by its dependencies
-/// or else by what its programs link.
-fn broken(kept: &Kept, dropped: &[Dropped<'_>], manager: &impl PackageManager) -> Option<Rebuild> {
+/// The dropped sonames a foreign package needs: those its dependencies name,
+/// and then those only its programs link.
+fn broken(kept: &Kept, dropped: &[Dropped<'_>], manager: &impl PackageManager) -> Vec<Rebuild> {
     if dropped.is_empty() {
-        return None;
+        return Vec::new();
     }
-    let declared = dropped.iter().find(|dropped| {
+    let links: BTreeSet<String> = manager.links(&kept.name);
+    let is_declared = |dropped: &Dropped<'_>| {
         let old = Depend::new(dropped.soname.as_str());
         let new: Vec<Depend> = dropped
             .library
@@ -884,20 +891,21 @@ fn broken(kept: &Kept, dropped: &[Dropped<'_>], manager: &impl PackageManager) -
                     .iter()
                     .any(|provide| satisfies_provide(&depend, provide))
         })
-    });
-    let rebuild = |dropped: &Dropped<'_>, declared| Rebuild::Dropped {
-        library: dropped.library.package.name.clone(),
-        soname: dropped.soname.clone(),
-        declared,
     };
-    if let Some(dropped) = declared {
-        return Some(rebuild(dropped, true));
-    }
-    let links: BTreeSet<String> = manager.links(&kept.name);
-    dropped
+    let mut needed: Vec<(bool, &Dropped<'_>)> = dropped
         .iter()
-        .find(|dropped| links.contains(&dropped.file))
-        .map(|dropped| rebuild(dropped, false))
+        .map(|dropped| (is_declared(dropped), dropped))
+        .filter(|(declared, dropped)| *declared || links.contains(&dropped.file))
+        .collect();
+    needed.sort_by_key(|(declared, _)| Reverse(*declared));
+    needed
+        .into_iter()
+        .map(|(declared, dropped)| Rebuild::Dropped {
+            library: dropped.library.package.name.clone(),
+            soname: dropped.soname.clone(),
+            declared,
+        })
+        .collect()
 }
 
 /// The file name a soname provide stands for: `libicuuc.so.76` for

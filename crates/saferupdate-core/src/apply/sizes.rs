@@ -202,6 +202,7 @@ mod tests {
             make_depends: Vec::new(),
             provides: Vec::new(),
             rebuild: None,
+            also_for: Vec::new(),
             maintainer: None,
             comaintainers: BTreeSet::new(),
             last_modified,

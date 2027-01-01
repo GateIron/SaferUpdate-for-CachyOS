@@ -17,8 +17,6 @@ use saferupdate_core::record::Held;
 use saferupdate_core::rules::Rules;
 use saferupdate_core::sources::{FailedBuild, Seen, Waiting};
 use std::collections::BTreeSet;
-use std::path::Path;
-use std::process::Command;
 use support::shown::pick_from;
 use support::{
     CREATED, MAINTAINER, Machine, Pkg, Recorded, days_ago, foreign, holds, installs, pkg,
@@ -259,33 +257,8 @@ fn a_version_older_than_the_one_installed_is_no_update() {
 
 // --- Builds again for a library that drops a soname.
 
-/// A program linking `libfoo.so.1`, built with the machine's compiler.
 fn program_linking_libfoo() -> Vec<u8> {
-    let dir = tempfile::tempdir().unwrap();
-    let cc = |args: &[&str]| {
-        let status = Command::new("cc")
-            .args(args)
-            .current_dir(dir.path())
-            .status()
-            .expect("a C compiler");
-        assert!(status.success(), "cc {args:?}");
-    };
-    std::fs::write(dir.path().join("foo.c"), "int foo(void) { return 1; }\n").unwrap();
-    std::fs::write(
-        dir.path().join("app.c"),
-        "int foo(void);\nint main(void) { return foo(); }\n",
-    )
-    .unwrap();
-    cc(&[
-        "-shared",
-        "-fPIC",
-        "-Wl,-soname,libfoo.so.1",
-        "-o",
-        "libfoo.so.1",
-        "foo.c",
-    ]);
-    cc(&["-o", "app", "app.c", "./libfoo.so.1"]);
-    std::fs::read(Path::new(dir.path()).join("app")).unwrap()
+    support::program_linking(&["foo"], 1).0
 }
 
 /// libfoo 2 drops `libfoo.so=1-64`; `app`, from the AUR, is installed as
@@ -446,8 +419,9 @@ fn a_library_waits_while_the_package_needing_it_cannot_be_built_again() {
             dependency: "libfoo.so=1-64".to_owned(),
         }
     );
-    // With the library waiting, nothing is built again.
-    assert_eq!(plan.foreign(), []);
+    // Nothing is built again, and the plan says why.
+    let missing = HoldReason::MissingDependency(need("libnowhere", "app"));
+    assert_eq!(status(&plan, "app"), &Status::Hold { reason: missing });
 }
 
 #[test]
@@ -482,6 +456,104 @@ fn a_package_declaring_a_dropped_soname_holds_the_library_while_the_aur_is_down(
             dependency: "libfoo.so=1-64".to_owned(),
         }
     );
+}
+
+/// A program whose build for a library or a language failed today holds it,
+/// whether it declares what that drops, only links it, or is in the language's
+/// directory, and so does one that cannot be built as the AUR is down. A person
+/// may still pick the library, and a fix for a flaw under attack that installs
+/// only with it does not wait.
+#[test]
+fn a_library_waits_for_a_program_not_built_again_unless_picked_or_under_attack() {
+    let rules = Rules::default();
+    let app = || pkg("app", "1.0-1");
+    let python = Machine::new()
+        .installed([
+            pkg("python", "3.13.5-1"),
+            app().file("usr/lib/python3.13/site-packages/app.py", Vec::new()),
+        ])
+        .repo("extra", [pkg("python", "3.14.0-1")]);
+    let declares = app().depends("libfoo.so=1-64");
+    let links = app().file("usr/bin/app", program_linking_libfoo());
+    for (machine, library, version, drops) in [
+        (
+            libfoo_drops_its_soname(declares),
+            "libfoo",
+            "2-1",
+            "libfoo.so=1-64",
+        ),
+        (
+            libfoo_drops_its_soname(links),
+            "libfoo",
+            "2-1",
+            "libfoo.so=1-64",
+        ),
+        (python, "python", "3.14.0-1", "python=3.13"),
+    ] {
+        // `reader`'s new build, the fix, needs the library's.
+        let reader = pkg("reader", "2-1").depends(&format!("{library}={version}"));
+        let machine = machine
+            .installed([pkg("reader", "1-1")])
+            .repo("fixes", [reader]);
+        let cause = drops.replace('=', if library == "python" { " " } else { "=" });
+        let seen = Seen {
+            failed: Some(FailedBuild {
+                version: "1.0-1".to_owned(),
+                cause,
+                at: CREATED - 3_600,
+                times: 1,
+            }),
+            ..Seen::of(
+                &Recorded::new()
+                    .in_aur("app", "1.0-1", &[], &[])
+                    .aur
+                    .packages[0],
+                "1.0-1",
+            )
+        };
+        let mut failed = Local::default();
+        failed.maintainers.packages.insert("app".to_owned(), seen);
+        for (is_down, local) in [(false, failed.clone()), (true, Local::default())] {
+            let which = format!("{drops}, the AUR down: {is_down}");
+            let plan = |flaw: Option<bool>, picks: Option<&Plan>| {
+                let mut recorded = Recorded::new().in_aur("app", "1.0-1", &[], &["gcc"]);
+                if is_down {
+                    recorded = recorded.aur_down();
+                }
+                if let Some(exploited) = flaw {
+                    recorded = recorded.flaw("CVE-2026-1", exploited, "reader", "1-1", "2-1");
+                }
+                let shown = picks.map(|plan| {
+                    let library = pick_from(plan, library, version);
+                    vec![library, pick_from(plan, "reader", "2-1")]
+                });
+                let mut local = Local {
+                    picks: shown,
+                    ..local.clone()
+                };
+                machine.plan_settled(&rules, &mut recorded, &mut local)
+            };
+
+            let waits = plan(Some(false), None);
+            let reason = HoldReason::NeededByHeld {
+                waits_for: "app".to_owned(),
+                dependency: drops.to_owned(),
+            };
+            assert_eq!(holds(&waits, library), &reason, "{which}");
+            if !is_down {
+                let failed = status(&waits, "app");
+                let says = matches!(failed, Status::Hold { reason: HoldReason::BuildFailed {
+                    built_for: Some(built_for), .. } } if built_for == library);
+                assert!(says, "{which}: {failed:?}");
+            }
+
+            for plan in [plan(None, Some(&waits)), plan(Some(true), None)] {
+                installs(&plan, library);
+                installs(&plan, "reader");
+                assert_eq!(plan.foreign_installs().count(), 0, "{which}");
+            }
+        }
+    }
 }
 
 /// A kernel with an update, and `module`, which no repository has.
@@ -667,6 +739,10 @@ fn what_pacman_ignores_is_not_built() {
         waits_for: "app".to_owned(),
         dependency: "libfoo.so=1-64".to_owned(),
     };
+    let new_python = HoldReason::NeededByHeld {
+        waits_for: "app".to_owned(),
+        dependency: "python=3.13".to_owned(),
+    };
     let new_kernel = HoldReason::NeedsModule {
         waits_for: "app".to_owned(),
     };
@@ -681,7 +757,7 @@ fn what_pacman_ignores_is_not_built() {
             &["helper"][..],
             None,
         ),
-        (python, "1.0-1", &[], None),
+        (python, "1.0-1", &[], Some(("python", new_python))),
         (
             libfoo_drops_its_soname(linked),
             "1.0-1",

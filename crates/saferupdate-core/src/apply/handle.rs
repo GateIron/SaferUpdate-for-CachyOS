@@ -8,6 +8,7 @@ use super::Refusal;
 use super::cancel::uid_of;
 use super::images::Triggers;
 use super::interrupted::{Add, Boot, Checked, FileId, Installing, Process, Removal, Source};
+use super::links;
 use super::progress::{Meter, Progress, Reporter};
 use super::verify::{Build, Difference, Expected};
 use crate::Error;
@@ -294,6 +295,34 @@ impl Handle {
             .alpm
             .pkg_load(path.to_string_lossy().as_ref(), true, SigLevel::NONE)?;
         Ok(file_names(package.pkg()))
+    }
+
+    /// Bytes the package at `path` takes once installed.
+    pub(super) fn size_of(&self, path: &Path) -> Result<u64, alpm::Error> {
+        let path = path.to_string_lossy();
+        let package = self.alpm.pkg_load(&*path, false, SigLevel::NONE)?;
+        Ok(u64::try_from(package.pkg().isize()).unwrap_or(0))
+    }
+
+    /// The packages in the files `built` here.
+    pub(super) fn read_built(
+        &self,
+        built: &[PathBuf],
+    ) -> Result<Vec<links::Installing>, alpm::Error> {
+        let read = |path: &PathBuf| {
+            let file = path.to_string_lossy();
+            let package = self.alpm.pkg_load(&*file, false, SigLevel::NONE)?;
+            let package = package.pkg();
+            Ok(links::Installing {
+                name: package.name().to_owned(),
+                version: package.version().to_string(),
+                path: path.clone(),
+                depends: package.depends().iter().map(ToString::to_string).collect(),
+                built_elsewhere: true,
+                archived: false,
+            })
+        };
+        built.iter().map(read).collect()
     }
 
     /// The files all of `packages` install.

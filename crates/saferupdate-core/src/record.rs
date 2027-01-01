@@ -43,6 +43,11 @@ pub struct LastRun {
     /// Why it stopped, refused or failed, or what it found of a run cut
     /// short, for a person to read.
     pub errors: Vec<String>,
+    /// Those of `errors` that the next start may need put right: what the
+    /// install itself, a package's script or a hook failed at. None in a
+    /// record of a version before 0.12.
+    #[serde(default)]
+    pub faults: Option<Vec<String>>,
     /// The services that stopped while their files were replaced, and could
     /// not be started again. What installed may need a restart to run them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -171,6 +176,7 @@ impl LastRun {
             held: Vec::new(),
             archived: Vec::new(),
             errors: vec![why],
+            faults: Some(Vec::new()),
             stopped: Vec::new(),
             restart: false,
             reviews: Vec::new(),
@@ -180,13 +186,9 @@ impl LastRun {
 
     /// What of this record the next one keeps, on a machine last started at
     /// `booted`: not what failed of a package that has installed again since.
-    fn unsettled(mut self, booted: u64) -> Vec<Earlier> {
+    fn unsettled(self, booted: u64) -> Vec<Earlier> {
         if self.finished < booted {
             return Vec::new();
-        }
-        // That it finished is said last, and is no failure.
-        if self.outcome == Outcome::Finished {
-            self.errors.pop();
         }
         let mut earlier = self.earlier;
         for run in &mut earlier {
@@ -196,10 +198,11 @@ impl LastRun {
             });
         }
         earlier.retain(|run| !run.errors.is_empty());
-        if self.restart && !self.errors.is_empty() {
+        let errors = self.faults.unwrap_or(self.errors);
+        if self.restart && !errors.is_empty() {
             earlier.push(Earlier {
                 started: self.started,
-                errors: self.errors,
+                errors,
             });
         }
         earlier
@@ -373,7 +376,8 @@ mod tests {
         let night = |started: u64, restart, error: Option<&str>| LastRun {
             outcome: Outcome::Installed,
             restart,
-            errors: error.map(str::to_owned).into_iter().collect(),
+            errors: vec!["a build failed".to_owned()],
+            faults: Some(error.map(str::to_owned).into_iter().collect()),
             ..LastRun::refused(started, String::new())
         };
         let dir = tempfile::tempdir().unwrap();
@@ -406,10 +410,7 @@ mod tests {
         assert_eq!(kept.earlier.len(), 1, "a newer mesa installed");
         assert_eq!(kept.earlier[0].errors, ["no boot image"]);
 
-        written(LastRun {
-            outcome: Outcome::Finished,
-            ..night(now + 6, true, Some("It was finished at this start."))
-        });
+        written(night(now + 6, true, None));
         assert_eq!(written(night(now + 7, false, None)).earlier.len(), 1);
 
         written(night(now - 20, true, Some("no boot image")));

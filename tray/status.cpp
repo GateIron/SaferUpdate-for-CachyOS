@@ -185,15 +185,10 @@ QStringList Status::problems() const
 
 bool Status::restartWithheld() const
 {
-    const auto isOpen = [this](const LastRun::Failure &failure) {
-        return !unanswered(failure.errors).isEmpty();
-    };
-    QStringList errors = m_lastRun->errors();
-    // That it finished is said last, and is no failure.
-    if (m_lastRun->outcome() == LastRun::Outcome::Finished && !errors.isEmpty()) {
-        errors.removeLast();
-    }
-    return (m_lastRun->restart() && !unanswered(errors).isEmpty()) || std::ranges::any_of(m_lastRun->earlier(), isOpen);
+    return (m_lastRun->restart() && !unanswered(m_lastRun->faults()).isEmpty())
+        || std::ranges::any_of(m_lastRun->earlier(), [this](const LastRun::Failure &failure) {
+               return !unanswered(failure.errors).isEmpty();
+           });
 }
 
 #include "moc_status.cpp"

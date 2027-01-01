@@ -1,0 +1,83 @@
+{
+  "format_version": 1,
+  "started": 1798196405,
+  "finished": 1798196817,
+  "outcome": "cancelled",
+  "installed": [
+    {
+      "name": "alsa-lib",
+      "from": "1.0-1",
+      "version": "1.0-2"
+    },
+    {
+      "name": "bash",
+      "from": "1.0-1",
+      "version": "1.0-2"
+    },
+    {
+      "name": "binutils",
+      "from": "1.0-1",
+      "version": "1.0-2"
+    },
+    {
+      "name": "brave-bin",
+      "from": "1.0-1",
+      "version": "1.0-2"
+    },
+    {
+      "name": "cachyos-settings",
+      "from": "1.0-1",
+      "version": "1.0-2"
+    },
+    {
+      "name": "curl",
+      "from": "1.0-1",
+      "version": "1.0-2"
+    },
+    {
+      "name": "dbus",
+      "from": "1.0-1",
+      "version": "1.0-2"
+    },
+    {
+      "name": "ffmpeg",
+      "from": "1.0-1",
+      "version": "1.0-2"
+    },
+    {
+      "name": "firefox",
+      "from": "1.0-1",
+      "version": "1.0-2"
+    },
+    {
+      "name": "gcc",
+      "from": "1.0-1",
+      "version": "1.0-2"
+    },
+    {
+      "name": "gcc-libs",
+      "from": "1.0-1",
+      "version": "1.0-2"
+    },
+    {
+      "name": "linux-cachyos",
+      "from": "7.3.6-1",
+      "version": "7.3.9-1"
+    }
+  ],
+  "removed": [],
+  "archived": [],
+  "held": [],
+  "errors": [
+    "the update was stopped"
+  ],
+  "restart": true,
+  "reviews": [
+    {
+      "name": "example-tool",
+      "version": "1.4-1",
+      "changes": "/var/lib/saferupdate/aur/example-tool/1.4-1.diff"
+    }
+  ],
+  "faults": []
+}

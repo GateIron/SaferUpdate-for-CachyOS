@@ -62,6 +62,8 @@ public:
     // Why it stopped, was refused or failed, for a person to read, until
     // dismissed.
     QStringList errors() const;
+    // Those of them that the next start may need put right.
+    QStringList faults() const;
     // The services it stopped and could not start again, until dismissed.
     QStringList stopped() const;
     struct Failure {
@@ -95,6 +97,7 @@ private:
     PackageList *m_removals;
     PackageList *m_reviews;
     QStringList m_errors;
+    QStringList m_faults;
     QStringList m_stopped;
     QList<Failure> m_earlier;
 };

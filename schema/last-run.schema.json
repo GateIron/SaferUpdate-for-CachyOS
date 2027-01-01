@@ -25,6 +25,17 @@
         "type": "string"
       }
     },
+    "faults": {
+      "description": "Those of `errors` that the next start may need put right: what the install itself, a package's script or a hook failed at. None in a record of a version before 0.12.",
+      "type": [
+        "array",
+        "null"
+      ],
+      "default": null,
+      "items": {
+        "type": "string"
+      }
+    },
     "finished": {
       "description": "When it finished, in seconds since the Unix epoch.",
       "type": "integer",

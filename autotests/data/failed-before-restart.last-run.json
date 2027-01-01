@@ -34,5 +34,8 @@
       "version": "1.4-1",
       "changes": "/var/lib/saferupdate/aur/example-tool/1.4-1.diff"
     }
+  ],
+  "faults": [
+    "90-mkinitcpio-install.hook: command failed to execute correctly"
   ]
 }

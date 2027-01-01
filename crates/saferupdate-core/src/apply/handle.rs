@@ -41,6 +41,8 @@ pub(super) struct Shared {
     /// What the run's record gives as errors: those libalpm logged, and what
     /// else a person is told.
     pub(super) errors: Vec<String>,
+    /// Those of them that came once libalpm had started changing packages.
+    pub(super) faults: Vec<String>,
     /// The services that could not be started again.
     pub(super) stopped: Vec<String>,
 }
@@ -55,8 +57,18 @@ impl Shared {
             changing: None,
             subject: None,
             errors: Vec::new(),
+            faults: Vec::new(),
             stopped: Vec::new(),
         }))
+    }
+
+    /// Takes what libalpm says failed.
+    fn fail(&mut self, message: String) {
+        let error = self.about_subject(message);
+        if self.installing {
+            self.faults.push(error.clone());
+        }
+        self.errors.push(error);
     }
 
     /// `message`, naming the package or hook it is about.
@@ -168,7 +180,7 @@ impl Handle {
                         let mut shared = lock(&subjects);
                         let error = shared.about_subject(failure.to_owned());
                         if !shared.errors.contains(&error) {
-                            shared.errors.push(error);
+                            shared.fail(failure.to_owned());
                         }
                     }
                     return;
@@ -182,8 +194,7 @@ impl Handle {
             let message = message.trim_end().to_owned();
             let mut shared = lock(&log);
             if level.contains(LogLevel::ERROR) {
-                let error = shared.about_subject(message);
-                shared.errors.push(error);
+                shared.fail(message);
             } else if level.contains(LogLevel::WARNING) {
                 shared.reporter.send(Progress::Noted(message));
             }

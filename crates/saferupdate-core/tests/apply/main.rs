@@ -247,6 +247,7 @@ fn an_error_in_a_packages_script_names_the_package() {
         record.errors.iter().any(|error| error == signal),
         "{record:#?}"
     );
+    assert_eq!(record.faults.as_ref(), Some(&record.errors));
 }
 
 /// A commit that fails before a package installs, here on a file nothing
@@ -1930,6 +1931,7 @@ fn a_build_that_fails_fails_the_run_and_keeps_what_installed() {
 
     assert_eq!(record.outcome, Outcome::Failed, "{record:#?}");
     assert!(record.errors[0].contains("aur.log"), "{:?}", record.errors);
+    assert_eq!(record.faults, Some(Vec::new()), "the next start needs none");
     assert_eq!(sandbox.installed("editor").as_deref(), Some("2-1"));
     assert_eq!(sandbox.installed("app").as_deref(), Some("1-1"));
     let builds = sandbox.target.state_dir.join("build/builds");

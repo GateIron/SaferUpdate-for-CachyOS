@@ -779,6 +779,13 @@ TestCase {
         verify(item("runErrors").text.endsWith("\ndocker.service stopped while its files were replaced, and could not be started again."), item("runErrors").text);
     }
 
+    function test_restartIsOfferedAfterACancelledBuild() {
+        waitForLastRun("cancelled-before-restart.last-run.json");
+        mock.setRestartNeeded(true);
+        tryCompare(item("restartMessage"), "visible", true);
+        compare(item("runErrors").type, Kirigami.MessageType.Information);
+    }
+
     function test_programsToRestart() {
         const message = item("outdatedMessage");
         verify(!message.visible);

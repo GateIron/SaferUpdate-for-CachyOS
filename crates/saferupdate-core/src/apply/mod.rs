@@ -2179,7 +2179,20 @@ impl<'u> Run<'u> {
             Ok(_) => Vec::new(),
             Err(error) => vec![chain(error)],
         };
-        errors.append(&mut lock(&self.shared).errors);
+        let (mut logged, mut faults, stopped, installing) = {
+            let mut shared = lock(&self.shared);
+            (
+                std::mem::take(&mut shared.errors),
+                std::mem::take(&mut shared.faults),
+                std::mem::take(&mut shared.stopped),
+                shared.installing,
+            )
+        };
+        // A build that fails, or a cancel, leaves what installed before whole.
+        if installing && !matches!(result, Ok(_) | Err(Error::Cancelled | Error::Build { .. })) {
+            faults.extend(errors.iter().cloned());
+        }
+        errors.append(&mut logged);
         let held = self
             .plan
             .iter()
@@ -2212,7 +2225,8 @@ impl<'u> Run<'u> {
             held,
             archived,
             errors,
-            stopped: std::mem::take(&mut lock(&self.shared).stopped),
+            faults: Some(faults),
+            stopped,
             restart,
             reviews: self.reviews.clone(),
             earlier: Vec::new(),

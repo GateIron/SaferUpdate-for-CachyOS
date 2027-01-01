@@ -2568,7 +2568,7 @@ fn a_library_installs_only_with_every_program_built_for_it() {
 /// Temporary, with the rules' `[gateiron]`.
 #[test]
 #[ignore = "installs packages: root in a throwaway container only"]
-fn a_release_that_links_what_a_library_drops_holds_that_alone() {
+fn a_release_that_links_what_a_library_drops_installs_and_holds_that() {
     let _serial = installing();
     let signer = Signer::new();
     let machine = Machine::new().installed([lsp("0.7.0-1", 1)]);
@@ -2582,6 +2582,8 @@ fn a_release_that_links_what_a_library_drops_holds_that_alone() {
     assert_eq!(record.outcome, Outcome::Installed, "{record:#?}");
     assert_eq!(sandbox.installed("bar").as_deref(), Some("2-1"));
     assert_eq!(sandbox.installed("foo").as_deref(), Some("1-1"));
+    let released = sandbox.installed("logout-screen-plus");
+    assert_eq!(released.as_deref(), Some("0.8.0-1"));
 }
 
 /// What it needs from the AUR fails to build, or there is no room for the files

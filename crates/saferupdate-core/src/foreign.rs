@@ -16,6 +16,7 @@
 //! a person installs it sooner.
 
 use crate::language::{self, LANGUAGES, Language};
+use crate::learned::Learned;
 use crate::modules::{Kernels, lacking, served};
 use crate::plan::{
     Built, DroppedSoname, ForeignChange, ForeignUpdate, HoldReason, Need, Origin, PendingUpgrade,
@@ -24,7 +25,7 @@ use crate::plan::{
 use crate::planner::{Kept, Local, Offer, PackageManager, Pending};
 use crate::rules::Rules;
 use crate::sources::{Aur, AurPackage, Maintainers, Seen, Unavailable, Waiting};
-use alpm::{Dep, Depend, vercmp};
+use alpm::{Dep, Depend, Version, vercmp};
 use alpm_utils::depends::{satisfies_dep, satisfies_provide};
 use std::cmp::{Ordering, Reverse};
 use std::collections::{BTreeMap, BTreeSet};
@@ -229,29 +230,65 @@ fn undeclared(mut causes: Vec<Rebuild>) -> Vec<Rebuild> {
 }
 
 /// Ties each library to the next release of GateIron's packages that link what
-/// it drops, or has it wait until there is one. Temporary, with the rules'
-/// `[gateiron]`.
+/// it drops, or has it wait until there is one that does not. Temporary, with
+/// the rules' `[gateiron]`.
 pub(crate) fn tie_releases(
     found: &mut Found,
     pending: &Pending,
     manager: &impl PackageManager,
     rules: &Rules,
+    learned: &Learned,
 ) {
     let dropped = dropped(&pending.offers);
     let kept = pending.kept.iter();
     for kept in kept.filter(|kept| kept.foreign && rules.is_gateiron(&kept.name)) {
         let causes = broken(kept, &dropped, manager);
         let mut updates = found.updates.iter_mut();
-        if let Some(release) = updates.find(|update| update.name == kept.name) {
-            let declared = causes.iter().filter_map(|r| r.declared_by(&kept.name));
-            found.dropped.extend(declared);
-            let mut causes = causes.into_iter();
-            release.rebuild = causes.next();
-            release.also_for = causes.collect();
-        } else {
-            found.hold_for(&undeclared(causes), kept);
+        let release = updates.find(|update| update.name == kept.name);
+        let (cured, kept_back): (Vec<_>, Vec<_>) = causes.into_iter().partition(|cause| {
+            let release = release.as_deref();
+            release.is_some_and(|release| !needs_old(release, cause, &pending.offers, learned))
+        });
+        let declared = cured.iter().filter_map(|r| r.declared_by(&kept.name));
+        found.dropped.extend(declared);
+        if let Some(release) = release {
+            let mut cured = cured.into_iter();
+            release.rebuild = cured.next();
+            release.also_for = cured.collect();
         }
+        found.hold_for(&undeclared(kept_back), kept);
     }
+}
+
+/// Whether `release` says, or was `learned`, to need the installed build of
+/// the library that `cause` is for and not the one among `offers`.
+fn needs_old(
+    release: &ForeignUpdate,
+    cause: &Rebuild,
+    offers: &[Offer],
+    learned: &Learned,
+) -> bool {
+    let mut offers = offers.iter();
+    let library = offers.find(|offer| Some(&*offer.package.name) == cause.built_for());
+    let Some((library, installed)) = library.and_then(|o| Some((o, o.installed.as_ref()?))) else {
+        return false;
+    };
+    let answers = |need: &Depend, version: &str, provides: &[String]| {
+        satisfies_dep(need, &*library.package.name, Version::new(version))
+            || provides
+                .iter()
+                .any(|provide| satisfies_provide(need, Depend::new(provide.as_str())))
+    };
+    let learned = learned.of(&release.name, &release.version);
+    let learned = learned.filter(|need| need.any_of.is_empty());
+    let needs = release.depends.iter();
+    needs
+        .chain(learned.map(|need| &need.dependency))
+        .map(|need| Depend::new(need.as_str()))
+        .any(|need| {
+            answers(&need, &installed.version, &installed.provides)
+                && !answers(&need, &library.package.version, &library.relations.provides)
+        })
 }
 
 impl Found {

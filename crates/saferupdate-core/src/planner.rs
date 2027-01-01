@@ -418,7 +418,7 @@ pub fn plan(
     let released = gateiron::updates(&pending, manager, rules, sources.releases);
     found.updates.extend(released.updates);
     found.barred.extend(released.barred);
-    foreign::tie_releases(&mut found, &pending, manager, rules);
+    foreign::tie_releases(&mut found, &pending, manager, rules, &local.learned);
     let names = found.updates.iter().map(|update| &update.name);
     found.barred.extend(ignored(names, manager));
     let mut warnings = std::mem::take(&mut found.warnings);

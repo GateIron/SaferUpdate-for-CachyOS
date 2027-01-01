@@ -126,11 +126,13 @@ fn a_library_waits_for_a_release_of_what_links_it() {
     let installed = pkg("logout-screen-plus", "0.7.0-1").file("usr/bin/lsp", program);
     let declared = installed.clone().depends("libfoo.so=1-64");
     let package = pkg("logout-screen-plus", "0.8.0-1");
-    for (installed, mut recorded, goes) in [
-        (&installed, signed(&package, &signer), true),
-        (&declared, signed(&package, &signer), true),
-        (&installed, release(&package), false),
-        (&installed, Recorded::new(), false),
+    let needs_old = package.clone().depends("libfoo.so=1-64");
+    for (installed, mut recorded, releases, goes) in [
+        (&installed, signed(&package, &signer), 1, true),
+        (&declared, signed(&package, &signer), 1, true),
+        (&installed, signed(&needs_old, &signer), 1, false),
+        (&installed, release(&package), 0, false),
+        (&installed, Recorded::new(), 0, false),
     ] {
         let machine = Machine::new()
             .installed([libfoo(1), installed.clone()])
@@ -138,7 +140,7 @@ fn a_library_waits_for_a_release_of_what_links_it() {
 
         let plan = machine.plan_with(&signer.rules(), &mut recorded);
 
-        assert_eq!(plan.gateiron_installs().count(), usize::from(goes));
+        assert_eq!(plan.gateiron_installs().count(), releases);
         if goes {
             installs(&plan, "libfoo");
         } else {

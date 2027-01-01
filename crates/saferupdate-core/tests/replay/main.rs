@@ -18,6 +18,8 @@ mod machine;
 mod news;
 mod news_corpus;
 mod recorded;
+#[path = "../support/shown.rs"]
+mod shown;
 
 use alpm::vercmp;
 use corpus::Corpus;
@@ -29,6 +31,7 @@ use saferupdate_core::plan::{HoldReason, Plan, Status};
 use saferupdate_core::planner::Pick;
 use saferupdate_core::rules::Rules;
 use serde_json::Value;
+use shown::pick_from;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -144,11 +147,9 @@ fn what_can_be_picked_installs_the_first_night_it_waits() {
             let together = with_what_it_needs(&night.plan, &package.name);
             let picks = together
                 .iter()
-                .map(|name| Pick {
-                    name: (*name).to_owned(),
-                    version: night.plan.package(name).unwrap().package.version.clone(),
-                    told_waits: true,
-                    provider: None,
+                .map(|name| {
+                    let version = &night.plan.package(name).unwrap().package.version;
+                    pick_from(&night.plan, name, version)
                 })
                 .collect();
             let plan = machine::picked(&CORPUS, &Rules::default(), &YEAR, at, picks);
@@ -198,12 +199,9 @@ fn each_older_build_that_waits_installs_the_first_night_when_picked() {
                 let offered = &night.plan.package(name).unwrap().package;
                 picks.insert((name.clone(), offered.version.clone()));
             }
-            let told = picks.iter().map(|(name, version)| Pick {
-                name: name.clone(),
-                version: version.clone(),
-                told_waits: true,
-                provider: None,
-            });
+            let told = picks
+                .iter()
+                .map(|(name, version)| pick_from(&night.plan, name, version));
             let plan = machine::picked(&CORPUS, &Rules::default(), &YEAR, at, told.collect());
             assert_eq!(installs(&plan), picks, "{}", night.date());
             tried += 1;
@@ -238,7 +236,7 @@ fn what_is_ready_installs_the_same_when_picked() {
         let picks = ready.iter().map(|(name, version)| Pick {
             name: name.clone(),
             version: version.clone(),
-            told_waits: false,
+            reasons: Vec::new(),
             provider: None,
         });
         let plan = machine::picked(&CORPUS, &Rules::default(), &YEAR, at, picks.collect());

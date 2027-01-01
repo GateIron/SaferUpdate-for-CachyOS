@@ -97,10 +97,16 @@ QVariantList conflictsIn(const QJsonObject &plan)
     QVariantList conflicts;
     for (const QJsonValue &value : plan.value(u"conflicts").toArray()) {
         QVariantMap conflict = value.toObject().toVariantMap();
+        const QStringList both{conflict.value(u"package"_s).toString(), conflict.value(u"with"_s).toString()};
         QVariantList choices;
         for (const QJsonValue &choice : value.toObject().value(u"choices").toArray()) {
             QVariantMap told = choice.toObject().toVariantMap();
             told.insert(u"needing"_s, Holds::shortList(told.value(u"needed_by"_s).toStringList()));
+            QStringList also = told.value(u"installs"_s).toStringList() + told.value(u"brings"_s).toMap().keys();
+            also.removeIf([&both](const QString &name) {
+                return both.contains(name);
+            });
+            told.insert(u"also"_s, Holds::shortList(also));
             choices << told;
         }
         conflict.insert(u"choices"_s, choices);
@@ -205,7 +211,10 @@ QVariantList Plan::conflicts() const
 QString Plan::pickedFor(const QVariantMap &choice) const
 {
     QJsonArray picked = m_updates->picks(QJsonArray::fromVariantList(choice.value(u"installs"_s).toList()));
-    picked << QJsonObject{{u"name"_s, choice.value(u"removes"_s).toString()}, {u"version"_s, choice.value(u"version"_s).toString()}, {u"remove"_s, true}};
+    picked << QJsonObject{{u"name"_s, choice.value(u"removes"_s).toString()},
+                          {u"version"_s, choice.value(u"version"_s).toString()},
+                          {u"remove"_s, true},
+                          {u"brings"_s, QJsonObject::fromVariantMap(choice.value(u"brings"_s).toMap())}};
     return QString::fromUtf8(QJsonDocument(picked).toJson(QJsonDocument::Compact));
 }
 

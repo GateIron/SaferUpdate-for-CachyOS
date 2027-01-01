@@ -10,16 +10,18 @@ mod support;
 
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
+use saferupdate_core::conflicts::FileConflict;
 use saferupdate_core::plan::{
     Built, Change, ForeignChange, HoldReason, KeptFor, Missing, Need, Plan, Rebuild, Status,
 };
-use saferupdate_core::planner::{Local, Pick};
+use saferupdate_core::planner::Local;
 use saferupdate_core::record::Held;
 use saferupdate_core::rules::Rules;
 use saferupdate_core::sources::{FailedBuild, Seen, Waiting};
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::process::Command;
+use support::shown::pick_from;
 use support::{
     CREATED, MAINTAINER, Machine, Pkg, Recorded, days_ago, foreign, holds, installs, pkg,
 };
@@ -401,6 +403,32 @@ fn a_library_a_foreign_package_may_link_to_is_not_removed_unasked() {
 }
 
 #[test]
+fn a_library_a_foreign_package_links_to_is_not_offered_for_removal() {
+    let libfoo = || pkg("libfoo", "1-1").file("usr/lib/libfoo.so.1", Vec::new());
+    let machine = Machine::new()
+        .installed([
+            pkg("player", "1-1"),
+            libfoo(),
+            pkg("app", "1.0-1").file("usr/bin/app", program_linking_libfoo()),
+        ])
+        .repo("extra", [pkg("player", "2-1"), libfoo()]);
+    let mut local = Local::default();
+    local.conflicts.add([FileConflict {
+        package: "player".to_owned(),
+        version: "2-1".to_owned(),
+        with: "libfoo".to_owned(),
+        with_version: "1-1".to_owned(),
+    }]);
+
+    let plan = machine.plan_settled(&Rules::default(), &mut Recorded::new(), &mut local);
+
+    let [player, libfoo] = &plan.conflicts()[0].choices;
+    assert!(player.may_be_made);
+    assert!(!libfoo.may_be_made);
+    assert_eq!(libfoo.needed_by, BTreeSet::from(["app".to_owned()]));
+}
+
+#[test]
 fn a_package_declaring_a_dropped_soname_the_aur_lacks_holds_the_library() {
     let app = pkg("app", "1.0-1").depends("libfoo.so=1-64");
 
@@ -560,12 +588,7 @@ fn a_kernel_waits_for_a_module_not_built_again_unless_picked() {
         );
 
         let mut picked = Local {
-            picks: Some(vec![Pick {
-                name: "linux".to_owned(),
-                version: "7.4-1".to_owned(),
-                told_waits: true,
-                provider: None,
-            }]),
+            picks: Some(vec![pick_from(&plan, "linux", "7.4-1")]),
             ..local
         };
         let plan = machine.plan_settled(&rules, &mut recorded, &mut picked);
@@ -707,12 +730,7 @@ fn what_pacman_ignores_is_not_built() {
             assert_eq!(holds(&plan, package), reason);
             if *package == "linux" {
                 let mut picked = Local {
-                    picks: Some(vec![Pick {
-                        name: "linux".to_owned(),
-                        version: "7.4-1".to_owned(),
-                        told_waits: true,
-                        provider: None,
-                    }]),
+                    picks: Some(vec![pick_from(&plan, "linux", "7.4-1")]),
                     ..Local::default()
                 };
                 let plan = machine.plan_settled(&rules, &mut recorded(), &mut picked);

@@ -572,7 +572,10 @@ TestCase {
         tryCompare(item("conflicts"), "count", 3);
         const conflict = place => item("conflicts").itemAt(place);
         const button = (place, name) => findChild(conflict(place), name);
-        compare(conflict(0).text, "<b>(1) mesa</b> could not be updated because it conflicts with <b>(2) mesa-git</b>. Both cannot be updated.");
+        compare(conflict(0).text, "<b>(1) mesa</b> could not be updated because it conflicts with <b>(2) mesa-git</b>. Both cannot be updated.<br/>Remove (2) and Update (1): Also installs example-loader.");
+        verify(!/computer/.test(conflict(1).text), "the other can go");
+        verify(conflict(2).text.endsWith("<br/>(2) cannot be removed, because the computer needs it."), conflict(2).text);
+        verify(!button(2, "removeFirst").visible && !button(2, "removeSecond").visible);
         verify(!button(1, "removeSecond").visible, "example-player needs it");
         mouseClick(button(0, "removeSecond"));
         tryCompare(mock, "calls", ["Install(mesa 1:26.4.0-1, mesa-git 26.5.0_devel.r1100-1)"]);

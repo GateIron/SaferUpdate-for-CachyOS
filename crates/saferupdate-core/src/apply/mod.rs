@@ -53,7 +53,7 @@ use crate::plan::{
     Change, ForeignChange, ForeignUpdate, HoldReason, Missing, Need, Origin, Plan, PlanEntry,
     Rebuild, Status,
 };
-use crate::planner::{self, Local, Pick};
+use crate::planner::{self, ChosenRemoval, Local, Pick};
 use crate::record::{self, Changes, Held, LastRun, Outcome, Removed, Review};
 use crate::rules::Rules;
 use crate::sources::{Acknowledged, Aur, AurPackage, Maintainers, Seen, Sources, Unavailable};
@@ -408,7 +408,7 @@ pub struct Update<'a> {
     reporter: Reporter,
     approved: Vec<Held>,
     picks: Option<Vec<Pick>>,
-    remove: Option<String>,
+    remove: Option<ChosenRemoval>,
 }
 
 impl<'a> Update<'a> {
@@ -441,11 +441,11 @@ impl<'a> Update<'a> {
         self
     }
 
-    /// Removes `package`, which a person chose to do without as another
-    /// conflicts with it, unless something needs it.
+    /// Removes what a person `chose` to do without, with the picks, or
+    /// changes nothing should any of it no longer be as it was shown to them.
     #[must_use]
-    pub fn with_removal(mut self, package: String) -> Self {
-        self.remove = Some(package);
+    pub fn with_removal(mut self, chose: ChosenRemoval) -> Self {
+        self.remove = Some(chose);
         self
     }
 
@@ -685,7 +685,7 @@ struct Run<'u> {
     reporter: &'u Reporter,
     approved: &'u [Held],
     picks: Option<&'u [Pick]>,
-    remove: Option<&'u str>,
+    remove: Option<&'u ChosenRemoval>,
     shared: Arc<Mutex<Shared>>,
     plan: Option<Plan>,
     /// When it did, in seconds since the Unix epoch.
@@ -721,7 +721,7 @@ impl<'u> Run<'u> {
             reporter: &update.reporter,
             approved: &update.approved,
             picks: update.picks.as_deref(),
-            remove: update.remove.as_deref(),
+            remove: update.remove.as_ref(),
             shared: Shared::new(update.reporter.clone()),
             plan: None,
             log: None,
@@ -824,7 +824,7 @@ impl<'u> Run<'u> {
                 .map(|&missing| HoldReason::NoBuilder { missing }),
             approved: self.approved.to_vec(),
             picks: self.picks.map(<[Pick]>::to_vec),
-            remove: self.remove.map(str::to_owned),
+            remove: self.remove.cloned(),
             conflicts: conflicts.clone(),
             left_out: Vec::new(),
             kept: Kept::load(&target.kept()),
@@ -1004,9 +1004,13 @@ impl<'u> Run<'u> {
             let conflicting;
             (lacked, conflicting) = self.check_files(config, &plan, &downloads)?;
             self.stop_if_asked()?;
-            let is_new = self.note_conflicts(conflicting)?;
+            let is_new = self.note_conflicts(conflicting.clone())?;
             if lacked.is_empty() {
                 if is_new {
+                    continue;
+                }
+                if !conflicting.is_empty() {
+                    self.stop_for_conflicts(&plan, &conflicting)?;
                     continue;
                 }
                 match self.part(config, &plan, &downloads)? {
@@ -1040,6 +1044,29 @@ impl<'u> Run<'u> {
                 .map_err(|source| Error::State { path, source })?;
         }
         Ok(is_new)
+    }
+
+    /// Has the updates wait that `plan` installs though what they bring was
+    /// `known` to conflict.
+    fn stop_for_conflicts(&mut self, plan: &Plan, known: &[FileConflict]) -> Result<(), Error> {
+        let before = self.stopped.len();
+        let installs = || {
+            let entries = plan.packages().iter();
+            let installing = entries.filter(|entry| entry.status == Status::Install);
+            installing.map(|entry| &entry.package)
+        };
+        for conflict in known {
+            for (package, reason) in conflict.sides() {
+                let cause = planner::brought_by(package, installs());
+                if installs().any(|install| install.name == cause) {
+                    self.stopped.entry(cause.to_owned()).or_insert(reason);
+                }
+            }
+        }
+        if self.stopped.len() == before {
+            return Err(Error::Unsettled(MAX_PLANS));
+        }
+        Ok(())
     }
 
     /// What the packages in `downloads`, and those `plan` holds back, would
@@ -1319,7 +1346,8 @@ impl<'u> Run<'u> {
             .collect();
         let contents = links::read(&built)?;
         let found = links::conflicts(&built, &contents, &BTreeSet::new(), |_| None, &transaction);
-        if let Some(reason) = found.first().map(FileConflict::reason) {
+        if let Some(conflict) = found.first() {
+            let [(_, reason), _] = conflict.sides();
             self.note_conflicts(found)?;
             return Err(BuildError::Held(reason));
         }

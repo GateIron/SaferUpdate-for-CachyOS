@@ -61,6 +61,12 @@ impl ReleaseRules {
             .is_some_and(|watched| watched.holds == Scope::Everything)
     }
 
+    pub(super) fn is_foundation(&self, package: &str) -> bool {
+        self.packages
+            .get(package)
+            .is_some_and(|watched| watched.foundation)
+    }
+
     pub(super) fn is_release_group(&self, group: &str) -> bool {
         self.groups.iter().any(|pattern| pattern.matches(group))
     }

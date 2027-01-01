@@ -8,6 +8,8 @@
 // Each test file compiles this module, and none uses all of it.
 #![allow(dead_code)]
 
+pub mod shown;
+
 use pacmanconf::{Config, Repository};
 use saferupdate_core::apply::{Cancel, Target};
 use saferupdate_core::pacman::Pacman;

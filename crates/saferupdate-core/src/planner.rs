@@ -76,6 +76,14 @@ pub trait PackageManager {
     /// it is not installed.
     fn standing(&self, package: &str) -> Option<Standing>;
 
+    /// Whether the package manager's own configuration asks before this
+    /// package is removed.
+    fn asks_before_removing(&self, package: &str) -> bool;
+
+    /// The installed packages that may need a library of this one and do not
+    /// say so.
+    fn linking(&self, package: &str) -> BTreeSet<String>;
+
     /// The repository packages that satisfy a dependency.
     fn satisfiers(&self, dependency: &str) -> Satisfiers;
 
@@ -296,9 +304,8 @@ pub struct Local {
     pub approved: Vec<Held>,
     /// What a person picked to install, and nothing else, if one did.
     pub picks: Option<Vec<Pick>>,
-    /// The package a person chose to remove with those, as another conflicts
-    /// with it.
-    pub remove: Option<String>,
+    /// What a person chose to remove with those, if they did.
+    pub remove: Option<ChosenRemoval>,
     /// Set by [`plan`]: for each of the `picks` that does not install, and
     /// for what was to be removed and is not, a sentence that says why.
     pub left_out: Vec<String>,
@@ -311,10 +318,19 @@ pub struct Pick {
     pub name: String,
     /// The version that would be installed.
     pub version: String,
-    /// Whether the person was told that it waits.
-    pub told_waits: bool,
+    /// Every reason the person was given for it to wait.
+    pub reasons: Vec<HoldReason>,
     /// The package they chose, when several provide what it needs.
     pub provider: Option<String>,
+}
+
+/// One of two packages that conflict, which a person chose to remove.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChosenRemoval {
+    /// The package's name.
+    pub removes: String,
+    /// The conflict, as it was shown to them.
+    pub conflict: PackageConflict,
 }
 
 impl Local {
@@ -399,15 +415,11 @@ pub fn plan(
     planning.at_most = planning.settle(&Choice::Everything { ready }).ok();
     let worth_keeping = rules.worth_keeping(&graph, &settled.resolution.holds);
     let mut left_out = Vec::new();
+    let (picking, sets) = planning.picking(&settled);
     let picking = if let Some(picks) = &local.picks {
-        let remove = local.remove.as_deref();
-        let choice = planning.picked(picks, remove, &settled);
-        let picked = planning.settle(&choice)?;
-        left_out = planning.left_out(picks, remove, &settled, &picked);
-        settled = picked;
+        (settled, left_out) = planning.as_chosen(picks, &picking, &settled)?;
         None
     } else {
-        let (picking, sets) = planning.picking(&settled);
         let conflicts = planning.conflicts(&picking, &settled);
         Some((picking, sets, conflicts))
     };
@@ -537,6 +549,29 @@ impl Settled {
             .iter()
             .map(|entry| &entry.build)
             .chain(waiting.map(|entry| &entry.build))
+    }
+
+    /// The packages new to the machine that come with `installs`, by name and
+    /// version, if all it changes is to install those and remove `removes`, in
+    /// one transaction: what no repository offers installs after it.
+    fn brings(
+        &self,
+        removes: &str,
+        installs: &BTreeSet<String>,
+    ) -> Option<BTreeMap<String, String>> {
+        let mut brings = BTreeMap::new();
+        let mut missing = installs.clone();
+        for install in &self.installs {
+            if matches!(install.change, Change::Dependency(_)) {
+                brings.insert(install.name.clone(), install.version.clone());
+            } else if !missing.remove(&install.name) {
+                return None;
+            }
+        }
+        let replaces = self.installs.iter().any(|i| !i.replaces.is_empty());
+        let removes_it_alone = !replaces && self.resolution.removals.keys().eq([removes]);
+        let in_one = self.archived.is_empty() && self.foreign().all(|(_, held)| held.is_some());
+        (missing.is_empty() && removes_it_alone && in_one).then_some(brings)
     }
 
     fn into_plan(
@@ -924,11 +959,19 @@ impl<M: PackageManager> Planning<'_, '_, M> {
         after.retain(|name, _| !resolution.removals.contains_key(*name));
         let mut waits = BTreeMap::new();
         for conflict in self.local.conflicts.among(&after) {
-            let both = BTreeSet::from([conflict.package.clone(), conflict.with.clone()]);
-            let causes = resolution.causes(&both).into_iter();
-            // The other may have no update.
-            let updates = causes.filter(|name| resolution.versions.contains_key(name));
-            waits.extend(updates.map(|name| (name, conflict.reason())));
+            for (package, reason) in conflict.sides() {
+                let cause = if resolution.additions.contains_key(package) {
+                    package
+                } else {
+                    brought_by(package, installs)
+                };
+                let causes = resolution.causes(&BTreeSet::from([cause.to_owned()]));
+                // The other may have no update.
+                let updates = causes
+                    .into_iter()
+                    .filter(|name| resolution.versions.contains_key(name));
+                waits.extend(updates.map(|name| (name, reason.clone())));
+            }
         }
         waits
     }
@@ -943,8 +986,8 @@ impl<M: PackageManager> Planning<'_, '_, M> {
         let waits = recommended.held();
         let mut found = Vec::new();
         for conflict in self.local.conflicts.iter() {
-            let reason = conflict.reason();
-            let waiting = || waits.iter().filter(|(_, why)| **why == reason);
+            let why = conflict.sides().map(|(_, reason)| reason);
+            let waiting = || waits.iter().filter(|(_, reason)| why.contains(reason));
             // One new to the machine stands for the update it comes with.
             let side = |name: &str, other: &str| {
                 if self.manager.standing(name).is_some() {
@@ -958,11 +1001,16 @@ impl<M: PackageManager> Planning<'_, '_, M> {
             if let (Some(one), Some(other), true) = (one, other, waiting().next().is_some())
                 && one != other
             {
+                let choices = [
+                    self.conflict_choice(&one, &other, picking, recommended),
+                    self.conflict_choice(&other, &one, picking, recommended),
+                ];
+                let may_be_made = choices.iter().any(|choice| choice.may_be_made);
+                if !may_be_made && !choices.iter().all(ConflictChoice::says_why_not) {
+                    continue;
+                }
                 found.push(PackageConflict {
-                    choices: [
-                        self.conflict_choice(&one, &other, picking, recommended),
-                        self.conflict_choice(&other, &one, picking, recommended),
-                    ],
+                    choices,
                     package: one,
                     version: conflict.version.clone(),
                     with: other,
@@ -992,6 +1040,16 @@ impl<M: PackageManager> Planning<'_, '_, M> {
                 next.extend(picking.needs.iter().map(String::as_str));
             }
         }
+        // What no repository offers installs after the removal, so the package
+        // stays as it is, and its update comes with the next.
+        if self
+            .found
+            .updates
+            .iter()
+            .any(|u| installs.contains(&u.name))
+        {
+            installs.clear();
+        }
         // What is new to the machine comes with what needs it.
         let picks: Vec<Pick> = self
             .versions()
@@ -999,30 +1057,56 @@ impl<M: PackageManager> Planning<'_, '_, M> {
             .map(|(name, version)| Pick {
                 name: name.to_owned(),
                 version: version.to_owned(),
-                told_waits: true,
+                reasons: Vec::new(),
                 provider: None,
             })
             .collect();
         installs.retain(|name| picks.iter().any(|pick| pick.name == *name));
-        let choice = self.picked(&picks, Some(removes), recommended);
-        let may_be_made = self.settle(&choice).is_ok_and(|settled| {
-            let held = settled.held();
-            settled.resolution.removals.contains_key(removes)
-                && !installs.iter().any(|name| held.contains_key(name))
-        });
-        let needed_by = if may_be_made {
-            BTreeSet::new()
+        let computer_needs = self.computer_needs(removes);
+        let mut needed_by = self.manager.linking(removes);
+        needed_by.remove(stays);
+        let brings = if computer_needs || !needed_by.is_empty() {
+            None
         } else {
-            self.needing(removes)
+            let choice = self.picked(&picks, Some(removes), &BTreeMap::new(), recommended);
+            let settled = self.settle(&choice).ok();
+            settled.and_then(|settled| settled.brings(removes, &installs))
         };
+        if brings.is_none() {
+            needed_by.extend(self.needing(removes));
+        }
         let standing = self.manager.standing(removes);
         ConflictChoice {
             removes: removes.to_owned(),
             version: standing.map_or_else(String::new, |standing| standing.version),
-            may_be_made,
+            may_be_made: brings.is_some(),
             installs,
+            brings: brings.unwrap_or_default(),
             needed_by,
+            computer_needs,
         }
+    }
+
+    /// Whether the computer runs on the installed `package`, which then stays
+    /// whatever conflicts with it.
+    fn computer_needs(&self, package: &str) -> bool {
+        let offer = self
+            .offers
+            .iter()
+            .find(|offer| offer.package.name == package);
+        let kept = self.kept.iter().find(|kept| kept.name == package);
+        let installed = offer
+            .and_then(|offer| offer.installed.as_ref())
+            .or(kept.map(|kept| &kept.build));
+        let mut provides = installed.iter().flat_map(|build| &build.provides);
+        offer.is_some_and(|offer| offer.kernel || offer.modules)
+            || kept.is_some_and(|kept| !kept.modules.is_empty())
+            || self.manager.asks_before_removing(package)
+            || self.rules.is_essential(package)
+            || provides.any(|provided| {
+                self.rules
+                    .is_essential(Depend::new(provided.as_str()).name())
+            })
     }
 
     /// The installed packages that need `package` as they are now.
@@ -1075,20 +1159,66 @@ impl<M: PackageManager> Planning<'_, '_, M> {
             .collect()
     }
 
+    /// What installs of the `picks` of a person, of what `recommended`
+    /// settled, and a sentence for each that says why it does not. What they
+    /// chose to remove goes in the one transaction they were shown, or nothing
+    /// changes. `picking` is what each update needs.
+    fn as_chosen(
+        &mut self,
+        picks: &[Pick],
+        picking: &BTreeMap<String, Picking>,
+        recommended: &Settled,
+    ) -> Result<(Settled, Vec<String>), Error> {
+        let untold = untold(picks, picking, recommended);
+        let Some(ChosenRemoval { removes, conflict }) = &self.local.remove else {
+            let settled = self.settle(&self.picked(picks, None, &untold, recommended))?;
+            let left_out = self.left_out(picks, &untold, recommended, &settled);
+            return Ok((settled, left_out));
+        };
+        let shown = conflict.choices.iter().find(|choice| {
+            let installs = picks.iter().map(|pick| &pick.name);
+            choice.may_be_made
+                && choice.removes == *removes
+                && choice.installs == installs.cloned().collect()
+        });
+        if let Some(shown) = shown
+            && self.conflicts(picking, recommended).contains(conflict)
+        {
+            let choice = self.picked(picks, Some(removes), &untold, recommended);
+            let settled = self.settle(&choice)?;
+            if settled.brings(removes, &shown.installs).as_ref() == Some(&shown.brings) {
+                return Ok((settled, Vec::new()));
+            }
+        }
+        let unchanged = self.settle(&self.picked(&[], None, &untold, recommended))?;
+        let mut left_out = self.left_out(picks, &untold, recommended, &unchanged);
+        left_out.push(format!(
+            "{removes} was not removed, because this changed since you saw it"
+        ));
+        Ok((unchanged, left_out))
+    }
+
     /// The choice of a person who picked `picks` of what `recommended`
-    /// settled. Only the build they were shown installs. One shown to them as
-    /// ready stays if it waits by now, and one they chose a provider for if it
-    /// waits for anything else.
-    fn picked(&self, picks: &[Pick], remove: Option<&str>, recommended: &Settled) -> Choice {
+    /// settled. Only the build they were shown installs. One that waits for a
+    /// reason `untold` to them stays, and so does one they chose a provider
+    /// for if it waits for anything else.
+    fn picked(
+        &self,
+        picks: &[Pick],
+        remove: Option<&str>,
+        untold: &BTreeMap<String, HoldReason>,
+        recommended: &Settled,
+    ) -> Choice {
         let waits = recommended.held();
         let versions: BTreeMap<&str, &str> = self.versions().collect();
         let archived: BTreeSet<(String, String)> = recommended
             .older()
             .map(|build| (build.name.clone(), build.version.clone()))
             .filter(|(name, version)| {
-                picks
-                    .iter()
-                    .any(|pick| pick.name == *name && pick.version == *version)
+                !untold.contains_key(name)
+                    && picks
+                        .iter()
+                        .any(|pick| pick.name == *name && pick.version == *version)
             })
             .collect();
         let (as_shown, changed): (Vec<&Pick>, Vec<&Pick>) = picks
@@ -1100,7 +1230,7 @@ impl<M: PackageManager> Planning<'_, '_, M> {
                     Some(_) => pick.provider.is_none(),
                 };
                 versions.get(pick.name.as_str()) == Some(&pick.version.as_str())
-                    && (pick.told_waits || !waits.contains_key(&pick.name))
+                    && !untold.contains_key(&pick.name)
                     && as_told
             });
         let providers = as_shown
@@ -1121,7 +1251,7 @@ impl<M: PackageManager> Planning<'_, '_, M> {
             .map(|pick| pick.name.as_str())
             .chain(ready_left_out.copied())
             .map(|name| {
-                let reason = waits.get(name).cloned();
+                let reason = untold.get(name).or_else(|| waits.get(name)).cloned();
                 (name.to_owned(), reason.unwrap_or(HoldReason::NotPicked))
             })
             .collect();
@@ -1180,6 +1310,9 @@ impl<M: PackageManager> Planning<'_, '_, M> {
 
     /// The removal of an installed `package` that another conflicts with.
     fn chosen_removal(&self, package: &str) -> Option<Removal> {
+        if self.computer_needs(package) {
+            return None;
+        }
         let with = self.local.conflicts.iter().find_map(|conflict| {
             let FileConflict {
                 package: one,
@@ -1199,13 +1332,12 @@ impl<M: PackageManager> Planning<'_, '_, M> {
         })
     }
 
-    /// Why each of `picks` that `settled` leaves out does not install, and
-    /// what it does not `remove`. `recommended` is what installs with none
-    /// picked.
+    /// Why each of `picks` that `settled` leaves out does not install.
+    /// `recommended` is what installs with none picked.
     fn left_out(
         &self,
         picks: &[Pick],
-        remove: Option<&str>,
+        untold: &BTreeMap<String, HoldReason>,
         recommended: &Settled,
         settled: &Settled,
     ) -> Vec<String> {
@@ -1250,7 +1382,7 @@ impl<M: PackageManager> Planning<'_, '_, M> {
                     return format!("{name} {version} was left out: {reason}");
                 }
                 match held.get(name) {
-                    _ if archived => format!(
+                    _ if archived && !untold.contains_key(name) => format!(
                         "{name} {version} does not fit what else was selected, and was left out"
                     ),
                     Some(_) => {
@@ -1259,11 +1391,6 @@ impl<M: PackageManager> Planning<'_, '_, M> {
                     None => format!("{name} {version} is no longer offered, and was left out"),
                 }
             })
-            .chain(
-                remove
-                    .filter(|package| !settled.resolution.removals.contains_key(*package))
-                    .map(|package| format!("{package} is needed, and was not removed")),
-            )
             .collect()
     }
 
@@ -1285,6 +1412,7 @@ impl<M: PackageManager> Planning<'_, '_, M> {
         by_rule.push(self.found.barred.clone());
         by_rule.push(asked);
         by_rule.push(never.clone());
+        by_rule.extend(self.other_conflicts(&waits));
         let own: BTreeMap<String, HoldReason> = waits
             .iter()
             .filter(|(_, reason)| !reason.follows())
@@ -1371,6 +1499,34 @@ impl<M: PackageManager> Planning<'_, '_, M> {
             })
             .collect();
         (picking, sets)
+    }
+
+    /// Every conflict found of each update that `waits` for one.
+    fn other_conflicts(
+        &self,
+        waits: &BTreeMap<String, HoldReason>,
+    ) -> Vec<BTreeMap<String, HoldReason>> {
+        let offered: BTreeMap<&str, &str> = self.versions().collect();
+        let is_met = |name: &str, version: &str| {
+            let installed = self.manager.standing(name);
+            installed
+                .is_some_and(|now| now.version == version || offered.get(name) == Some(&version))
+        };
+        let may_meet = self.local.conflicts.iter().filter(|conflict| {
+            is_met(&conflict.package, &conflict.version)
+                && is_met(&conflict.with, &conflict.with_version)
+        });
+        may_meet
+            .map(|conflict| {
+                let sides = conflict.sides().into_iter();
+                sides
+                    .filter(|(name, _)| {
+                        matches!(waits.get(*name), Some(HoldReason::Conflict { .. }))
+                    })
+                    .map(|(name, reason)| (name.to_owned(), reason))
+                    .collect()
+            })
+            .collect()
     }
 
     /// What a person may choose from for each update that `waits` because
@@ -1483,11 +1639,11 @@ impl<M: PackageManager> Planning<'_, '_, M> {
             .map(|(picked, version)| Pick {
                 name: picked.to_owned(),
                 version: version.to_owned(),
-                told_waits: true,
+                reasons: Vec::new(),
                 provider: (picked == name).then(|| provider.to_owned()),
             })
             .collect();
-        let choice = self.picked(&picks, None, recommended);
+        let choice = self.picked(&picks, None, &BTreeMap::new(), recommended);
         Ok(self.settle(&choice)?.held())
     }
 
@@ -1726,6 +1882,59 @@ struct Resolution {
     asked: BTreeMap<String, HoldReason>,
     /// What to add where several packages provide what an update needs.
     providers: BTreeSet<String>,
+}
+
+/// A reason that each of `picks` waits in `recommended` and the person was not
+/// told of, if there is one, by its name. `picking` has every reason but the
+/// first.
+fn untold(
+    picks: &[Pick],
+    picking: &BTreeMap<String, Picking>,
+    recommended: &Settled,
+) -> BTreeMap<String, HoldReason> {
+    let waits = recommended.held();
+    let mut untold = BTreeMap::new();
+    for pick in picks {
+        let is_it =
+            |build: &ArchivedBuild| build.name == pick.name && build.version == pick.version;
+        let mut upcoming = recommended.upcoming.iter().flat_map(|group| &group.builds);
+        let reasons: Vec<&HoldReason> =
+            if recommended.archived.iter().any(|entry| is_it(&entry.build)) {
+                Vec::new()
+            } else if let Some(older) = upcoming.find(|entry| is_it(&entry.build)) {
+                vec![&older.reason]
+            } else {
+                let also = picking.get(&pick.name).map(|picking| &picking.also);
+                let first = waits.get(&pick.name).into_iter();
+                first.chain(also.into_iter().flatten()).collect()
+            };
+        let new = reasons
+            .into_iter()
+            .find(|reason| !pick.reasons.contains(reason));
+        untold.extend(new.map(|reason| (pick.name.clone(), reason.clone())));
+    }
+    untold
+}
+
+/// What `package` installs for, among `installs`: itself, or if it is new to
+/// the machine, the update that needs it.
+pub(crate) fn brought_by<'p>(
+    package: &'p str,
+    installs: impl IntoIterator<Item = &'p PendingUpgrade>,
+) -> &'p str {
+    let needs: BTreeMap<&str, &str> = installs
+        .into_iter()
+        .filter_map(|install| match &install.change {
+            Change::Dependency(need) => Some((install.name.as_str(), need.needed_by.as_str())),
+            _ => None,
+        })
+        .collect();
+    let mut cause = package;
+    // No further than there are packages, should they need one another.
+    for _ in 0..needs.len() {
+        cause = needs.get(cause).copied().unwrap_or(cause);
+    }
+    cause
 }
 
 /// Those of `names` that pacman's configuration ignores, and that as why each
@@ -2499,6 +2708,14 @@ mod tests {
 
         fn standing(&self, _: &str) -> Option<Standing> {
             None
+        }
+
+        fn asks_before_removing(&self, _: &str) -> bool {
+            false
+        }
+
+        fn linking(&self, _: &str) -> BTreeSet<String> {
+            BTreeSet::new()
         }
 
         fn satisfiers(&self, _: &str) -> Satisfiers {

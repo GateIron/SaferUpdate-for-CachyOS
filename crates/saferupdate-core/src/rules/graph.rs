@@ -554,12 +554,12 @@ impl<'a> Node<'a> {
         }
     }
 
-    /// None when the package is new to the machine.
     /// The installed packages it replaces.
     pub(super) fn replaces(&self) -> &'a [String] {
         &self.offer.package.replaces
     }
 
+    /// None when the package is new to the machine.
     pub(super) fn installed(&self) -> Option<&Build> {
         self.installed.as_ref()
     }

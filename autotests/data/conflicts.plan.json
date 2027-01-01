@@ -92,10 +92,10 @@
           "removes": "mesa",
           "version": "1:26.3.2-1",
           "may_be_made": true,
-          "installs": [
-            "mesa-git"
-          ],
-          "needed_by": []
+          "installs": [],
+          "brings": {},
+          "needed_by": [],
+          "computer_needs": false
         },
         {
           "removes": "mesa-git",
@@ -104,7 +104,11 @@
           "installs": [
             "mesa"
           ],
-          "needed_by": []
+          "brings": {
+            "example-loader": "1.4-1"
+          },
+          "needed_by": [],
+          "computer_needs": false
         }
       ]
     },
@@ -119,7 +123,9 @@
           "version": "1.0-1",
           "may_be_made": true,
           "installs": [],
-          "needed_by": []
+          "brings": {},
+          "needed_by": [],
+          "computer_needs": false
         },
         {
           "removes": "example-codec-free",
@@ -128,13 +134,15 @@
           "installs": [
             "example-codec"
           ],
+          "brings": {},
           "needed_by": [
             "example-player",
             "example-editor",
             "example-a",
             "example-b",
             "example-c"
-          ]
+          ],
+          "computer_needs": false
         }
       ]
     },
@@ -149,9 +157,11 @@
           "version": "1-1",
           "may_be_made": false,
           "installs": [],
+          "brings": {},
           "needed_by": [
             "plasma-desktop"
-          ]
+          ],
+          "computer_needs": false
         },
         {
           "removes": "xdg-desktop-portal-a-name-as-long-as-any-package-has-been-given-so-far-git",
@@ -160,9 +170,9 @@
           "installs": [
             "xdg-desktop-portal-a-name-as-long-as-any-package-has-been-given-so-far"
           ],
-          "needed_by": [
-            "xdg-desktop-portal-a-name-as-long-as-any-package-has-been-given-so-far"
-          ]
+          "brings": {},
+          "needed_by": [],
+          "computer_needs": true
         }
       ]
     }
@@ -178,8 +188,8 @@
       "status": "hold",
       "reason": {
         "kind": "conflict",
-        "package": "mesa",
-        "with": "mesa-git"
+        "package": "mesa-git",
+        "with": "mesa"
       },
       "may_be_picked": false,
       "needs": [],

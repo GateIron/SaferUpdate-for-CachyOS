@@ -26,12 +26,15 @@ pub struct FileConflict {
 }
 
 impl FileConflict {
-    /// Why an update that would bring them together waits.
-    pub(crate) fn reason(&self) -> HoldReason {
-        HoldReason::Conflict {
-            package: self.package.clone(),
-            with: self.with.clone(),
-        }
+    /// Each of the two, and why an update that would bring it waits.
+    pub(crate) fn sides(&self) -> [(&str, HoldReason); 2] {
+        [(&self.package, &self.with), (&self.with, &self.package)].map(|(package, with)| {
+            let reason = HoldReason::Conflict {
+                package: package.clone(),
+                with: with.clone(),
+            };
+            (package.as_str(), reason)
+        })
     }
 }
 

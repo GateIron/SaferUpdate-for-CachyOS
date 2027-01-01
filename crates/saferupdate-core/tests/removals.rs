@@ -11,9 +11,10 @@ use saferupdate_core::conflicts::{FileConflict, FileConflicts};
 use saferupdate_core::plan::{
     ConflictChoice, HoldReason, InTheWay, KeptFor, Need, Plan, Removal, Status, WouldRemove,
 };
-use saferupdate_core::planner::{Local, Pick};
+use saferupdate_core::planner::{ChosenRemoval, Local};
 use saferupdate_core::rules::Rules;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use support::shown::{chosen_from, pick_from};
 use support::{Machine, Pkg, Recorded, days_ago, foreign, holds, installs, names, pkg};
 
 /// A codec installed as a dependency of a player whose new build needs
@@ -483,7 +484,9 @@ fn choice(removes: &str, version: &str, installs: &[&str]) -> ConflictChoice {
         version: version.to_owned(),
         may_be_made: true,
         installs: names(installs).into_iter().collect(),
+        brings: BTreeMap::new(),
         needed_by: BTreeSet::new(),
+        computer_needs: false,
     }
 }
 
@@ -511,14 +514,9 @@ fn only_the_two_that_conflict_wait_and_either_may_go() {
     );
 
     for (picks, removes) in [(vec![], "driver"), (vec!["driver"], "driver-git")] {
-        let picks = picks.iter().map(|name| Pick {
-            name: (*name).to_owned(),
-            version: "2-1".to_owned(),
-            told_waits: true,
-            provider: None,
-        });
+        let picks = picks.iter().map(|name| pick_from(&shown, name, "2-1"));
         local.picks = Some(picks.collect());
-        local.remove = Some(removes.to_owned());
+        local.remove = Some(chosen_from(&shown, removes));
         let plan = machine.plan_settled(&Rules::default(), &mut Recorded::new(), &mut local);
 
         let gone: Vec<&str> = plan.removals().iter().map(|r| r.name.as_str()).collect();
@@ -542,4 +540,164 @@ fn one_of_two_that_conflict_stays_when_something_needs_it() {
     assert!(driver.may_be_made);
     assert!(!git.may_be_made);
     assert_eq!(git.needed_by, BTreeSet::from(["game".to_owned()]));
+}
+
+/// `package`, whose update to 2-1 has a file of `with`, both otherwise at 1-1.
+fn clash(package: &str, with: &str) -> FileConflict {
+    FileConflict {
+        package: package.to_owned(),
+        version: "2-1".to_owned(),
+        with: with.to_owned(),
+        with_version: "1-1".to_owned(),
+    }
+}
+
+fn found(conflicts: impl IntoIterator<Item = FileConflict>) -> Local {
+    let mut local = Local::default();
+    local.conflicts.add(conflicts);
+    local
+}
+
+fn blocked(package: &str, with: &str) -> HoldReason {
+    HoldReason::Conflict {
+        package: package.to_owned(),
+        with: with.to_owned(),
+    }
+}
+
+/// The machine with `package` and a tool, of which the tool has an update.
+fn with_tool(package: Pkg) -> Machine {
+    Machine::new()
+        .installed([package.clone(), pkg("tool", "1-1")])
+        .repo("extra", [package, pkg("tool", "2-1")])
+}
+
+/// Whether it was picked with a package to remove or alone.
+#[test]
+fn what_was_reported_since_it_was_shown_stays() {
+    let machine = with_tool(pkg("driver", "1-1"));
+    for conflicts in [vec![clash("tool", "driver")], Vec::new()] {
+        let is_asked = !conflicts.is_empty();
+        let mut local = found(conflicts);
+        let shown = machine.plan_settled(&Rules::default(), &mut Recorded::new(), &mut local);
+        local.picks = Some(vec![pick_from(&shown, "tool", "2-1")]);
+        local.remove = is_asked.then(|| chosen_from(&shown, "driver"));
+
+        let title = "tool 2-1 crashes at start";
+        let mut reported = Recorded::new().reported("tool", title, title, days_ago(1));
+        let plan = machine.plan_settled(&Rules::default(), &mut reported, &mut local);
+
+        holds(&plan, "tool");
+        assert_eq!(plan.removals(), []);
+        assert_ne!(local.left_out, [""; 0]);
+    }
+}
+
+#[test]
+fn what_the_computer_runs_on_is_never_offered_nor_removed() {
+    let held = pkg("helper", "1-1");
+    for package in [
+        held.clone(),
+        pkg("linux-a", "1-1").kernel(),
+        pkg("nvidia-utils", "1-1"),
+        pkg("grub", "1-1"),
+        pkg("sudo", "1-1"),
+        pkg("plasma-desktop", "1-1"),
+        pkg("saferupdate", "1-1"),
+        pkg("kwin-git", "1-1").provides("kwin=6.5"),
+    ] {
+        let name = &package.name().to_owned();
+        let machine = with_tool(package).asking_before_removing("help*");
+        let mut local = found([clash("tool", name)]);
+        let shown = machine.plan_settled(&Rules::default(), &mut Recorded::new(), &mut local);
+
+        let asked = &shown.conflicts()[0];
+        let [tool, other] = &asked.choices;
+        assert!(tool.may_be_made, "{name}");
+        assert!(!other.may_be_made && other.computer_needs, "{name}");
+
+        local.picks = Some(vec![pick_from(&shown, "tool", "2-1")]);
+        local.remove = Some(ChosenRemoval {
+            removes: name.to_owned(),
+            conflict: asked.clone(),
+        });
+        let plan = machine.plan_settled(&Rules::default(), &mut Recorded::new(), &mut local);
+        assert_eq!(plan.removals(), [], "{name}");
+        holds(&plan, "tool");
+    }
+}
+
+#[test]
+fn an_update_waits_when_what_it_newly_needs_has_a_file_of_another() {
+    let machine = Machine::new()
+        .installed([pkg("app", "1-1"), pkg("editor", "1-1"), pkg("tool", "1-1")])
+        .repo(
+            "extra",
+            [
+                pkg("app", "2-1").depends("libnew"),
+                pkg("libnew", "2-1"),
+                pkg("editor", "2-1"),
+                pkg("tool", "1-1"),
+            ],
+        );
+
+    let plan = machine.plan_settled(
+        &Rules::default(),
+        &mut Recorded::new(),
+        &mut found([clash("libnew", "tool")]),
+    );
+
+    installs(&plan, "editor");
+    assert_eq!(holds(&plan, "app"), &blocked("libnew", "tool"));
+    assert!(plan.package("libnew").is_none());
+    // Each is offered as what it is, and what it brings is told.
+    let [_, tool] = &plan.conflicts()[0].choices;
+    assert!(tool.may_be_made);
+    assert_eq!(
+        tool.brings,
+        BTreeMap::from([("libnew".to_owned(), "2-1".to_owned())])
+    );
+}
+
+#[test]
+fn an_update_that_conflicts_with_two_names_both_and_removes_neither() {
+    let packages = ["driver-git", "driver-old"].map(|name| pkg(name, "1-1"));
+    let machine = Machine::new()
+        .installed(packages.clone())
+        .installed([pkg("driver", "1-1")])
+        .repo("extra", packages)
+        .repo("core", [pkg("driver", "2-1")]);
+
+    let plan = machine.plan_settled(
+        &Rules::default(),
+        &mut Recorded::new(),
+        &mut found(["driver-git", "driver-old"].map(|with| clash("driver", with))),
+    );
+
+    let told = [holds(&plan, "driver").clone()]
+        .into_iter()
+        .chain(plan.package("driver").unwrap().picking.also.clone());
+    let both = ["driver-git", "driver-old"].map(|with| blocked("driver", with));
+    assert!(told.clone().all(|reason| both.contains(&reason)));
+    assert_eq!(told.count(), 2);
+    for asked in plan.conflicts() {
+        assert!(!asked.choices[1].may_be_made);
+    }
+}
+
+/// Each of the two has an update.
+#[test]
+fn each_of_two_that_conflict_names_the_other() {
+    let machine = Machine::new()
+        .installed([pkg("driver", "1-1"), pkg("driver-git", "0-1")])
+        .repo("extra", [pkg("driver", "2-1"), pkg("driver-git", "1-1")]);
+
+    let plan = machine.plan_settled(
+        &Rules::default(),
+        &mut Recorded::new(),
+        &mut found([clash("driver", "driver-git")]),
+    );
+
+    assert_eq!(holds(&plan, "driver"), &blocked("driver", "driver-git"));
+    assert_eq!(holds(&plan, "driver-git"), &blocked("driver-git", "driver"));
 }

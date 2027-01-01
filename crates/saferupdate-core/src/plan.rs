@@ -244,14 +244,16 @@ impl Plan {
         &self.conflicts
     }
 
-    /// Whether a person may choose to remove `name`, installed at `version`,
-    /// for a package it conflicts with.
-    #[must_use]
-    pub fn offers_removal(&self, name: &str, version: &str) -> bool {
-        self.conflicts
-            .iter()
-            .flat_map(|conflict| &conflict.choices)
-            .any(|choice| choice.may_be_made && choice.removes == name && choice.version == version)
+    /// The conflict a person may end as `is_shown` tells, and how.
+    pub fn offered_choice(
+        &self,
+        is_shown: impl Fn(&ConflictChoice) -> bool,
+    ) -> Option<(&PackageConflict, &ConflictChoice)> {
+        self.conflicts.iter().find_map(|conflict| {
+            let mut choices = conflict.choices.iter();
+            let choice = choices.find(|choice| choice.may_be_made && is_shown(choice))?;
+            Some((conflict, choice))
+        })
     }
 
     /// Every update to a package that no repository offers, by name.
@@ -597,9 +599,24 @@ pub struct ConflictChoice {
     /// The updates that then install, by name: the other's, if it has one,
     /// and those that needs.
     pub installs: BTreeSet<String>,
+    /// The packages new to the machine that come with those: the version of
+    /// each, by name.
+    #[serde(default)]
+    pub brings: BTreeMap<String, String>,
     /// The installed packages that need the one it removes, which are why it
     /// cannot be done.
     pub needed_by: BTreeSet<String>,
+    /// Whether it cannot be done because the computer runs on the package it
+    /// removes.
+    #[serde(default)]
+    pub computer_needs: bool,
+}
+
+impl ConflictChoice {
+    /// Whether a person can be told why it cannot be done.
+    pub(crate) fn says_why_not(&self) -> bool {
+        self.computer_needs || !self.needed_by.is_empty()
+    }
 }
 
 /// An installed package the update removes because it is in its way.

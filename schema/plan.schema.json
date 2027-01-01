@@ -194,6 +194,19 @@
       "description": "Removing one of two packages that conflict.",
       "type": "object",
       "properties": {
+        "brings": {
+          "description": "The packages new to the machine that come with those: the version of each, by name.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {}
+        },
+        "computer_needs": {
+          "description": "Whether it cannot be done because the computer runs on the package it removes.",
+          "type": "boolean",
+          "default": false
+        },
         "installs": {
           "description": "The updates that then install, by name: the other's, if it has one, and those that needs.",
           "type": "array",

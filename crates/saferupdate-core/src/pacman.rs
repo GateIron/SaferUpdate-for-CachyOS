@@ -315,13 +315,6 @@ impl PackageManager for Pacman {
                 wanted.any(|dependency| satisfied_by(dependency, installed))
             })
         };
-        let linked = || {
-            let names: BTreeSet<&str> = files
-                .iter()
-                .filter_map(|file| file.rsplit('/').next())
-                .collect();
-            others().find(|other| is_foreign(&self.alpm, other) && self.may_link(other, &names))
-        };
         let kept_for = if installed.reason() == PackageReason::Explicit {
             Some(KeptFor::Itself)
         } else if configured() {
@@ -333,14 +326,22 @@ impl PackageManager for Pacman {
                 package: other.name().to_owned(),
             })
         } else {
-            linked().map(|other| KeptFor::Linked {
-                package: other.name().to_owned(),
-            })
+            self.linked(package, &files)
+                .next()
+                .map(|package| KeptFor::Linked { package })
         };
         Some(Standing {
             version: installed.version().to_string(),
             kept_for,
         })
+    }
+
+    fn asks_before_removing(&self, package: &str) -> bool {
+        self.kept_by_config.contains(package)
+    }
+
+    fn linking(&self, package: &str) -> BTreeSet<String> {
+        self.linked(package, &self.files(package)).collect()
     }
 
     fn satisfiers(&self, dependency: &str) -> Satisfiers {
@@ -441,6 +442,25 @@ impl Pacman {
                     needed => needed.transpose(),
                 }
             })
+    }
+
+    /// The other installed packages that no repository has and that may need
+    /// one of the `files` of `package`.
+    fn linked(&self, package: &str, files: &[String]) -> impl Iterator<Item = String> {
+        let names: BTreeSet<&str> = files
+            .iter()
+            .filter_map(|file| file.rsplit('/').next())
+            .collect();
+        self.alpm
+            .localdb()
+            .pkgs()
+            .iter()
+            .filter(move |other| {
+                other.name() != package
+                    && is_foreign(&self.alpm, other)
+                    && self.may_link(other, &names)
+            })
+            .map(|other| other.name().to_owned())
     }
 
     /// Whether a program of `package` links a library named among `names`, or

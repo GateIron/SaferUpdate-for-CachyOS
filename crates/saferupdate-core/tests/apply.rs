@@ -32,6 +32,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Mutex, MutexGuard, PoisonError, mpsc};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use support::shown::{chosen_from, pick_from};
 use support::{MAINTAINER, Machine, Pkg, Recorded, Sandbox, Signer, pass_signals, pkg, write_repo};
 
 const LAST_RUN_SCHEMA: &str = include_str!("../../../schema/last-run.schema.json");
@@ -367,15 +368,12 @@ fn two_packages_with_the_same_file_wait_until_one_is_chosen() {
     );
 
     let rules = Rules::default();
-    let picks = vec![Pick {
-        name: "editor".to_owned(),
-        version: "2-1".to_owned(),
-        told_waits: true,
-        provider: None,
-    }];
+    let shown = update(&sandbox, &rules)
+        .plan(Recorded::new().sources())
+        .unwrap();
     let record = update(&sandbox, &rules)
-        .with_picks(picks)
-        .with_removal("tool".to_owned())
+        .with_picks(vec![pick_from(&shown, "editor", "2-1")])
+        .with_removal(chosen_from(&shown, "tool"))
         .run(Recorded::new().sources());
 
     assert_eq!(record.outcome, Outcome::Installed, "{record:#?}");
@@ -403,14 +401,65 @@ fn a_package_chosen_to_go_goes_though_nothing_installs() {
     conflicts.save(&sandbox.target.conflicts()).unwrap();
 
     let rules = Rules::default();
+    let shown = update(&sandbox, &rules)
+        .plan(Recorded::new().sources())
+        .unwrap();
     let record = update(&sandbox, &rules)
         .with_picks(Vec::new())
-        .with_removal("editor".to_owned())
+        .with_removal(chosen_from(&shown, "editor"))
         .run(Recorded::new().sources());
 
     assert_eq!(record.outcome, Outcome::Installed, "{record:#?}");
     assert_eq!(sandbox.installed("editor"), None);
     assert_eq!(sandbox.installed("tool").as_deref(), Some("1-1"));
+}
+
+/// Only its download shows that the editor has a file of `other` too.
+#[test]
+#[ignore = "installs packages: root in a throwaway container only"]
+fn nothing_is_removed_when_what_it_was_for_cannot_install() {
+    let _serial = installing();
+    let with_file = |name: &str| {
+        let path = format!("usr/share/{name}");
+        pkg(name, "1-1").file(&path, name.into())
+    };
+    let editor = pkg("editor", "2-1")
+        .file("usr/share/tool", b"editor's".to_vec())
+        .file("usr/share/other", b"editor's".to_vec());
+    let sandbox = Machine::new()
+        .installed([pkg("editor", "1-1"), with_file("other"), with_file("tool")])
+        .mirror("core", [editor, with_file("other"), with_file("tool")])
+        .sandbox(&[None], &[]);
+    fs::create_dir_all(sandbox.root().join("usr/share")).unwrap();
+    for name in ["other", "tool"] {
+        fs::write(sandbox.root().join("usr/share").join(name), name).unwrap();
+    }
+    let mut conflicts = FileConflicts::default();
+    conflicts.add([FileConflict {
+        package: "editor".to_owned(),
+        version: "2-1".to_owned(),
+        with: "tool".to_owned(),
+        with_version: "1-1".to_owned(),
+    }]);
+    conflicts.save(&sandbox.target.conflicts()).unwrap();
+    let rules = Rules::default();
+    let shown = update(&sandbox, &rules)
+        .plan(Recorded::new().sources())
+        .unwrap();
+
+    let record = update(&sandbox, &rules)
+        .with_picks(vec![pick_from(&shown, "editor", "2-1")])
+        .with_removal(chosen_from(&shown, "tool"))
+        .run(Recorded::new().sources());
+
+    assert_eq!(record.outcome, Outcome::NothingToInstall, "{record:#?}");
+    for name in ["editor", "other", "tool"] {
+        assert_eq!(sandbox.installed(name).as_deref(), Some("1-1"), "{name}");
+    }
+    assert_eq!(
+        record.errors.last().unwrap(),
+        "tool was not removed, because this changed since you saw it"
+    );
 }
 
 /// pacman itself, upgrading from the databases the run installed from and
@@ -1008,7 +1057,7 @@ fn the_record_says_why_an_update_picked_was_left_out() {
     let picks = ["editor", "tool"].map(|name| Pick {
         name: name.to_owned(),
         version: "2-1".to_owned(),
-        told_waits: true,
+        reasons: Vec::new(),
         provider: None,
     });
     let (sender, progress) = mpsc::channel();

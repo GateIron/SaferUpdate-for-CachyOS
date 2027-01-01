@@ -147,6 +147,12 @@ documentation and translations.
 Otherwise the upgrade waits, and the window says why. Checking it there
 installs it and removes the package, unless something still needs the package.
 
+Two packages can also have the same file when neither says it conflicts with
+the other. Both then wait, and the window asks which to remove. It does not
+offer one that an installed package needs, nor one the computer runs on, which
+`[essential]` in the rules lists. Nothing is removed unless what was shown
+installs with it.
+
 ## AUR Packages
 
 AUR packages update after the rest has installed. makepkg builds each one as

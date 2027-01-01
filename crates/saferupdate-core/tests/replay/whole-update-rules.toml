@@ -48,6 +48,9 @@ glibc = { series = 2, holds = "everything" }
 systemd = { series = 1, holds = "everything" }
 mkinitcpio = { series = 1, holds = "everything" }
 
+[essential]
+packages = []
+
 [reports]
 days = 60
 later_version_days = 7

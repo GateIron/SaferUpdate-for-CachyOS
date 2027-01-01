@@ -13,23 +13,15 @@ use saferupdate_core::record::Held;
 use saferupdate_core::rules::Rules;
 use saferupdate_core::sources::{Maintainers, Seen};
 use std::collections::BTreeSet;
+use support::shown::pick_from;
 use support::{
     CREATED, MAINTAINER, Machine, Pkg, Recorded, days_ago, foreign, holds, installs, names, pkg,
 };
 
 const DAY: i64 = 86_400;
 
-fn pick(name: &str, version: &str) -> Pick {
-    Pick {
-        name: name.to_owned(),
-        version: version.to_owned(),
-        told_waits: true,
-        provider: None,
-    }
-}
-
 /// The plan for `machine` when a person picked `picks`, by name and version,
-/// each shown as waiting if `told_waits` and as ready otherwise, and why each
+/// each shown as it waits if `told_waits` and as ready otherwise, and why each
 /// that does not install was left out.
 fn picked_as(
     told_waits: bool,
@@ -37,9 +29,13 @@ fn picked_as(
     sources: &mut Recorded,
     picks: &[(&str, &str)],
 ) -> (Plan, Vec<String>) {
-    let picks = picks.iter().map(|(name, version)| Pick {
-        told_waits,
-        ..pick(name, version)
+    let shown = machine.plan_with(&Rules::default(), sources);
+    let picks = picks.iter().map(|(name, version)| {
+        let mut pick = pick_from(&shown, name, version);
+        if !told_waits {
+            pick.reasons.clear();
+        }
+        pick
     });
     let mut local = Local {
         picks: Some(picks.collect()),
@@ -442,7 +438,8 @@ fn what_installs_without_the_rest_of_its_release_does_when_picked() {
         HoldReason::DependsOnHeld { .. }
     ));
 
-    local.picks = Some(vec![pick("toolkit", "2-1"), pick("scripts", "2-1")]);
+    let picks = ["toolkit", "scripts"].map(|name| pick_from(&plan, name, "2-1"));
+    local.picks = Some(picks.to_vec());
     let plan = settle(&mut local);
     installs(&plan, "toolkit");
     installs(&plan, "scripts");
@@ -853,7 +850,7 @@ fn an_update_that_waits_twice_installs_when_picked_and_approved() {
     let Status::Hold { reason } = foreign(&plan, "tool").status.clone() else {
         panic!("it waits");
     };
-    local.picks = Some(vec![pick("tool", "2-1")]);
+    local.picks = Some(vec![pick_from(&plan, "tool", "2-1")]);
 
     let unapproved = machine.plan_settled(&Rules::default(), &mut recorded, &mut local);
     local.approved = vec![Held {
@@ -973,21 +970,23 @@ fn an_update_is_picked_with_all_that_may_have_its_library_and_installs_with_one(
         machine.plan_settled(&Rules::default(), &mut Recorded::new(), &mut local)
     };
 
-    assert_eq!(needs(&plan(None), "app"), ["mesa", "systemd"]);
-    let one = plan(Some(vec![pick("app", "2-1"), pick("mesa", "1:26.3-1")]));
+    let shown = plan(None);
+    assert_eq!(needs(&shown, "app"), ["mesa", "systemd"]);
+    let picks = [("app", "2-1"), ("mesa", "1:26.3-1")];
+    let picks = picks.map(|(name, version)| pick_from(&shown, name, version));
+    let one = plan(Some(picks.to_vec()));
     installs(&one, "app");
     holds(&one, "systemd");
 }
 
 #[test]
 fn an_older_build_picked_says_what_it_would_lack() {
-    let picks = [
-        pick("linux-a", "7.4.0-1"),
-        pick("linux-a-headers", "7.4.0-1"),
-    ];
     let machine = new_kernel()
         .installed([pkg("mesa", "1:26.2-1")])
         .repo("extra", [pkg("mesa", "1:26.3-1").built(days_ago(1))]);
+    let mut builds = older_kernels(&[("7.4.0-1", 20)]);
+    let shown = machine.plan_with(&Rules::default(), &mut builds);
+    let picks = ["linux-a", "linux-a-headers"].map(|name| pick_from(&shown, name, "7.4.0-1"));
     let mut local = Local {
         picks: Some(picks.to_vec()),
         ..Local::default()
@@ -995,7 +994,6 @@ fn an_older_build_picked_says_what_it_would_lack() {
     let needs = ["mesa>1:26.2-1", "gone>1-1"];
     local.learned.add([learned("linux-a", "7.4.0-1", &needs)]);
 
-    let mut builds = older_kernels(&[("7.4.0-1", 20)]);
     let plan = machine.plan_settled(&Rules::default(), &mut builds, &mut local);
 
     assert_eq!(plan.archived(), []);
@@ -1091,12 +1089,13 @@ fn an_update_says_which_packages_it_would_install_with() {
 
 #[test]
 fn an_update_installs_with_the_provider_chosen_and_nothing_more() {
+    let shown = synth_needs_a_server().plan();
     let mut local = Local {
         picks: Some(vec![
-            pick("libsynth", "2-1"),
+            pick_from(&shown, "libsynth", "2-1"),
             Pick {
                 provider: Some("jack2".to_owned()),
-                ..pick("synth", "2-1")
+                ..pick_from(&shown, "synth", "2-1")
             },
         ]),
         ..Local::default()
@@ -1227,7 +1226,7 @@ fn what_would_remove_a_package_installs_when_picked_and_approved() {
     assert!(matches!(reason, HoldReason::InTheWay { .. }));
     assert!(picking(&plan, "player").may_be_picked);
     let mut local = Local {
-        picks: Some(vec![pick("player", "2-1")]),
+        picks: Some(vec![pick_from(&plan, "player", "2-1")]),
         ..Local::default()
     };
     let settle = |local: &mut Local| {
@@ -1253,13 +1252,15 @@ fn what_gives_way_to_another_that_was_picked_is_not_left_out() {
         &[pkg("kit", "1-1"), runtime("1-1")],
         [pkg("kit", "2-1").conflicts("runtime"), runtime("2-1")],
     );
+    let shown = machine.plan();
     let approved = Held {
         name: "kit".to_owned(),
         version: "2-1".to_owned(),
-        reason: holds(&machine.plan(), "kit").clone(),
+        reason: holds(&shown, "kit").clone(),
     };
+    let picks = ["kit", "runtime"].map(|name| pick_from(&shown, name, "2-1"));
     let mut local = Local {
-        picks: Some(vec![pick("kit", "2-1"), pick("runtime", "2-1")]),
+        picks: Some(picks.to_vec()),
         approved: vec![approved],
         ..Local::default()
     };

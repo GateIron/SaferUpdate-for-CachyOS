@@ -236,6 +236,8 @@ pub struct Asked {
     pub subject_kind: String,
     pub subject_name: String,
     pub flags: u32,
+    /// What it asks for in place of the action's own message.
+    pub message: Option<String>,
 }
 
 /// A logind session, as `ListSessions` and its own properties give it.
@@ -362,12 +364,12 @@ impl Authority {
         &self,
         subject: (String, HashMap<String, OwnedValue>),
         action_id: String,
-        _details: HashMap<String, String>,
+        mut details: HashMap<String, String>,
         flags: u32,
         _cancellation_id: String,
     ) -> AuthorizationResult {
-        let (subject_kind, details) = subject;
-        let subject_name = details
+        let (subject_kind, named) = subject;
+        let subject_name = named
             .get("name")
             .and_then(|name| String::try_from(name.clone()).ok())
             .unwrap_or_default();
@@ -376,6 +378,7 @@ impl Authority {
             subject_kind,
             subject_name,
             flags,
+            message: details.remove("polkit.message"),
         });
         AuthorizationResult {
             is_authorized: self.policy == Policy::Allow,

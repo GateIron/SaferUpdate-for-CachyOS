@@ -17,7 +17,7 @@ use jiff::tz::TimeZone;
 use saferupdate_core::apply::{Progress, Step, Target, Update, services_outdated};
 use saferupdate_core::atomic;
 use saferupdate_core::plan::{HoldReason, Plan};
-use saferupdate_core::planner::Pick;
+use saferupdate_core::planner::{ChosenRemoval, Pick};
 use saferupdate_core::record::{Held, LastRun, Outcome};
 use saferupdate_core::rules::{self, Rules, Wait, WaitFor};
 use saferupdate_core::sources::Acknowledged;
@@ -366,7 +366,7 @@ impl Service {
         } else {
             Action::InstallSetAside
         };
-        let _call = self.admit(connection, &header, action).await?;
+        let _call = self.lifetime.call();
         let (mut removed, picked): (Vec<Picked>, Vec<Picked>) =
             picked.into_iter().partition(|pick| pick.remove);
         let remove = removed.pop();
@@ -375,8 +375,16 @@ impl Service {
                 "more than one was named to remove".to_owned(),
             ));
         }
-        let picks = picked.into_iter().map(Pick::from).collect();
-        self.install_shown(&emitter, approved, Some(picks), remove)
+        let picks: Vec<Pick> = picked.into_iter().map(Pick::from).collect();
+        let chose = if let Some(removed) = remove {
+            let (picks, target) = (picks.clone(), self.settings.target.clone());
+            Some(blocking::unblock(move || removed.chosen(&picks, &target)).await?)
+        } else {
+            None
+        };
+        let message = chose.as_ref().map(asks_to_remove);
+        authorize(connection, &header, action, message.as_deref()).await?;
+        self.install_shown(&emitter, approved, Some(picks), chose)
             .await
     }
 
@@ -658,7 +666,7 @@ impl Service {
         action: Action,
     ) -> Result<Call, Error> {
         let call = self.lifetime.call();
-        authorize(connection, header, action).await?;
+        authorize(connection, header, action, None).await?;
         Ok(call)
     }
 
@@ -817,15 +825,18 @@ impl Service {
         emitter: &SignalEmitter<'_>,
         approved: Vec<Held>,
         picks: Option<Vec<Pick>>,
-        remove: Option<Picked>,
+        remove: Option<ChosenRemoval>,
     ) -> Result<(), Error> {
         let rules = self.rules(emitter).await?;
         let operation = self.begin(State::Updating, emitter).await?;
         // Read once the operation is running, so that no check changes
         // what waits between this and the update.
         let target = self.settings.target.clone();
-        let removed = remove.as_ref().map(|removed| removed.name.clone());
-        let shown = (approved.clone(), picks.clone().unwrap_or_default(), remove);
+        let shown = (
+            approved.clone(),
+            picks.clone().unwrap_or_default(),
+            remove.clone(),
+        );
         let changed = blocking::unblock(move || {
             let (approved, picks, remove) = shown;
             changed_since_shown(&approved, &set_aside(&target)?)?;
@@ -839,8 +850,8 @@ impl Service {
                     if let Some(picks) = picks {
                         update = update.with_picks(picks);
                     }
-                    match removed {
-                        Some(package) => update.with_removal(package),
+                    match remove {
+                        Some(chose) => update.with_removal(chose),
                         None => update,
                     }
                 })
@@ -1031,7 +1042,8 @@ fn last_update(target: &Target) -> Option<i64> {
 }
 
 /// What a person picked, as `Install` takes it: an update, with why it waits
-/// if it does, or a package to remove.
+/// if it does, or a package to remove, with the version of each package new to
+/// the machine that comes of it.
 #[derive(Deserialize)]
 struct Picked {
     name: String,
@@ -1042,6 +1054,8 @@ struct Picked {
     provider: Option<String>,
     #[serde(default)]
     remove: bool,
+    #[serde(default)]
+    brings: BTreeMap<String, String>,
 }
 
 impl Picked {
@@ -1056,12 +1070,62 @@ impl Picked {
                 reason: reason.clone(),
             })
     }
+
+    /// The choice of this to remove and `picks` to install, should the plan
+    /// kept still offer that.
+    fn chosen(&self, picks: &[Pick], target: &Target) -> Result<ChosenRemoval, Error> {
+        let plan = Plan::read(&target.plan())
+            .map_err(|error| Error::failed("cannot read what was offered", error))?;
+        let installs: BTreeSet<String> = picks.iter().map(|pick| pick.name.clone()).collect();
+        let offered = plan.offered_choice(|choice| {
+            choice.removes == self.name
+                && choice.version == self.version
+                && choice.installs == installs
+                && choice.brings == self.brings
+        });
+        let Some((conflict, _)) = offered else {
+            return Err(changed(&BTreeSet::from([self.name.as_str()])));
+        };
+        Ok(ChosenRemoval {
+            removes: self.name.clone(),
+            conflict: conflict.clone(),
+        })
+    }
+}
+
+/// What a person is asked the password for, should they have chosen `chose`.
+fn asks_to_remove(chose: &ChosenRemoval) -> String {
+    let ChosenRemoval { removes, conflict } = chose;
+    let stays = if *removes == conflict.package {
+        &conflict.with
+    } else {
+        &conflict.package
+    };
+    let choice = conflict.choices.iter().find(|c| c.removes == *removes);
+    let installs = || choice.into_iter().flat_map(|choice| &choice.installs);
+    let brings = choice.into_iter().flat_map(|choice| choice.brings.keys());
+    let does = if installs().next().is_some() {
+        "update"
+    } else {
+        "keep"
+    };
+    let also: Vec<&str> = installs()
+        .filter(|name| *name != stays)
+        .chain(brings)
+        .map(String::as_str)
+        .collect();
+    let asks = format!("Authentication is required to remove {removes} and {does} {stays}.");
+    if also.is_empty() {
+        asks
+    } else {
+        format!("{asks} Also installs {}.", also.join(", "))
+    }
 }
 
 impl From<Picked> for Pick {
     fn from(picked: Picked) -> Self {
         Self {
-            told_waits: !picked.reasons.is_empty(),
+            reasons: picked.reasons,
             name: picked.name,
             version: picked.version,
             provider: picked.provider,
@@ -1078,12 +1142,16 @@ fn changed_since_shown(shown: &[Held], now: &[Held]) -> Result<(), Error> {
         .filter(|held| !now.contains(held))
         .map(|held| held.name.as_str())
         .collect();
-    refuse_changed(changed)
+    refuse_changed(&changed)
 }
 
 /// Refuses a provider that a person chose, should the plan kept not offer it
 /// for that update, and what they chose to `remove`, should it not offer that.
-fn still_offered(picks: &[Pick], remove: Option<&Picked>, target: &Target) -> Result<(), Error> {
+fn still_offered(
+    picks: &[Pick],
+    remove: Option<&ChosenRemoval>,
+    target: &Target,
+) -> Result<(), Error> {
     let chosen: Vec<(&Pick, &str)> = picks
         .iter()
         .filter_map(|pick| Some((pick, pick.provider.as_deref()?)))
@@ -1099,22 +1167,27 @@ fn still_offered(picks: &[Pick], remove: Option<&Picked>, target: &Target) -> Re
         .map(|(pick, _)| pick.name.as_str())
         .chain(
             remove
-                .filter(|removed| !plan.offers_removal(&removed.name, &removed.version))
-                .map(|removed| removed.name.as_str()),
+                .filter(|chose| !plan.conflicts().contains(&chose.conflict))
+                .map(|chose| chose.removes.as_str()),
         )
         .collect();
-    refuse_changed(changed)
+    refuse_changed(&changed)
 }
 
-fn refuse_changed(changed: BTreeSet<&str>) -> Result<(), Error> {
-    if changed.is_empty() {
-        return Ok(());
+fn refuse_changed(names: &BTreeSet<&str>) -> Result<(), Error> {
+    if names.is_empty() {
+        Ok(())
+    } else {
+        Err(changed(names))
     }
-    let changed: Vec<&str> = changed.into_iter().collect();
-    Err(Error::InvalidArgs(format!(
+}
+
+fn changed(names: &BTreeSet<&str>) -> Error {
+    let names: Vec<&str> = names.iter().copied().collect();
+    Error::InvalidArgs(format!(
         "this changed since you saw it: {}",
-        changed.join(", ")
-    )))
+        names.join(", ")
+    ))
 }
 
 /// What waits for approval as a client shows it: from the plan, while one

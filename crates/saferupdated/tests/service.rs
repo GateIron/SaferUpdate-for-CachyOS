@@ -1346,13 +1346,11 @@ fn picking_asks_for_approval_only_when_something_needs_it() {
     let ordinary = serde_json::json!({"name": "editor", "version": "2-1"});
     let waits = picked(&sandbox, "example-helper");
     let provided = serde_json::json!({"name": "synth", "version": "2-1", "provider": "jack2"});
-    let removed = serde_json::json!({"name": "mesa", "version": "1-1", "remove": true});
 
     for picks in [
         vec![ordinary.clone()],
         vec![ordinary, waits],
         vec![provided],
-        vec![removed],
     ] {
         let picks = serde_json::Value::from(picks).to_string();
         assert!(running.service().install(&picks).is_err());
@@ -1367,8 +1365,43 @@ fn picking_asks_for_approval_only_when_something_needs_it() {
             "com.gateiron.saferupdate.update",
             "com.gateiron.saferupdate.install-set-aside",
             "com.gateiron.saferupdate.install-set-aside",
-            "com.gateiron.saferupdate.install-set-aside",
         ]
+    );
+}
+
+#[test]
+fn the_password_is_asked_for_what_is_removed_and_what_installs() {
+    let sandbox = editor_sandbox();
+    let dir = tempfile::tempdir().unwrap();
+    let paths = Running::paths(&dir, &sandbox, 0, "");
+    let running = Running::start(dir, &paths, Policy::Deny, &[], 60);
+    keep_plan(&sandbox, "conflicts.plan.json", now());
+    let mesa = serde_json::json!({"name": "mesa", "version": "1:26.4.0-1"});
+    let removed = serde_json::json!({
+        "name": "mesa-git",
+        "version": "26.5.0_devel.r1100-1",
+        "remove": true,
+        "brings": {"example-loader": "1.4-1"},
+    });
+    let mut unlike = removed.clone();
+    unlike["brings"] = serde_json::json!({});
+
+    for removed in [removed, unlike] {
+        let picks = serde_json::json!([mesa, removed]).to_string();
+        assert!(running.service().install(&picks).is_err());
+    }
+
+    let asked = running.system.asked();
+    let [asked] = &asked[..] else {
+        panic!("only what is offered is asked for: {asked:?}");
+    };
+    assert_eq!(asked.action, "com.gateiron.saferupdate.install-set-aside");
+    assert_eq!(
+        asked.message.as_deref(),
+        Some(
+            "Authentication is required to remove mesa-git and update mesa. Also installs \
+             example-loader."
+        )
     );
 }
 

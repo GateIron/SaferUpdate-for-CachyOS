@@ -416,6 +416,14 @@ impl PackageManager for Offered {
         None
     }
 
+    fn asks_before_removing(&self, _: &str) -> bool {
+        false
+    }
+
+    fn linking(&self, _: &str) -> BTreeSet<String> {
+        BTreeSet::new()
+    }
+
     fn satisfiers(&self, _: &str) -> Satisfiers {
         Satisfiers::default()
     }

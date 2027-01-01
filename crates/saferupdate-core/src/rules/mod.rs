@@ -70,6 +70,7 @@ const BUILT_IN: &str = include_str!("../../../../data/rules.toml");
 pub struct Rules {
     boot: BootRules,
     releases: ReleaseRules,
+    essential: Essential,
     reports: ReportRules,
     flaws: FlawRules,
     nvidia: NvidiaRules,
@@ -87,6 +88,13 @@ pub struct Rules {
     /// second.
     #[serde(skip)]
     zone: Option<TimeZone>,
+}
+
+/// What a person is never offered to remove.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Essential {
+    packages: BTreeSet<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -371,6 +379,13 @@ impl Rules {
     #[must_use]
     pub fn boot_packages(&self) -> &[String] {
         &self.boot.packages
+    }
+
+    /// Whether the computer runs on `package`, besides its kernels.
+    pub(crate) fn is_essential(&self, package: &str) -> bool {
+        self.essential.packages.contains(package)
+            || self.boot.packages.iter().any(|name| name == package)
+            || self.releases.is_foundation(package)
     }
 
     pub(crate) fn min_battery(&self) -> u8 {

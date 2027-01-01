@@ -117,9 +117,11 @@ Cancel. Both changes come with PropertiesChanged.
          provider names, of those the plan gives as its providers. One
          object may name, with remove true, an installed package and its
          version, which is removed: one that a choice of the plan's conflicts
-         removes.
-         None given with reasons waits for a time. One given with none that
-         waits by now stays, and so do one whose version changed since; one
+         removes, with the others naming what that choice installs, and brings
+         as the choice gives it. It is removed in the transaction that installs
+         them, or nothing changes.
+         None given with reasons waits for those. One that waits by now for a
+         reason not given stays, and so do one whose version changed since; one
          built on that, or on an update that is ready and was not given; one
          that the plan locks (may_be_picked false); and one that does not fit
          the rest. The record's errors say why. Asks for the action

@@ -1313,3 +1313,35 @@ fn a_need_met_by_a_package_another_update_names_is_no_choice() {
         assert_every_selection_installs(&machine);
     }
 }
+
+/// libalpm comes to the broker first, which alone needs `bus-b`.
+#[test]
+fn what_only_a_package_not_chosen_needs_stops_no_update() {
+    for broker_needs in [["bus", "bus-b"], ["bus-b", "bus"]] {
+        let broker = broker_needs
+            .into_iter()
+            .fold(pkg("broker", "1-1").provides("units"), Pkg::depends);
+        let offered = [
+            pkg("app", "2-1").depends("units"),
+            pkg("editor", "2-1"),
+            broker,
+            pkg("daemon", "1-1").provides("units"),
+            pkg("bus-a", "1-1").provides("bus"),
+            pkg("bus-b", "1-1").provides("bus"),
+        ];
+        let installed = ["app", "editor", "systemd"].map(|name| pkg(name, "1-1"));
+        let systemd = pkg("systemd", "2-1").depends("daemon");
+        let plan = upgraded(&installed, offered.clone().into_iter().chain([systemd])).plan();
+        for name in ["app", "daemon", "editor", "systemd"] {
+            installs(&plan, name);
+        }
+        assert_eq!(plan.packages().len(), 4);
+
+        let plan = upgraded(&installed[..2], offered).plan();
+        installs(&plan, "editor");
+        assert!(matches!(
+            holds(&plan, "app"),
+            HoldReason::AmbiguousDependency { .. }
+        ));
+    }
+}

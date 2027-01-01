@@ -267,49 +267,32 @@ impl PackageManager for Pacman {
             .flat_map(answers_for)
             .chain(assumed.iter().map(|soname| Depend::new(soname.as_str())))
             .collect();
+        let trial = Trial {
+            ignored,
+            assumed,
+            added,
+            archived,
+            removed,
+        };
+        // libalpm takes the first package that will do even where an upgrade
+        // it comes to later names another, unless it is told of that one.
         let mut settled = BTreeSet::new();
+        let mut tried = self.try_with(&trial, &settled)?;
         loop {
-            let mut transaction = Transaction::begin(&mut self.alpm, &ignored, &assumed)?;
-            transaction.sysupgrade()?;
-            transaction.add(added.keys())?;
-            let replaced = archived.iter().map(|replacement| &replacement.build.name);
-            transaction.remove(replaced.chain(removed))?;
-            let targets: BTreeSet<String> = transaction
-                .trans_add()
-                .iter()
-                .map(|package| package.name().to_owned())
-                .collect();
-            transaction.add(settled.iter())?;
-            if let Some(refusals) = transaction.prepare()? {
-                return Ok(Attempt::Refused(
-                    refusals
-                        .into_iter()
-                        .map(|refusal| refusal.into_problem(&transaction, &targets, removed))
-                        .collect(),
-                ));
+            let (problems, named) = match tried {
+                Tried::Accepted(installs) => return Ok(Attempt::Accepted(installs)),
+                Tried::Refused(problems) => return Ok(Attempt::Refused(problems)),
+                Tried::Unasked { problems, named } => (problems, named),
+            };
+            if named.is_subset(&settled) {
+                return Ok(Attempt::Refused(problems));
             }
-            let unasked = chosen_unasked(&transaction, &targets);
-            // libalpm would take the first even where a later upgrade names
-            // another of them, unless it is told of that one before.
-            let named = settling(&transaction, &targets, &unasked);
-            if !named.is_subset(&settled) {
-                settled.extend(named);
-                continue;
-            }
-            if !unasked.is_empty() {
-                let unmet = |(package, need): (String, Need)| Problem::Unmet {
-                    responsible: responsible(&transaction, &package, &targets),
-                    need,
-                };
-                return Ok(Attempt::Refused(unasked.into_iter().map(unmet).collect()));
-            }
-            let installs = transaction
-                .trans_add()
-                .iter()
-                .map(|package| describe(&transaction, package, added))
-                .collect::<Result<Vec<_>, _>>()?;
-            account_for_removals(&transaction, &installs, archived, removed)?;
-            return Ok(Attempt::Accepted(installs));
+            settled.extend(named);
+            tried = match self.try_with(&trial, &settled) {
+                // What could not be settled waits for a person to choose.
+                Ok(Tried::Refused(_)) | Err(_) => return Ok(Attempt::Refused(problems)),
+                Ok(tried) => tried,
+            };
         }
     }
 
@@ -956,6 +939,80 @@ fn satisfiers(alpm: &Alpm, wanted: &Dep) -> Satisfiers {
     Satisfiers { exact, providers }
 }
 
+/// An upgrade to try, as [`PackageManager::attempt`] is asked for it.
+struct Trial<'t> {
+    ignored: Ignored,
+    assumed: Vec<Depend>,
+    added: &'t BTreeMap<String, Need>,
+    archived: &'t [Replacement],
+    removed: &'t BTreeSet<String>,
+}
+
+enum Tried {
+    Accepted(Vec<PendingUpgrade>),
+    Refused(Vec<Problem>),
+    /// libalpm chose for a person. `named` would do as well, and come in
+    /// whatever is chosen.
+    Unasked {
+        problems: Vec<Problem>,
+        named: BTreeSet<String>,
+    },
+}
+
+impl Pacman {
+    /// Tries `trial` with the packages `settled` named to libalpm beforehand.
+    fn try_with(&mut self, trial: &Trial<'_>, settled: &BTreeSet<String>) -> Result<Tried, Error> {
+        let Trial {
+            added,
+            archived,
+            removed,
+            ..
+        } = *trial;
+        let mut transaction = Transaction::begin(&mut self.alpm, &trial.ignored, &trial.assumed)?;
+        transaction.sysupgrade()?;
+        transaction.add(added.keys())?;
+        let replaced = archived.iter().map(|replacement| &replacement.build.name);
+        transaction.remove(replaced.chain(removed))?;
+        let targets: BTreeSet<String> = transaction
+            .trans_add()
+            .iter()
+            .map(|package| package.name().to_owned())
+            .collect();
+        transaction.add(settled.difference(&targets))?;
+        if let Some(refusals) = transaction.prepare()? {
+            return Ok(Tried::Refused(
+                refusals
+                    .into_iter()
+                    .map(|refusal| refusal.into_problem(&transaction, &targets, removed))
+                    .collect(),
+            ));
+        }
+        let needed = needed_by_targets(&transaction, &targets, &BTreeMap::new());
+        if let Some(needless) = settled.iter().find(|name| !needed.contains(*name)) {
+            return Err(Error::Unaccounted(needless.clone()));
+        }
+        let unasked = chosen_unasked(&transaction, &targets);
+        if !unasked.is_empty() {
+            let named = settling(&transaction, &targets, &unasked);
+            let unmet = |(package, need): (String, Need)| Problem::Unmet {
+                responsible: responsible(&transaction, &package, &targets),
+                need,
+            };
+            return Ok(Tried::Unasked {
+                problems: unasked.into_iter().map(unmet).collect(),
+                named,
+            });
+        }
+        let installs = transaction
+            .trans_add()
+            .iter()
+            .map(|package| describe(&transaction, package, added))
+            .collect::<Result<Vec<_>, _>>()?;
+        account_for_removals(&transaction, &installs, archived, removed)?;
+        Ok(Tried::Accepted(installs))
+    }
+}
+
 /// What libalpm would install without asking, having taken it as the first of
 /// several packages that provide what an upgrade needs: each package, and the
 /// need.
@@ -972,13 +1029,14 @@ fn chosen_unasked(alpm: &Alpm, targets: &BTreeSet<String>) -> BTreeMap<String, N
         .collect()
 }
 
-/// The packages coming in for another reason that do for what those `unasked`
+/// The packages that come in without those `unasked`, and do for what they
 /// were taken for.
 fn settling(
     alpm: &Alpm,
     targets: &BTreeSet<String>,
     unasked: &BTreeMap<String, Need>,
 ) -> BTreeSet<String> {
+    let needed = needed_by_targets(alpm, targets, unasked);
     let wanted: Vec<Depend> = unasked
         .values()
         .map(|need| Depend::new(need.dependency.as_str()))
@@ -986,10 +1044,39 @@ fn settling(
     alpm.trans_add()
         .iter()
         .filter(|package| !targets.contains(package.name()))
-        .filter(|package| !unasked.contains_key(package.name()))
+        .filter(|package| needed.contains(package.name()))
         .filter(|package| wanted.iter().any(|wanted| satisfied_by(wanted, package)))
         .map(|package| package.name().to_owned())
         .collect()
+}
+
+/// The `targets`, and what they need in turn without those `unasked`.
+fn needed_by_targets(
+    alpm: &Alpm,
+    targets: &BTreeSet<String>,
+    unasked: &BTreeMap<String, Need>,
+) -> BTreeSet<String> {
+    let mut needed = targets.clone();
+    let mut others: BTreeMap<&str, Vec<Need>> = alpm
+        .trans_add()
+        .iter()
+        .filter(|package| !targets.contains(package.name()))
+        .filter(|package| !unasked.contains_key(package.name()))
+        .map(|package| (package.name(), needs_for(alpm, package)))
+        .collect();
+    loop {
+        let before = needed.len();
+        others.retain(|name, needs| {
+            let is_needed = needs.iter().any(|need| needed.contains(&need.needed_by));
+            if is_needed {
+                needed.insert((*name).to_owned());
+            }
+            !is_needed
+        });
+        if needed.len() == before {
+            return needed;
+        }
+    }
 }
 
 /// Whether others than `package` could meet `need` as well.

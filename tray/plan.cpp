@@ -109,6 +109,39 @@ QVariantList conflictsIn(const QJsonObject &plan)
     return conflicts;
 }
 
+// What waits until a news item is acknowledged.
+QString held(const QJsonObject &notice)
+{
+    if (notice.value(u"holds_everything").toBool()) {
+        return i18nc("@info of a news item", "Holds every update.");
+    }
+    const QStringList packages = notice.value(u"packages").toVariant().toStringList();
+    if (packages.isEmpty()) {
+        return i18nc("@info of a news item", "Holds no update.");
+    }
+    return i18nc("@info of a news item; %1 is a package or a list", "Holds %1.", Holds::shortList(packages));
+}
+
+QVariantList newsIn(const QJsonObject &plan)
+{
+    QVariantList news;
+    for (const QJsonValue &value : plan.value(u"news").toArray()) {
+        const QString link = value[u"link"].toString();
+        const QString title = value[u"title"].toString().toHtmlEscaped();
+        // A feed's links are opened only on the web, never as a file or a
+        // program's own scheme.
+        const QString page = link.startsWith("https://"_L1) ? link : QString();
+        news << QVariantMap{
+            {u"id"_s, value[u"id"].toString()},
+            {u"publisher"_s, link.startsWith("https://cachyos.org/"_L1) ? u"CachyOS"_s : u"Arch Linux"_s},
+            {u"day"_s, QLocale().toString(QDateTime::fromSecsSinceEpoch(value[u"published"].toInteger()).date(), QLocale::LongFormat)},
+            {u"heading"_s, page.isEmpty() ? title : u"<a href=\"%1\">%2</a>"_s.arg(page.toHtmlEscaped(), title)},
+            {u"holds"_s, held(value.toObject())},
+        };
+    }
+    return news;
+}
+
 const QString skippedKey = u"SkippedConflicts"_s;
 
 QSettings settings()
@@ -217,7 +250,7 @@ void Plan::load(const QString &json)
 
     m_created = m_valid ? QDateTime::fromSecsSinceEpoch(plan.value(u"created").toInteger()) : QDateTime();
     m_warnings = m_valid ? plan.value(u"warnings").toVariant().toStringList() : QStringList();
-    m_news = m_valid ? plan.value(u"news").toArray().toVariantList() : QVariantList();
+    m_news = m_valid ? newsIn(plan) : QVariantList();
     m_conflicts = m_valid ? conflictsIn(plan) : QVariantList();
     m_updates->setUpdates(updates, combinations, plan.value(u"sets").toArray());
     m_removals->setPackages(removals);

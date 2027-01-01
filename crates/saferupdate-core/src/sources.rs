@@ -245,6 +245,16 @@ pub struct NewsItem {
     pub body: String,
 }
 
+impl NewsItem {
+    /// The day it was published, local, or none for a time that is no date.
+    #[must_use]
+    pub fn day(&self) -> Option<String> {
+        let published = jiff::Timestamp::from_second(self.published).ok()?;
+        let local = published.to_zoned_datetime(jiff::tz::TimeZone::system());
+        Some(local.strftime("%Y-%m-%d").to_string())
+    }
+}
+
 /// The news items a person has acknowledged, by their IDs, with when each
 /// was published, kept between runs.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

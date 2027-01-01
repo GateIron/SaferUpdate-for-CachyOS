@@ -334,6 +334,28 @@ const QList<State> states{
      [](MockService &mock) {
          mock.setPlan(u"news.plan.json"_s);
      }},
+    {"news-dialog",
+     [](MockService &mock) {
+         mock.setPlan(u"news.plan.json"_s);
+     },
+     [](QQuickWindow *window) {
+         invoke(window, "readNews", "click");
+     }},
+    {"news-narrow",
+     [](MockService &mock) {
+         mock.setPlan(u"news.plan.json"_s);
+     },
+     [](QQuickWindow *window) {
+         window->setWidth(window->minimumWidth());
+     }},
+    {"news-dialog-narrow",
+     [](MockService &mock) {
+         mock.setPlan(u"news.plan.json"_s);
+     },
+     [](QQuickWindow *window) {
+         window->setWidth(window->minimumWidth());
+         invoke(window, "readNews", "click");
+     }},
 };
 
 struct Look {

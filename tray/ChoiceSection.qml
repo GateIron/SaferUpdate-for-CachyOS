@@ -29,6 +29,8 @@ ColumnLayout {
 
     // picked is as the service's Install takes it.
     signal installRequested(picked: string)
+    // By choosing what news holds.
+    signal newsRequested()
 
     function sortBy(bySize: bool) {
         kept.reversed = kept.bySize === bySize && !kept.reversed;
@@ -228,6 +230,7 @@ ColumnLayout {
             required property string size
             required property int checkState
             required property bool selectable
+            required property bool awaitsNews
             required property int members
             required property bool open
             required property bool shaded
@@ -240,6 +243,8 @@ ColumnLayout {
             function choose() {
                 if (selectable) {
                     section.updates.toggle(index);
+                } else if (awaitsNews) {
+                    section.newsRequested();
                 } else if (isCategory) {
                     section.updates.toggleOpen(index);
                 }
@@ -296,7 +301,7 @@ ColumnLayout {
                     Layout.alignment: Qt.AlignTop
                     // Blocked as a whole has nothing to choose.
                     visible: !row.isPackage && !row.isBuilds && !row.isProvider && !(row.isCategory && !row.selectable)
-                    enabled: row.selectable
+                    enabled: row.selectable || row.awaitsNews
                     checkState: row.checkState
                     Accessible.name: row.title
                     Accessible.description: [row.version, row.size, Clipboard.plain(row.detail)].filter(text => text !== "").join("\n")

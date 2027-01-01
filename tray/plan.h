@@ -24,8 +24,8 @@ class Plan : public QObject
     Q_PROPERTY(PackageList *removals READ removals CONSTANT)
     Q_PROPERTY(QStringList warnings READ warnings NOTIFY changed)
     // The news that asks for manual steps and is not acknowledged: each item's
-    // id, title and link, when it was published, whether it holds_everything,
-    // and the packages it holds if not.
+    // id, heading, which links to it if it is on the web, publisher, day, and
+    // what it holds.
     Q_PROPERTY(QVariantList news READ news NOTIFY changed)
     // The packages of which only one can stay, but for those a person skipped,
     // which stay so until either changes: each as the plan has it, with a list

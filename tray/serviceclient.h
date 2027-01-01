@@ -118,6 +118,8 @@ public:
     Q_INVOKABLE void setSchedule(bool enabled, int time);
     // Acknowledges the plan's news items with these ids, then checks again.
     Q_INVOKABLE void acknowledgeNews(const QStringList &ids);
+    // The same, then updates.
+    Q_INVOKABLE void acknowledgeNewsAndUpdate(const QStringList &ids);
     // Sets /etc/saferupdate.conf aside, so that the shipped settings apply.
     Q_INVOKABLE void revertSettings();
     // Sets the days of each wait named, then checks again.

@@ -28,21 +28,6 @@ Kirigami.ScrollablePage {
     // should it change.
     property string closedProblem: ""
 
-    function publisher(link: string): string {
-        return link.startsWith("https://cachyos.org/") ? "CachyOS" : "Arch Linux";
-    }
-
-    // Text from elsewhere, such as a feed's title, as rich text shows it.
-    function escaped(text: string): string {
-        return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
-    }
-
-    // A feed's links are opened only on the web, never as a file or a
-    // program's own scheme.
-    function isWeb(link: string): bool {
-        return link.startsWith("https://");
-    }
-
     // As plain text, from the top down, without its controls.
     function textsIn(item: Item): list<string> {
         if (!item.visible || item instanceof T.AbstractButton) {
@@ -209,6 +194,15 @@ Kirigami.ScrollablePage {
         objectName: "listDialog"
     }
 
+    NewsDialog {
+        id: newsDialog
+
+        objectName: "newsDialog"
+        mayAnswer: page.idle && !page.client.pending
+        onAllowed: page.client.acknowledgeNews(ids)
+        onUpdateRequested: page.client.acknowledgeNewsAndUpdate(ids)
+    }
+
     SelfUpdateDialog {
         objectName: "selfUpdateDialog"
         visible: page.updatingItself
@@ -227,35 +221,31 @@ Kirigami.ScrollablePage {
             text: page.client.warnings.join("\n")
         }
         Kirigami.InlineMessage {
+            id: newsMessage
+
             objectName: "news"
             Layout.fillWidth: true
             type: Kirigami.MessageType.Warning
             visible: page.idle && page.plan.news.length > 0
-            text: KI18n.i18nc("@info %1 is who published the news, such as Arch Linux, %2 a list of links to news items",
-                              "%1 news specifies manual steps with this update. This can be very important, and it is not something we can automate. Please read the news and do what is necessary. When this is handled and you want to proceed with regular updates, click 'Proceed with Updates'.<br/>%2",
-                              [...new Set(page.plan.news.map(item => page.publisher(item.link)))].join(", "),
-                              page.plan.news.map(item => page.isWeb(item.link) ? "<a href=\"%1\">%2</a>".arg(page.escaped(item.link)).arg(page.escaped(item.title))
-                                                                              : page.escaped(item.title)).join("<br/>"))
-            onLinkActivated: link => {
-                if (page.isWeb(link)) {
-                    Qt.openUrlExternally(link);
+            text: KI18n.i18ncp("@info", "A notice was published that may need manual steps before some updates are safe.",
+                               "%1 notices were published that may need manual steps before some updates are safe.", page.plan.news.length)
+            // Not its own action, which covers the text once the window is
+            // made narrow.
+            bottomPadding: topPadding + readNews.height + Kirigami.Units.smallSpacing
+
+            QQC2.Button {
+                id: readNews
+
+                objectName: "readNews"
+                anchors {
+                    right: parent.right
+                    bottom: parent.bottom
+                    margins: newsMessage.topPadding
                 }
+                text: KI18n.i18ncp("@action:button", "Read the Notice", "Read the Notices", page.plan.news.length)
+                icon.name: "documentinfo"
+                onClicked: newsDialog.show(page.plan.news)
             }
-            actions: [
-                Kirigami.Action {
-                    objectName: "openNews"
-                    text: KI18n.i18nc("@action:button", "Open News in Browser")
-                    icon.name: "internet-web-browser"
-                    onTriggered: page.plan.news.filter(item => page.isWeb(item.link)).forEach(item => Qt.openUrlExternally(item.link))
-                },
-                Kirigami.Action {
-                    objectName: "acknowledgeNews"
-                    text: KI18n.i18nc("@action:button", "Proceed with Updates")
-                    icon.name: "dialog-ok"
-                    enabled: !page.client.pending
-                    onTriggered: page.client.acknowledgeNews(page.plan.news.map(item => item.id))
-                }
-            ]
         }
         Repeater {
             objectName: "conflicts"
@@ -339,6 +329,7 @@ Kirigami.ScrollablePage {
             scrolled: page.flickable.contentY - page.topPadding - y
             mayInstall: !page.client.pending && page.client.settingsProblem === ""
             onInstallRequested: picked => page.client.install(picked)
+            onNewsRequested: newsDialog.show(page.plan.news)
         }
         PackageRows {
             objectName: "removalRows"

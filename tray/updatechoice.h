@@ -71,6 +71,8 @@ public:
         SizeRole,
         CheckStateRole,
         SelectableRole,
+        // Whether news that is not acknowledged holds any of it.
+        AwaitsNewsRole,
         // How many packages are in it, when it opens to list them, or 0.
         MembersRole,
         OpenRole,
@@ -176,6 +178,7 @@ private:
         QList<QSet<int>> needs;
         bool installs = false;
         bool selectable = false;
+        bool awaitsNews = false;
         bool older = false;
         // The builds of the same update have the same number, and an update
         // of one build none.

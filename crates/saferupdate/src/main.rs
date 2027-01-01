@@ -14,6 +14,7 @@ use signal_hook::iterator::Signals;
 use std::env;
 use std::fmt;
 use std::io::{self, IsTerminal, Write};
+use std::iter;
 use std::os::unix::process::CommandExt;
 use std::process::{self, ExitCode};
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
@@ -73,9 +74,14 @@ enum Command {
     /// Download the kernels and graphics drivers held for safety validation,
     /// so that each can install once it is validated.
     Keep,
-    /// Acknowledge the news the plan shows, having taken its steps, so
-    /// that it holds the update no more, and check again.
-    Acknowledge,
+    /// Answer the news that holds updates, having taken its steps. On a
+    /// terminal it shows the news and asks what to do; otherwise it
+    /// acknowledges the news and checks again.
+    Acknowledge {
+        /// Acknowledge the news and update now, without asking.
+        #[arg(long)]
+        update: bool,
+    },
     /// Install now what is held for your approval: AUR updates held for
     /// malware risk, and updates that remove a package.
     Approve {
@@ -172,16 +178,7 @@ fn run(command: Command) -> Result<()> {
         Command::Plan { json: false } => print(&plan_text(&read_plan(&service)?)),
         Command::Update { skip_wait } => {
             operating(&service)?;
-            match service.update_itself().map_err(anyhow::Error::from) {
-                Ok(true) => return start_again(),
-                Err(error) if name(&error).as_deref() == Some(CANCELLED) => return Err(error),
-                // Refused or failed, it costs the update nothing.
-                Ok(false) | Err(_) => go_on()?,
-            }
-            service.update(skip_wait)?;
-            let record = read_record(&service)?;
-            print(&record_text(&record))?;
-            offer(&service, &record.set_aside())
+            update(&service, skip_wait)
         }
         Command::Cancel => Ok(service.cancel()?),
         Command::Finish { discard: true } => print(if service.discard()? {
@@ -197,21 +194,7 @@ fn run(command: Command) -> Result<()> {
             }
         }
         Command::Schedule { action } => schedule(&service, action),
-        Command::Acknowledge => {
-            let plan = read_plan(&service)?;
-            let ids: Vec<&str> = plan
-                .news()
-                .iter()
-                .map(|notice| notice.item.id.as_str())
-                .collect();
-            if ids.is_empty() {
-                return print("No news holds the update.\n");
-            }
-            service.acknowledge_news(&ids)?;
-            operating(&service)?;
-            service.check()?;
-            print(&plan_text(&read_plan(&service)?))
-        }
+        Command::Acknowledge { update } => acknowledge(&service, update),
         Command::Approve { names } => {
             let set_aside = shown_set_aside(&service)?;
             let unknown: Vec<&str> = names
@@ -273,7 +256,7 @@ fn schedule(service: &SaferUpdate<'static>, action: Option<ScheduleAction>) -> R
             operating(service)?;
             print(match service.run_schedule()?.as_str() {
                 "updated" => "Update installed.\n",
-                "updated_itself" => return start_again(),
+                "updated_itself" => return start_again(&["schedule", "run"]),
                 "finished" | "interrupted" => {
                     return print(&record_text(&read_record(service)?));
                 }
@@ -288,11 +271,115 @@ fn schedule(service: &SaferUpdate<'static>, action: Option<ScheduleAction>) -> R
     }
 }
 
-/// Runs this command again as the build of SaferUpdate just installed.
-fn start_again() -> Result<()> {
+fn update(service: &SaferUpdate<'static>, skip_wait: bool) -> Result<()> {
+    match service.update_itself().map_err(anyhow::Error::from) {
+        Ok(true) if skip_wait => return start_again(&["update", "--skip-wait"]),
+        Ok(true) => return start_again(&["update"]),
+        Err(error) if name(&error).as_deref() == Some(CANCELLED) => return Err(error),
+        // Refused or failed, it costs the update nothing.
+        Ok(false) | Err(_) => go_on()?,
+    }
+    service.update(skip_wait)?;
+    let record = read_record(service)?;
+    print(&record_text(&record))?;
+    offer(service, &record.set_aside())
+}
+
+/// What a person wants done about the news that holds updates.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NewsAnswer {
+    Cancel,
+    Allow,
+    Update,
+}
+
+impl NewsAnswer {
+    /// Anything but the letter of a choice changes nothing.
+    fn read(answer: &str) -> Self {
+        match answer.trim() {
+            "a" | "A" => Self::Allow,
+            "u" | "U" => Self::Update,
+            _ => Self::Cancel,
+        }
+    }
+}
+
+fn acknowledge(service: &SaferUpdate<'static>, update_now: bool) -> Result<()> {
+    let plan = read_plan(service)?;
+    let ids: Vec<&str> = plan
+        .news()
+        .iter()
+        .map(|notice| notice.item.id.as_str())
+        .collect();
+    if ids.is_empty() {
+        return print("No news holds the update.\n");
+    }
+    let answer = if update_now {
+        NewsAnswer::Update
+    } else if io::stdin().is_terminal() && io::stdout().is_terminal() {
+        let choices = "[c] Cancel  [a] Allow on Next Automatic Update  [u] Update Now: ";
+        NewsAnswer::read(&ask(&(news_text(&plan) + choices))?)
+    } else {
+        NewsAnswer::Allow
+    };
+    if answer == NewsAnswer::Cancel {
+        return print("Not now.\n");
+    }
+    service.acknowledge_news(&ids)?;
+    operating(service)?;
+    if answer == NewsAnswer::Update {
+        return update(service, false);
+    }
+    service.check()?;
+    print(&plan_text(&read_plan(service)?))
+}
+
+/// The news that holds updates, for a person to read.
+fn news_text(plan: &Plan) -> String {
+    let asks = match plan.news().len() {
+        1 => "A notice was published that may need manual steps before some updates are safe. \
+              Please read it before going on."
+            .to_owned(),
+        count => format!(
+            "{count} notices were published that may need manual steps before some updates are \
+             safe. Please read them before going on."
+        ),
+    };
+    let notices = plan.news().iter().map(|notice| {
+        let item = &notice.item;
+        let day = item.day().unwrap_or_default();
+        format!("{}\n  {day} {}\n  {}", item.title, item.link, holds(notice))
+    });
+    let parts: Vec<String> = iter::once(asks).chain(notices).collect();
+    parts.join("\n\n") + "\n\n"
+}
+
+/// What waits until `notice` is acknowledged.
+fn holds(notice: &Notice) -> String {
+    let names: Vec<&str> = notice.packages.iter().map(String::as_str).collect();
+    match names.as_slice() {
+        _ if notice.holds_everything => "Holds every update.".to_owned(),
+        [] => "Holds no update.".to_owned(),
+        names => format!("Holds {}.", names.join(", ")),
+    }
+}
+
+/// A person's answer to `question`, on a terminal.
+fn ask(question: &str) -> Result<String> {
+    ASKING.store(true, Ordering::SeqCst);
     go_on()?;
-    let mut args = env::args_os();
-    let program = args.next().context("the command has no name")?;
+    print(question)?;
+    io::stdout().flush()?;
+    let mut answer = String::new();
+    io::stdin().read_line(&mut answer)?;
+    ASKING.store(false, Ordering::SeqCst);
+    Ok(answer)
+}
+
+/// Runs SaferUpdate's command again, with `args`, as the build just installed.
+fn start_again(args: &[&str]) -> Result<()> {
+    go_on()?;
+    let program = env::args_os().next().context("the command has no name")?;
     eprintln!("SaferUpdate updated itself first.");
     Err(process::Command::new(program).args(args).exec())
         .context("SaferUpdate updated itself, but its new build does not start")
@@ -336,14 +423,8 @@ fn offer(service: &SaferUpdate<'static>, set_aside: &[Held]) -> Result<()> {
         lines.push("To install now: saferupdate approve".to_owned());
         return print(&(lines.join("\n") + "\n"));
     }
-    ASKING.store(true, Ordering::SeqCst);
-    go_on()?;
     lines.push("Install now? This needs an administrator's password. [y/N] ".to_owned());
-    print(&lines.join("\n"))?;
-    io::stdout().flush()?;
-    let mut answer = String::new();
-    io::stdin().read_line(&mut answer)?;
-    ASKING.store(false, Ordering::SeqCst);
+    let answer = ask(&lines.join("\n"))?;
     if !matches!(answer.trim(), "y" | "Y" | "yes") {
         return print("Not now.\n");
     }
@@ -637,23 +718,16 @@ fn plan_text(plan: &Plan) -> String {
         }
         lines.push(line(&update.name, &change, &detail, &entry.status));
     }
-    for Notice {
-        item,
-        holds_everything,
-        packages,
-    } in plan.news()
-    {
-        let names: Vec<&str> = packages.iter().map(String::as_str).collect();
-        let waits = match names.as_slice() {
-            _ if *holds_everything => "everything waits until it is acknowledged".to_owned(),
-            [] => "no update waits for it".to_owned(),
-            [name] => format!("{name} waits until it is acknowledged"),
-            names => format!("{} wait until it is acknowledged", names.join(", ")),
-        };
+    for notice in plan.news() {
         lines.push(format!(
-            "news: {} ({}); {waits} (saferupdate acknowledge)",
-            item.title, item.link
+            "news: {} ({}). {}",
+            notice.item.title,
+            notice.item.link,
+            holds(notice)
         ));
+    }
+    if !plan.news().is_empty() {
+        lines.push("To answer the news: saferupdate acknowledge".to_owned());
     }
     if lines.is_empty() {
         lines.push("Up to date.".to_owned());
@@ -680,5 +754,22 @@ fn line(name: &str, change: &str, detail: &str, status: &Status) -> String {
         Status::Install if detail.is_empty() => format!("{name} {change}"),
         Status::Install => format!("{name} {change}: {detail}"),
         Status::Hold { reason } => format!("{name} {change}: {reason}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn news_is_acknowledged_only_by_the_letter_of_a_choice() {
+        for (answer, meant) in [
+            ("\n", NewsAnswer::Cancel),
+            ("y\n", NewsAnswer::Cancel),
+            ("a\n", NewsAnswer::Allow),
+            ("U\n", NewsAnswer::Update),
+        ] {
+            assert_eq!(NewsAnswer::read(answer), meant, "{answer:?}");
+        }
     }
 }

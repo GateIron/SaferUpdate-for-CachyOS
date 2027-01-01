@@ -531,20 +531,31 @@ TestCase {
         verify(pasted().includes("Invalid settings prevented our updates. (line 3: expected `=`)"), clipboard.text);
     }
 
-    function test_newsHoldsUntilAcknowledged() {
+    function test_newsIsAnsweredInItsDialog_data() {
+        const acknowledged = "AcknowledgeNews(https://archlinux.org/news/example-20-requires-manual-intervention/, local-odd)";
+        return [
+            { tag: "cancelled", button: "cancelNews", calls: [] },
+            { tag: "allowed", button: "allowNews", calls: [acknowledged, "Check"] },
+            { tag: "now", button: "updateNews", calls: [acknowledged, "Update(false)"] },
+        ];
+    }
+
+    function test_newsIsAnsweredInItsDialog(data) {
         waitForPlan("news.plan.json");
-        const news = item("news");
-        verify(news.visible);
-        verify(news.text.indexOf(">Example 2.0 requires manual intervention</a>") >= 0, news.text);
-        const updates = backend.plan.updates;
-        compare(updates.selectableCount, 0);
+        const dialog = item("newsDialog");
+        verify(item("news").visible);
+        verify(!dialog.visible, "only when a person asks");
+        mouseClick(item("readNews"));
+        tryCompare(dialog, "opened", true);
+        mouseClick(findChild(dialog.footer, "cancelNews"));
+        tryCompare(dialog, "visible", false);
+
         open("Blocked");
-        verify(updates.data(updates.index(choice("qt6"), 0), UpdateChoice.DetailRole).indexOf(">Example 2.0 requires manual intervention</a>") >= 0);
-        verify(news.text.startsWith("Arch Linux news specifies manual steps with this update."), news.text);
-        verify(!item("installBar").visible, "nothing installs until it is acknowledged");
-        item("acknowledgeNews").trigger();
-        tryCompare(mock, "calls", ["AcknowledgeNews(https://archlinux.org/news/example-20-requires-manual-intervention/, local-odd)", "Check"]);
-        tryCompare(news, "visible", false);
+        mouseClick(box("qt6"));
+        tryCompare(dialog, "opened", true);
+        mouseClick(findChild(dialog.footer, data.button));
+        tryCompare(mock, "calls", data.calls);
+        tryCompare(dialog, "visible", false);
     }
 
     function test_theProviderChosenInstallsWithItsUpdate() {
@@ -624,10 +635,8 @@ TestCase {
 
     function test_newsLinksOpenOnlyOnTheWeb() {
         waitForPlan("news.plan.json");
-        const news = item("news");
-        verify(news.text.indexOf("<a href=\"https://") >= 0, news.text);
-        verify(news.text.indexOf("file:") < 0, news.text);
-        verify(news.text.indexOf("Local &amp; odd") >= 0, news.text);
+        compare(backend.plan.news.map(notice => notice.heading),
+                ["<a href=\"https://archlinux.org/news/example-20-requires-manual-intervention/\">Example 2.0 requires manual intervention</a>", "Local &amp; odd"]);
     }
 
     function test_moreInfoIsCentred() {

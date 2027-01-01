@@ -259,6 +259,13 @@ void ServiceClient::acknowledgeNews(const QStringList &ids)
     });
 }
 
+void ServiceClient::acknowledgeNewsAndUpdate(const QStringList &ids)
+{
+    call(Operation::AcknowledgeNews, m_service->AcknowledgeNews(ids), [this] {
+        update(false);
+    });
+}
+
 void ServiceClient::revertSettings()
 {
     call(Operation::RevertSettings, m_service->RevertSettings(), [this] {

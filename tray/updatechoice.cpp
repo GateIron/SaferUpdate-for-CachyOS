@@ -343,6 +343,8 @@ QVariant UpdateChoice::data(const QModelIndex &index, int role) const
         return stateOf({row.choice});
     case SelectableRole:
         return choice.selectable;
+    case AwaitsNewsRole:
+        return choice.awaitsNews;
     case MembersRole:
         return choice.packages.size() > 1 ? int(choice.packages.size()) : 0;
     case OpenRole:
@@ -362,6 +364,7 @@ QHash<int, QByteArray> UpdateChoice::roleNames() const
         {SizeRole, "size"},
         {CheckStateRole, "checkState"},
         {SelectableRole, "selectable"},
+        {AwaitsNewsRole, "awaitsNews"},
         {MembersRole, "members"},
         {OpenRole, "open"},
         {ShadedRole, "shaded"},
@@ -618,6 +621,7 @@ void UpdateChoice::setUpdates(const QList<Update> &updates, const QList<Combinat
             bool risky = false;
             const QList<QJsonObject> own = reasons(package);
             for (const QJsonObject &reason : own) {
+                choice.awaitsNews = choice.awaitsNews || reason.value(u"kind").toString() == u"unread_news";
                 // What waits only for another of the set is shown with it.
                 const QStringList others = Holds::waitsFor(reason);
                 if (std::ranges::any_of(others, [&has, &choice](const QString &other) {

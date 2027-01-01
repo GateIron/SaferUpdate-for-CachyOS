@@ -604,6 +604,17 @@ void UpdateChoice::setUpdates(const QList<Update> &updates, const QList<Combinat
                 last = std::max(last, reason.value(u"qualifies").toInteger());
             }
         }
+        const auto amongIts = [&has, &choice](const QJsonObject &reason) {
+            return std::ranges::any_of(Holds::waitsFor(reason), [&has, &choice](const QString &other) {
+                return has(choice, other);
+            });
+        };
+        // One whose wait is over is not validated while another is held.
+        const bool held = std::ranges::any_of(choice.packages, [&amongIts](const Update &package) {
+            return std::ranges::any_of(reasons(package), [&amongIts](const QJsonObject &reason) {
+                return reason.value(u"qualifies").toInteger() == 0 && !amongIts(reason);
+            });
+        });
         QList<QPair<Holds::Concern, QString>> lines;
         choice.installs = true;
         choice.selectable = true;
@@ -635,9 +646,8 @@ void UpdateChoice::setUpdates(const QList<Update> &updates, const QList<Combinat
                 choice.awaitsNews = choice.awaitsNews || reason.value(u"kind").toString() == u"unread_news";
                 // What waits only for another of the set is shown with it.
                 const QStringList others = Holds::waitsFor(reason);
-                if (std::ranges::any_of(others, [&has, &choice](const QString &other) {
-                        return has(choice, other);
-                    })) {
+                const bool over = reason.value(u"qualifies").toInteger() > 0 && !Holds::until(reason).isValid();
+                if (amongIts(reason) || (held && over)) {
                     continue;
                 }
                 const Holds::Concern concern = Holds::concern(reason, why);

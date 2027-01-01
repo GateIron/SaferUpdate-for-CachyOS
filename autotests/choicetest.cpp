@@ -679,6 +679,22 @@ private Q_SLOTS:
         QVERIFY2(!why.contains(u"has been validated"), qPrintable(why));
     }
 
+    void aSetWithAProblemDoesNotSayItIsValidated()
+    {
+        load(u"held.plan.json"_s, [](QJsonObject &entry) {
+            const QString name = entry[u"name"].toString();
+            if (name == u"qt6-base") {
+                entry[u"reason"] = QJsonObject{{u"kind"_s, u"new_build"_s}, {u"qualifies"_s, QDateTime::currentSecsSinceEpoch() - 60}};
+            } else if (name == u"qt6-declarative") {
+                entry[u"reason"] = QJsonObject{{u"kind"_s, u"build_failed"_s}, {u"again"_s, QDateTime::currentSecsSinceEpoch() + 3600}};
+            }
+        });
+
+        const QString why = value(u"qt6"_s, UpdateChoice::DetailRole).toString();
+        QVERIFY2(why.contains(u"could not be built"), qPrintable(why));
+        QVERIFY2(!why.contains(u"has been validated"), qPrintable(why));
+    }
+
     void waitsThatEndInTheSameMinuteAreOneInTheHeading()
     {
         const qint64 minute = (QDateTime::currentSecsSinceEpoch() / 60 + 3 * 24 * 60) * 60;

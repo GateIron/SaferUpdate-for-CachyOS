@@ -963,7 +963,7 @@ fn the_command_line_checks_and_shows_the_plan() {
         (
             Some(1),
             String::new(),
-            "saferupdate: there is no plan yet: run  saferupdate check\n".to_owned()
+            "saferupdate: Not checked for updates yet. Run  saferupdate check\n".to_owned()
         )
     );
 
@@ -1094,26 +1094,26 @@ fn the_command_line_turns_the_schedule_on_and_off() {
 
     assert_eq!(
         running.saferupdate(&["schedule", "on", "04:30"]),
-        said("The update runs every night at 04:30.\n")
+        said("Updating automatically every night at 04:30.\n")
     );
     assert_eq!(
         running.saferupdate(&["schedule"]),
-        said("The update runs every night at 04:30.\n")
+        said("Updating automatically every night at 04:30.\n")
     );
     assert_eq!(
         running.saferupdate(&["schedule", "off"]),
-        said("The scheduled update is off.\n")
+        said("Automatic updates are off.\n")
     );
     assert_eq!(
         running.saferupdate(&["schedule"]),
-        said("The scheduled update is off; on, it runs at 04:30.\n")
+        said("Automatic updates are off. When on, they run every night at 04:30.\n")
     );
     assert_eq!(
         running.saferupdate(&["schedule", "on", "4:30"]),
         (
             Some(1),
             String::new(),
-            "saferupdate: \"4:30\" is not a time as HH:MM\n".to_owned()
+            "saferupdate: Not done: \"4:30\" is not a time as HH:MM.\n".to_owned()
         )
     );
 }
@@ -1124,7 +1124,7 @@ fn the_command_line_approves_only_what_was_set_aside() {
     let running = Running::updating(&sandbox, 30, &[]);
     let nothing = (
         Some(0),
-        "Nothing waits for your approval.\n".to_owned(),
+        "Nothing is held for your approval.\n".to_owned(),
         String::new(),
     );
 
@@ -1139,7 +1139,7 @@ fn the_command_line_approves_only_what_was_set_aside() {
         (
             Some(1),
             String::new(),
-            "saferupdate: not waiting for your approval: example-tool\n".to_owned()
+            "saferupdate: Not held for your approval: example-tool\n".to_owned()
         ),
         "never a part of what was named"
     );
@@ -1166,10 +1166,10 @@ fn ctrl_c_stops_the_operation_and_the_command_line_exits_as_a_shell_expects() {
     assert_eq!(output.status.code(), Some(130), "{err}");
     assert_eq!(output.stdout, b"");
     assert!(
-        err.contains("Stopping; once packages install, the update finishes.\n"),
+        err.contains("Stopping. If packages are installing, the update will finish.\n"),
         "{err}"
     );
-    assert!(err.ends_with("saferupdate: it was stopped\n"), "{err}");
+    assert!(err.ends_with("saferupdate: Cancelled.\n"), "{err}");
     running.wait_for_state("idle");
 }
 
@@ -1222,8 +1222,8 @@ fn an_update_polkit_refuses_tells_the_person_how_to_be_allowed() {
         (
             Some(1),
             String::new(),
-            "saferupdate: not allowed: run it with sudo, or in a desktop session that can \
-             ask for the password\n"
+            "saferupdate: This needs an administrator's password. Run it with sudo, or in a \
+             desktop session that can ask for the password.\n"
                 .to_owned()
         )
     );

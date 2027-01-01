@@ -17,7 +17,7 @@ alpm-utils.workspace = true
 curl.workspace = true
 data-encoding.workspace = true
 flate2.workspace = true
-jiff = { workspace = true, features = ["serde"] }
+jiff = { workspace = true, features = ["serde", "tz-system", "tzdb-zoneinfo"] }
 object.workspace = true
 pacmanconf.workspace = true
 roxmltree.workspace = true

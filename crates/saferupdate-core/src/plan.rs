@@ -10,6 +10,7 @@ use crate::sources::NewsItem;
 use alpm::{Dep, Depend};
 use alpm_utils::depends::{satisfies_dep, satisfies_provide};
 use jiff::Timestamp;
+use jiff::tz::TimeZone;
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -669,35 +670,14 @@ pub enum KeptFor {
     },
 }
 
-impl fmt::Display for WouldRemove {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match &self.kept_for {
-            Some(kept_for) => write!(f, "{} ({kept_for})", self.name),
-            None => f.write_str(&self.name),
-        }
-    }
-}
-
-impl fmt::Display for KeptFor {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Itself => write!(f, "installed for itself"),
-            Self::Configured => write!(f, "kept by pacman's configuration"),
-            Self::File { path } => write!(f, "/{path} may be in use"),
-            Self::Optional { package } => write!(f, "{package} can use it"),
-            Self::Linked { package } => write!(f, "{package} may link to it"),
-        }
-    }
-}
-
 impl fmt::Display for InTheWay {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Conflict { with } => write!(f, "nothing needs it, and {with} conflicts with it"),
+            Self::Conflict { with } => write!(f, "Unused and incompatible with {with}."),
             Self::Obsolete { dependency } => write!(
                 f,
-                "nothing needs it, it is no longer offered anywhere, and it needs \
-                 {dependency}, which the update replaces"
+                "Unused, no longer offered anywhere, and dependent on {dependency}, which the \
+                 update replaces."
             ),
         }
     }
@@ -1142,148 +1122,123 @@ pub enum Missing {
     BaseDevel,
 }
 
-impl fmt::Display for Missing {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::Account => "the account saferupdate-build",
-            Self::Git => "git",
-            Self::BaseDevel => "base-devel",
-        })
-    }
-}
-
+/// Says it as the window does, in tray/holds.cpp.
 impl fmt::Display for HoldReason {
     #[expect(clippy::too_many_lines, reason = "one arm per reason")]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Ignored => write!(f, "pacman's configuration ignores it or what it replaces"),
-            Self::MissingDependency(need) => write!(f, "{need}, which no repository offers"),
-            Self::AmbiguousDependency { need, providers } => {
-                write!(
-                    f,
-                    "{need}, which {} could each satisfy",
-                    providers.join(", ")
-                )
-            }
-            Self::HeldDependency { need, held } => {
-                write!(f, "{need}, which waits too ({})", held.join(", "))
-            }
-            Self::Conflict { package, with } => write!(f, "{package} conflicts with {with}"),
-            Self::InTheWay { removes } => {
-                let removes: Vec<String> = removes.iter().map(ToString::to_string).collect();
-                write!(
-                    f,
-                    "installing it would remove {}, which no package needs; that takes your \
-                     approval",
-                    removes.join(", ")
-                )
-            }
-            Self::NewBootBuild { qualifies } => write!(
+            Self::Ignored => write!(
                 f,
-                "it starts the machine, and this build is new; it may install from {}",
-                Moment(*qualifies)
+                "Blocked from install by your custom pacman 'IgnorePkg' or 'IgnoreGroup' config \
+                 settings."
+            ),
+            Self::MissingDependency(need) => write!(
+                f,
+                "Held as dependent on {}, which is not available yet. This usually resolves \
+                 itself within days.",
+                need.dependency
+            ),
+            Self::AmbiguousDependency { providers, .. } => write!(
+                f,
+                "Held as dependent on one of: {}. Install any one of them and this can proceed.",
+                listed(providers)
+            ),
+            Self::HeldDependency { held, .. } => {
+                write!(f, "Held as dependent on {}.", listed(held))
+            }
+            Self::Conflict { package, with } => write!(
+                f,
+                "Blocked as incompatible with '{with}'. If {package} is needed, you must remove \
+                 '{with}' to install it."
+            ),
+            Self::InTheWay { removes } => would_remove(f, removes),
+            Self::NewBootBuild { qualifies } | Self::NewBuild { qualifies } => {
+                write!(f, "Held for safety validation until {}.", Day(*qualifies))
+            }
+            Self::NewSeries { series, qualifies } => write!(
+                f,
+                "{series} is a new series. Held for safety validation until {}.",
+                Day(*qualifies)
             ),
             Self::ReportedBootBuild { reports } => {
-                let reports: Vec<String> =
-                    reports.iter().map(|number| format!("#{number}")).collect();
+                let links: Vec<String> = reports
+                    .iter()
+                    .map(|number| {
+                        format!(
+                            "#{number} (https://github.com/CachyOS/linux-cachyos/issues/{number})"
+                        )
+                    })
+                    .collect();
+                let (reports, issues) = match reports.len() {
+                    1 => ("report", "issue"),
+                    _ => ("reports", "issues"),
+                };
                 write!(
                     f,
-                    "CachyOS's kernel tracker has open reports that this build does not boot ({})",
-                    reports.join(", ")
+                    "Skipped due to {reports} of system-breaking failure, {issues} {}.",
+                    listed(&links)
                 )
             }
             Self::UncheckedBootBuild { readable_from } => {
                 write!(
                     f,
-                    "it starts the machine, and CachyOS's kernel tracker could not be checked for reports that it does not boot"
+                    "Held because we could not check it for problem reports. Trying again "
                 )?;
                 match readable_from {
-                    Some(moment) => write!(f, "; it can be read again from {}", Moment(*moment)),
-                    None => Ok(()),
+                    Some(moment) => write!(f, "{}.", Moment(*moment)),
+                    None => write!(f, "at the next check."),
                 }
             }
             Self::ReportedProblem {
                 problems,
                 qualifies,
             } => {
-                let problems: Vec<String> = problems
+                let links: Vec<String> = problems
                     .iter()
                     .map(|problem| format!("{} ({})", problem.title, problem.link))
                     .collect();
-                let problems = problems.join(", ");
-                match qualifies {
-                    Some(qualifies) => write!(
+                let links = listed(&links);
+                match (qualifies.map(Day), problems.len()) {
+                    (Some(day), 1) => write!(
                         f,
-                        "a problem is reported with an earlier version: {problems}; it may \
-                         install from {}",
-                        Moment(*qualifies)
+                        "Held until {day} due to a problem reported in the version before it: \
+                         {links}."
                     ),
-                    None => write!(f, "a problem is reported with it: {problems}"),
+                    (Some(day), _) => write!(
+                        f,
+                        "Held until {day} due to problems reported in the version before it: \
+                         {links}."
+                    ),
+                    (None, 1) => write!(f, "Held due to a reported problem: {links}."),
+                    (None, _) => write!(f, "Held due to reported problems: {links}."),
                 }
             }
-            Self::NewSeries { series, qualifies } => write!(
-                f,
-                "{series} is a new series; it may install from {}",
-                Moment(*qualifies)
-            ),
-            Self::NewBuild { qualifies } => {
-                write!(
-                    f,
-                    "this build is new; it may install from {}",
-                    Moment(*qualifies)
-                )
+            Self::SameSource { waits_for }
+            | Self::SameGroup { waits_for, .. }
+            | Self::DependsOnHeld { waits_for, .. }
+            | Self::EverythingWaits { waits_for }
+            | Self::BuildNeedsHeld { waits_for, .. } => {
+                write!(f, "Held as dependent on {waits_for}.")
             }
-            Self::SameSource { waits_for } => {
-                write!(
-                    f,
-                    "it is built from the same source as {waits_for}, which waits"
-                )
+            Self::NeededByHeld { waits_for, .. } => {
+                write!(f, "Held as a dependency of {waits_for}.")
             }
-            Self::SameGroup { waits_for, group } => {
-                write!(f, "it is released in {group} with {waits_for}, which waits")
-            }
-            Self::DependsOnHeld {
-                waits_for,
-                dependency,
-            } => write!(f, "it needs {dependency}, and {waits_for} waits"),
-            Self::NeededByHeld {
-                waits_for,
-                dependency,
-            } => write!(
-                f,
-                "{waits_for} waits, and the build it keeps needs {dependency}"
-            ),
             Self::NeedsModule { waits_for } => {
-                write!(
-                    f,
-                    "{waits_for} has a module for it that is not built for this version"
-                )
+                write!(f, "Held until {waits_for} can be built for this kernel.")
             }
             Self::BuildFailed { again } => write!(
                 f,
-                "it could not be built; it is tried again from {}",
-                Moment(*again)
+                "Held because it could not be built for the new kernel. Trying again {}.",
+                Day(*again)
             ),
-            Self::EverythingWaits { waits_for } => {
-                write!(f, "everything is built on {waits_for}, which waits")
-            }
-            Self::BuildNeedsHeld {
-                waits_for,
-                dependency,
-            } => write!(f, "building it needs {dependency}, and {waits_for} waits"),
             Self::UnreadNews { title, link } => write!(
                 f,
-                "the news asks for manual steps with this update: \"{title}\" ({link}); \
-                 everything waits until it is acknowledged"
+                "Held pending handling of manual steps from {title} ({link})."
             ),
-            Self::UnsupportedGpu {
-                series,
-                device,
-                instead,
-            } => write!(
+            Self::UnsupportedGpu { instead, .. } => write!(
                 f,
-                "the {series} driver no longer supports the graphics card {device}, which needs \
-                 {instead} in its place"
+                "Blocked because this driver no longer supports your graphics card, which needs \
+                 the {instead} driver instead."
             ),
             Self::MaintainerChanged {
                 from: Some(from),
@@ -1291,9 +1246,9 @@ impl fmt::Display for HoldReason {
                 qualifies,
             } => write!(
                 f,
-                "its maintainer in the AUR changed from {from} to {to} since it was last \
-                 updated; it installs by itself from {}",
-                Moment(*qualifies)
+                "Its maintainer has changed from {from} to {to}, which is a recurring malware \
+                 risk factor. {}",
+                Validating(*qualifies)
             ),
             Self::MaintainerChanged {
                 from: None,
@@ -1301,93 +1256,167 @@ impl fmt::Display for HoldReason {
                 qualifies,
             } => write!(
                 f,
-                "it had no maintainer in the AUR when it was last updated, and {to} maintains it \
-                 now; it installs by itself from {}",
-                Moment(*qualifies)
+                "Its maintainer has changed to {to}, which is a recurring malware \
+                 risk factor. {}",
+                Validating(*qualifies)
             ),
             Self::CoMaintainersAdded { names, qualifies } => write!(
                 f,
-                "it has new co-maintainers in the AUR, {}; it installs by itself from {}",
-                names.join(", "),
-                Moment(*qualifies)
+                "It has new co-maintainers ({}), which is a recurring malware risk factor. {}",
+                listed(names),
+                Validating(*qualifies)
             ),
             Self::Orphaned { qualifies } => write!(
                 f,
-                "it has no maintainer in the AUR; it installs by itself from {}",
-                Moment(*qualifies)
+                "It has no maintainer, which is a recurring malware risk factor. {}",
+                Validating(*qualifies)
             ),
             Self::NewFromAur {
                 need,
                 alternatives,
                 qualifies,
-            } if alternatives.is_empty() => write!(
-                f,
-                "it is new to this computer, needed by {}; it installs by itself from {}",
-                need.needed_by,
-                Moment(*qualifies)
-            ),
-            Self::NewFromAur {
-                need,
-                alternatives,
-                qualifies,
-            } => write!(
-                f,
-                "it is new to this computer, needed by {} for {}, which {} can also provide; \
-                 it installs by itself from {}",
-                need.needed_by,
-                need.dependency,
-                alternatives.join(", "),
-                Moment(*qualifies)
-            ),
+            } => {
+                write!(f, "A dependency of {}", need.needed_by)?;
+                if !alternatives.is_empty() {
+                    write!(f, " ({} would also work)", listed(alternatives))?;
+                }
+                write!(f, ". Holding it until {} to validate it.", Day(*qualifies))
+            }
             Self::RecordLost { qualifies } => write!(
                 f,
-                "SaferUpdate's record of who maintains it could not be read, so it waits as \
-                 after a change of hands; it installs by itself from {}",
-                Moment(*qualifies)
+                "Its maintainer history could not be read, so we cannot rule out a recurring \
+                 malware risk factor. {}",
+                Validating(*qualifies)
             ),
-            Self::OnProbation { since, qualifies } => write!(
+            Self::OnProbation { qualifies, .. } => write!(
                 f,
-                "it changed hands, was new to this computer, or was first seen by SaferUpdate \
-                 on {}, so each new build of it waits; this one installs by itself from {}",
-                Moment(*since),
-                Moment(*qualifies)
+                "It is new here or its maintainer changed recently, which are recurring malware \
+                 risk factors. {}",
+                Validating(*qualifies)
             ),
-            Self::Flagged { since } => write!(
+            Self::Flagged { .. } => write!(
                 f,
-                "it changed hands, was new to this computer, or was first seen by SaferUpdate not \
-                 long ago, and is flagged in the AUR since {}, which can warn that it is harmful; \
-                 it waits until the flag is cleared",
-                Moment(*since)
+                "It is new here or its maintainer changed recently, and users have flagged it. \
+                 Both are recurring malware risk factors. Held until the flag is cleared."
             ),
-            Self::AurUnread { dependency } => write!(
+            Self::AurUnread { .. } => write!(
                 f,
-                "it needs {dependency}, which no repository has, and the AUR could not be read \
-                 to look for it; it waits until the next check"
+                "Not installed because the source became unreachable. We will try again next time."
             ),
-            Self::ChangedInAur { now } => write!(f, "{now}: it waits until it is planned again"),
+            Self::ChangedInAur { .. } => write!(
+                f,
+                "Changed while we were preparing it. Held until the next check."
+            ),
             Self::SrcinfoDiffers => write!(
                 f,
-                "its .SRCINFO does not say what its PKGBUILD builds; it waits until its \
-                 maintainer corrects it"
+                "Held due to potential signs of tampering. SaferUpdate will not install this \
+                 until it is fixed."
             ),
-            Self::NoBuilder { missing } => {
-                write!(f, "building it needs {missing}, which is missing")
-            }
-            Self::UnsignedRelease { problem } => write!(f, "{problem}"),
-            Self::NotPicked => write!(f, "it was not selected"),
+            Self::NoBuilder {
+                missing: Missing::Account,
+            } => write!(
+                f,
+                "SaferUpdate cannot proceed due to one or more missing components. Reinstall \
+                 SaferUpdate to resume."
+            ),
+            Self::NoBuilder {
+                missing: Missing::Git,
+            } => write!(f, "Held due to a missing build dependency: git."),
+            Self::NoBuilder {
+                missing: Missing::BaseDevel,
+            } => write!(f, "Held due to a missing build dependency: base-devel."),
+            Self::UnsignedRelease {
+                problem: Unsigned::KeyringRequired,
+            } => write!(
+                f,
+                "Blocked from install by your custom pacman 'LocalFileSigLevel' config setting."
+            ),
+            Self::UnsignedRelease { .. } => write!(
+                f,
+                "Blocked because we could not verify the publisher. This may resolve itself if \
+                 it is due to an expired certificate."
+            ),
+            Self::NotPicked => write!(f, "It was not selected."),
         }
     }
 }
 
-/// A moment in seconds since the Unix epoch, shown in UTC to the minute.
+fn would_remove(f: &mut fmt::Formatter<'_>, removes: &[WouldRemove]) -> fmt::Result {
+    let names: Vec<&str> = removes.iter().map(|package| &*package.name).collect();
+    let users: BTreeSet<&str> = removes
+        .iter()
+        .filter_map(|package| match &package.kept_for {
+            Some(KeptFor::Optional { package } | KeptFor::Linked { package }) => Some(&**package),
+            _ => None,
+        })
+        .collect();
+    let names_listed = listed(&names);
+    let (are, they_look, they) = match names.as_slice() {
+        [name] => ("is", format!("{name} looks"), "It"),
+        _ => ("are", "They look".to_owned(), "They"),
+    };
+    write!(
+        f,
+        "Held until {names_listed} {are} removed. {they_look} unused, but that can't be \
+         confirmed, and something you use could stop working."
+    )?;
+    if users.is_empty() {
+        return Ok(());
+    }
+    let users: Vec<&str> = users.into_iter().collect();
+    write!(f, " {they} may be used by {}.", listed(&users))
+}
+
+/// `items` as a sentence lists them.
+fn listed(items: &[impl AsRef<str>]) -> String {
+    let items: Vec<&str> = items.iter().map(AsRef::as_ref).collect();
+    match items.as_slice() {
+        [first, last] => format!("{first} and {last}"),
+        [rest @ .., last] if !rest.is_empty() => format!("{}, and {last}", rest.join(", ")),
+        _ => items.concat(),
+    }
+}
+
+/// What is done about a package from the AUR that is yet to be trusted, until
+/// that day.
+struct Validating(i64);
+
+impl fmt::Display for Validating {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Holding update until {} to validate it.", Day(self.0))
+    }
+}
+
+/// The day a moment in seconds since the Unix epoch falls on, local: a wait
+/// is over as its last day begins.
+struct Day(i64);
+
+impl fmt::Display for Day {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        local(f, self.0, "%Y-%m-%d")
+    }
+}
+
+/// A moment in seconds since the Unix epoch, shown in local time to the
+/// minute.
 struct Moment(i64);
 
 impl fmt::Display for Moment {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match Timestamp::from_second(self.0) {
-            Ok(moment) => write!(f, "{}", moment.strftime("%Y-%m-%d %H:%M UTC")),
-            Err(_) => write!(f, "{} seconds since the Unix epoch", self.0),
-        }
+        local(f, self.0, "%Y-%m-%d %H:%M")
+    }
+}
+
+fn local(f: &mut fmt::Formatter<'_>, seconds: i64, format: &str) -> fmt::Result {
+    match Timestamp::from_second(seconds) {
+        Ok(moment) => write!(
+            f,
+            "{}",
+            moment
+                .to_zoned_datetime(TimeZone::system())
+                .strftime(format)
+        ),
+        Err(_) => write!(f, "{seconds} seconds since the Unix epoch"),
     }
 }
 

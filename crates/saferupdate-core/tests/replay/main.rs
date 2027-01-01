@@ -28,6 +28,7 @@ use recorded::ARCHIVED_BUILDS;
 use saferupdate_core::plan::{HoldReason, Plan, Status};
 use saferupdate_core::planner::Pick;
 use saferupdate_core::rules::Rules;
+use serde_json::Value;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -106,7 +107,7 @@ fn decisions(year: &[Night]) -> String {
             if let Status::Hold { reason } = &entry.status {
                 let key = (entry.package.name.clone(), entry.package.version.clone());
                 if entry.package.name != EVERYTHING_ELSE && waiting.get(&key) != Some(reason) {
-                    writeln!(text, "{day} waits {} {}: {reason}", key.0, key.1).unwrap();
+                    writeln!(text, "{day} waits {} {}: {}", key.0, key.1, fields(reason)).unwrap();
                 }
                 now.insert(key, reason.clone());
             }
@@ -114,6 +115,18 @@ fn decisions(year: &[Night]) -> String {
         waiting = now;
     }
     text
+}
+
+/// Its fields rather than its words, which are for people, and its moments in
+/// UTC.
+fn fields(reason: &HoldReason) -> Value {
+    let mut fields = serde_json::to_value(reason).expect("a reason is written as JSON");
+    for value in fields.as_object_mut().expect("an object").values_mut() {
+        if let Some(seconds) = value.as_i64() {
+            *value = Timestamp::from_second(seconds).unwrap().to_string().into();
+        }
+    }
+    fields
 }
 
 /// With what it needs and the rest of its set, and nothing else.

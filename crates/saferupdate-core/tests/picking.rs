@@ -1001,7 +1001,7 @@ fn an_older_build_picked_says_what_it_would_lack() {
     assert_eq!(plan.archived(), []);
     assert_eq!(
         local.left_out[0],
-        "linux-a 7.4.0-1 was left out: linux-a needs libnew.so.1, which waits too (mesa)"
+        "linux-a 7.4.0-1 was left out: Held as dependent on mesa."
     );
 }
 

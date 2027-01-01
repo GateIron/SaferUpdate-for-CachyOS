@@ -8,6 +8,8 @@
 
 mod support;
 
+use jiff::Timestamp;
+use jiff::tz::TimeZone;
 use saferupdate_core::plan::{
     Built, Change, ForeignChange, HoldReason, KeptFor, Missing, Need, Plan, Rebuild, Status,
 };
@@ -27,6 +29,13 @@ const AUR_INFO: &str = include_str!("fixtures/aur-info.json");
 /// When what starts to wait as a plan is made at `CREATED` may install, by
 /// the rules as shipped.
 const WAITED: i64 = CREATED + 14 * 86_400;
+
+/// The local day, as a person reads it.
+fn day(seconds: i64) -> String {
+    let moment = Timestamp::from_second(seconds).unwrap();
+    let local = moment.to_zoned_datetime(TimeZone::system());
+    local.strftime("%Y-%m-%d").to_string()
+}
 
 fn need(dependency: &str, needed_by: &str) -> Need {
     Need {
@@ -882,7 +891,10 @@ fn what_an_update_needs_new_from_the_aur_waits_and_the_rest_installs() {
     assert_eq!(*reason, new_from_aur(need("helper>=1", "tool")));
     assert_eq!(
         reason.to_string(),
-        "it is new to this computer, needed by tool; it installs by itself from 2026-01-01 23:20 UTC"
+        format!(
+            "A dependency of tool. Holding it until {} to validate it.",
+            day(WAITED)
+        )
     );
     assert_eq!(
         *waits(&plan, "codec"),
@@ -1106,8 +1118,11 @@ fn of_several_aur_packages_providing_a_name_the_first_by_name_is_offered() {
     );
     assert_eq!(
         reason.to_string(),
-        "it is new to this computer, needed by tool for libpamac, which libpamac-nosnap can \
-         also provide; it installs by itself from 2026-01-01 23:20 UTC"
+        format!(
+            "A dependency of tool (libpamac-nosnap would also work). Holding it until {} to \
+             validate it.",
+            day(WAITED)
+        )
     );
     assert!(
         plan.foreign()
@@ -1429,8 +1444,11 @@ fn a_new_maintainer_since_the_version_installed_holds_the_update() {
     );
     assert_eq!(
         reason.to_string(),
-        "its maintainer in the AUR changed from before to maintainer since it was last updated; \
-         it installs by itself from 2026-01-01 23:20 UTC"
+        format!(
+            "Its maintainer has changed from before to maintainer, which is a recurring malware \
+             risk factor. Holding update until {} to validate it.",
+            day(WAITED)
+        )
     );
     assert_eq!(
         local.maintainers.packages["tool"].maintainer.as_deref(),
@@ -1505,9 +1523,8 @@ fn a_package_flagged_once_it_has_waited_waits_until_the_flag_is_cleared() {
     assert_eq!(*reason, HoldReason::Flagged { since: flagged_at });
     assert_eq!(
         reason.to_string(),
-        "it changed hands, was new to this computer, or was first seen by SaferUpdate not long \
-         ago, and is flagged in the AUR since 2025-12-19 23:20 UTC, which can warn that it is \
-         harmful; it waits until the flag is cleared"
+        "It is new here or its maintainer changed recently, and users have flagged it. Both are \
+         recurring malware risk factors. Held until the flag is cleared."
     );
     assert_eq!(*status(&cleared, "tool"), Status::Install);
 }
@@ -1586,9 +1603,11 @@ fn on_probation_each_new_build_waits_from_when_it_was_pushed() {
     );
     assert_eq!(
         reason.to_string(),
-        "it changed hands, was new to this computer, or was first seen by SaferUpdate on \
-         2025-11-18 23:20 UTC, so each new build of it waits; this one installs by itself from \
-         2025-12-31 23:20 UTC"
+        format!(
+            "It is new here or its maintainer changed recently, which are recurring malware risk \
+             factors. Holding update until {} to validate it.",
+            day(pushed + 14 * 86_400)
+        )
     );
 }
 

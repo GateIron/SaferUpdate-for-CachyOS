@@ -33,7 +33,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Work out what an update would install now, and what would wait.
+    /// Check for updates, and show what would install now and what is held.
     Check,
     /// Show the last plan.
     Plan {
@@ -41,18 +41,19 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Install what the plan installs.
+    /// Install the validated updates.
     Update {
-        /// Let new packages install without waiting their days. A build
-        /// reported not to start the machine still waits, and so does what
-        /// waits for your approval: approve installs that.
+        /// Skip the safety validation wait. A build with a report of
+        /// system-breaking failure is still held, and so is what is held for
+        /// your approval: approve installs that.
         #[arg(long)]
         skip_wait: bool,
     },
-    /// Stop what is running. Once packages install, the update finishes.
+    /// Stop what is running. If packages are installing, the update will
+    /// finish.
     Cancel,
-    /// Finish an update cut short while it installed, as happens at every
-    /// start; nothing is said when none was.
+    /// Finish an interrupted update, as happens at every start. Says nothing
+    /// when there is none.
     Finish {
         /// Give up instead on one that cannot be finished, once the system
         /// is set right by other means, so that updates run again.
@@ -69,15 +70,14 @@ enum Command {
         #[command(subcommand)]
         action: MirrorsAction,
     },
-    /// Download the kernels and graphics drivers that wait, so that each can
-    /// install as its own wait ends.
+    /// Download the kernels and graphics drivers held for safety validation,
+    /// so that each can install once it is validated.
     Keep,
     /// Acknowledge the news the plan shows, having taken its steps, so
     /// that it holds the update no more, and check again.
     Acknowledge,
-    /// Install now what waits for your approval: what the AUR has that waits
-    /// until it can be trusted, and what would remove an installed package
-    /// that you may have a use for.
+    /// Install now what is held for your approval: AUR updates held for
+    /// malware risk, and updates that remove a package.
     Approve {
         /// Only these of them.
         names: Vec<String>,
@@ -86,12 +86,13 @@ enum Command {
 
 #[derive(Subcommand)]
 enum ScheduleAction {
-    /// Update every night, at the time given or the one set before.
+    /// Update automatically every night, at the time given or the one set
+    /// before.
     On {
         /// The time, local, as HH:MM.
         time: Option<String>,
     },
-    /// Stop updating every night.
+    /// Stop updating automatically.
     Off,
     /// Skip the scheduled update, while it counts down.
     Postpone,
@@ -142,7 +143,7 @@ struct Stopped;
 
 impl fmt::Display for Stopped {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("it was stopped")
+        f.write_str("Cancelled.")
     }
 }
 
@@ -157,7 +158,7 @@ fn go_on() -> Result<(), Stopped> {
 }
 
 fn run(command: Command) -> Result<()> {
-    let connection = Connection::system().context("cannot reach the system bus")?;
+    let connection = Connection::system().context("SaferUpdate's service could not be reached")?;
     let service = SaferUpdate::builder(&connection)
         .cache_properties(CacheProperties::No)
         .build()?;
@@ -184,9 +185,9 @@ fn run(command: Command) -> Result<()> {
         }
         Command::Cancel => Ok(service.cancel()?),
         Command::Finish { discard: true } => print(if service.discard()? {
-            "Discarded the update cut short: updates run again.\n"
+            "Discarded the interrupted update. Updates can run again.\n"
         } else {
-            "No update was cut short.\n"
+            "No update was interrupted.\n"
         }),
         Command::Finish { discard: false } => {
             operating(&service)?;
@@ -219,14 +220,14 @@ fn run(command: Command) -> Result<()> {
                 .filter(|name| !set_aside.iter().any(|held| held.name == *name))
                 .collect();
             if !unknown.is_empty() {
-                bail!("not waiting for your approval: {}", unknown.join(", "));
+                bail!("Not held for your approval: {}", unknown.join(", "));
             }
             let chosen: Vec<Held> = set_aside
                 .into_iter()
                 .filter(|held| names.is_empty() || names.contains(&held.name))
                 .collect();
             if chosen.is_empty() {
-                return print("Nothing waits for your approval.\n");
+                return print("Nothing is held for your approval.\n");
             }
             approve(&service, &chosen)
         }
@@ -250,9 +251,9 @@ fn schedule(service: &SaferUpdate<'static>, action: Option<ScheduleAction>) -> R
         None => {
             let time = service.schedule_time()?;
             print(&if service.schedule_enabled()? {
-                format!("The update runs every night at {time}.\n")
+                format!("Updating automatically every night at {time}.\n")
             } else {
-                format!("The scheduled update is off; on, it runs at {time}.\n")
+                format!("Automatic updates are off. When on, they run every night at {time}.\n")
             })
         }
         Some(ScheduleAction::On { time }) => {
@@ -261,24 +262,26 @@ fn schedule(service: &SaferUpdate<'static>, action: Option<ScheduleAction>) -> R
                 None => service.schedule_time()?,
             };
             service.set_schedule(true, &time)?;
-            print(&format!("The update runs every night at {time}.\n"))
+            print(&format!("Updating automatically every night at {time}.\n"))
         }
         Some(ScheduleAction::Off) => {
             service.set_schedule(false, "")?;
-            print("The scheduled update is off.\n")
+            print("Automatic updates are off.\n")
         }
         Some(ScheduleAction::Postpone) => Ok(service.postpone()?),
         Some(ScheduleAction::Run) => {
             operating(service)?;
             print(match service.run_schedule()?.as_str() {
-                "updated" => "Updated.\n",
+                "updated" => "Update installed.\n",
                 "updated_itself" => return start_again(),
                 "finished" | "interrupted" => {
                     return print(&record_text(&read_record(service)?));
                 }
                 "nothing_to_install" => "Nothing to install.\n",
-                "postponed" => "Postponed until tomorrow night.\n",
-                "not_due" => "Not due: the last update was too recent to make up a night missed.\n",
+                "postponed" => "Update postponed. The next starts at the scheduled time.\n",
+                "not_due" => {
+                    "Not due. The last update was too recent to make up for a missed night.\n"
+                }
                 _ => "Done.\n",
             })
         }
@@ -321,8 +324,8 @@ fn offer(service: &SaferUpdate<'static>, set_aside: &[Held]) -> Result<()> {
         return Ok(());
     }
     let mut lines = vec![match set_aside.len() {
-        1 => "1 update waits for your approval:".to_owned(),
-        waiting => format!("{waiting} updates wait for your approval:"),
+        1 => "1 update is held for your approval:".to_owned(),
+        held => format!("{held} updates are held for your approval:"),
     }];
     lines.extend(
         set_aside
@@ -330,12 +333,12 @@ fn offer(service: &SaferUpdate<'static>, set_aside: &[Held]) -> Result<()> {
             .map(|held| format!("  {}: {}", held.name, held.reason)),
     );
     if !(io::stdin().is_terminal() && io::stdout().is_terminal()) {
-        lines.push("To install them now: saferupdate approve".to_owned());
+        lines.push("To install now: saferupdate approve".to_owned());
         return print(&(lines.join("\n") + "\n"));
     }
     ASKING.store(true, Ordering::SeqCst);
     go_on()?;
-    lines.push("Install them now? An administrator's password is asked. [y/N] ".to_owned());
+    lines.push("Install now? This needs an administrator's password. [y/N] ".to_owned());
     print(&lines.join("\n"))?;
     io::stdout().flush()?;
     let mut answer = String::new();
@@ -363,7 +366,7 @@ fn read_plan(service: &SaferUpdate<'_>) -> Result<Plan> {
 fn kept_plan(service: &SaferUpdate<'_>) -> Result<String> {
     let json = service.plan()?;
     if json.is_empty() {
-        bail!("there is no plan yet: run  saferupdate check");
+        bail!("Not checked for updates yet. Run  saferupdate check");
     }
     Ok(json)
 }
@@ -438,7 +441,7 @@ fn operating(service: &SaferUpdate<'static>) -> Result<()> {
                 eprintln!();
                 process::exit(128 + signal);
             }
-            eprintln!("Stopping; once packages install, the update finishes.");
+            eprintln!("Stopping. If packages are installing, the update will finish.");
             // An operation about to begin is stopped as it does.
             thread::spawn(move || {
                 while let Err(error) = service.cancel()
@@ -457,11 +460,11 @@ fn operating(service: &SaferUpdate<'static>) -> Result<()> {
 
 fn step_text(step: &str) -> &str {
     match step {
-        "planning" => "Planning",
+        "planning" => "Working out what to install",
         "downloading" => "Downloading",
         "testing_mirrors" => "Testing the mirrors",
         "ranking_mirrors" => "Ranking the mirrors",
-        "checking" => "Checking what was downloaded",
+        "checking" => "Checking the downloads",
         "installing" => "Installing",
         "building" => "Building the updates from the AUR",
         other => other,
@@ -488,12 +491,23 @@ fn describe(error: &anyhow::Error) -> String {
     match name.as_str() {
         "org.freedesktop.DBus.Error.AccessDenied"
         | "org.freedesktop.DBus.Error.InteractiveAuthorizationRequired" => {
-            "not allowed: run it with sudo, or in a desktop session that can ask for \
-             the password"
+            "This needs an administrator's password. Run it with sudo, or in a desktop session \
+             that can ask for the password."
                 .to_owned()
         }
+        "org.freedesktop.DBus.Error.InvalidArgs" => {
+            format!("Not done: {}.", description.unwrap_or_default())
+        }
+        "com.gateiron.SaferUpdate1.Error.Busy" => {
+            "Another check or update is running. Try again once it ends.".to_owned()
+        }
+        "com.gateiron.SaferUpdate1.Error.Refused" => format!(
+            "The update was refused before anything changed: {}",
+            description.unwrap_or_default()
+        ),
+        CANCELLED => Stopped.to_string(),
         "com.gateiron.SaferUpdate1.Error.Failed" => format!(
-            "{}; journalctl -u saferupdated says why",
+            "{}. The system journal says why: journalctl -u saferupdated",
             description.unwrap_or_default()
         ),
         _ => description.unwrap_or(name),
@@ -518,41 +532,27 @@ fn updates(count: usize) -> String {
 
 /// How a run ended, for a person to read.
 fn record_text(record: &LastRun) -> String {
-    let mut lines = vec![match record.outcome {
-        Outcome::Installed => format!("Installed {}.", updates(record.installed.len())),
-        Outcome::NothingToInstall => "Nothing to install.".to_owned(),
-        Outcome::Cancelled if record.installed.is_empty() => {
-            "Stopped; nothing was installed.".to_owned()
-        }
-        Outcome::Cancelled => format!(
-            "Stopped while building, after installing {}.",
-            updates(record.installed.len())
-        ),
-        Outcome::Refused => "Refused; nothing was installed.".to_owned(),
-        Outcome::Failed => format!(
-            "The update failed after installing {}.",
-            updates(record.installed.len())
-        ),
-        Outcome::Finished => format!(
-            "Finished an update cut short: {} installed again.",
-            match record.installed.len() {
-                1 => "1 package".to_owned(),
-                packages => format!("{packages} packages"),
-            }
-        ),
-        Outcome::Interrupted => {
-            "An update was cut short before it changed anything; nothing was installed.".to_owned()
-        }
-    }];
-    match record.held.len() {
-        0 => {}
-        1 => lines.push("1 update waits.".to_owned()),
-        held => lines.push(format!("{held} updates wait.")),
+    let ended = match record.outcome {
+        Outcome::Installed => None,
+        Outcome::NothingToInstall if record.held.is_empty() => Some("Up to date."),
+        Outcome::NothingToInstall => Some("Nothing installed."),
+        Outcome::Cancelled => Some("Update cancelled."),
+        Outcome::Refused => Some("Update refused."),
+        Outcome::Failed => Some("Update failed."),
+        Outcome::Finished => Some("Interrupted update finished."),
+        Outcome::Interrupted => Some("Interrupted update, nothing changed."),
+    };
+    let mut lines: Vec<String> = ended.map(str::to_owned).into_iter().collect();
+    if record.outcome == Outcome::Installed || !record.installed.is_empty() {
+        lines.push(format!("Installed {}.", updates(record.installed.len())));
+    }
+    if !record.held.is_empty() {
+        lines.push(format!("Held {}.", updates(record.held.len())));
     }
     for removed in &record.removed {
         if let Some(because) = &removed.because {
             lines.push(format!(
-                "Removed {} {}: {because}.",
+                "Removed {} {}. {because}",
                 removed.name, removed.version
             ));
         }
@@ -560,14 +560,14 @@ fn record_text(record: &LastRun) -> String {
     lines.extend(record.errors.iter().cloned());
     for review in &record.reviews {
         lines.push(format!(
-            "What changed in the build of {} {}: {}",
+            "What changed in the build of {} {} is kept for you to review: {}",
             review.name,
             review.version,
             review.changes.display()
         ));
     }
     if record.restart {
-        lines.push("Restart to finish.".to_owned());
+        lines.push("Restart the computer to finish installing the updates.".to_owned());
     }
     lines.into_iter().map(|line| line + "\n").collect()
 }
@@ -578,65 +578,64 @@ fn plan_text(plan: &Plan) -> String {
     let mut lines = Vec::new();
     for entry in plan.packages() {
         let package = &entry.package;
-        let change = match &package.change {
-            Change::Upgrade { from } => format!("{from} -> {}", package.version),
-            Change::Dependency(need) => {
-                format!("{}, needed by {}", package.version, need.needed_by)
-            }
-            _ => package.version.clone(),
+        let from = match &package.change {
+            Change::Upgrade { from } => Some(from.as_str()),
+            _ => None,
         };
-        let change = if package.replaces.is_empty() {
-            change
-        } else {
-            format!("{change}, replacing {}", package.replaces.join(", "))
+        let detail = match &package.change {
+            Change::Dependency(need) => format!("New, needed by {}.", need.needed_by),
+            _ => match package.replaces.as_slice() {
+                [] => String::new(),
+                [replaced] => {
+                    format!("Replaces {replaced}, which has been renamed or retired.")
+                }
+                replaced => format!(
+                    "Replaces {}, which have been renamed or retired.",
+                    replaced.join(", ")
+                ),
+            },
         };
-        lines.push(line(&package.name, &change, &entry.status));
+        let change = versions(from, &package.version);
+        lines.push(line(&package.name, &change, &detail, &entry.status));
     }
     for entry in plan.archived() {
         let build = &entry.build;
         let mut line = format!(
-            "{} {}: installs from CachyOS's archive in its place",
+            "{} {}: A prior build that has passed the validation period.",
             build.name, build.version
         );
         if !entry.fits.is_empty() {
-            line = format!("{line}, fitting {}", entry.fits.join(", "));
+            line = format!("{line} It fits {}.", entry.fits.join(", "));
         }
         lines.push(line);
     }
     for entry in plan.upcoming().iter().flat_map(|group| &group.builds) {
         lines.push(format!(
-            "{} {}: an older build that waits; {}",
+            "{} {}: A prior build. {}",
             entry.build.name, entry.build.version, entry.reason
         ));
     }
     for removal in plan.removals() {
         lines.push(format!(
-            "{} {}: to be removed; {}",
+            "{} {}: To be removed. {}",
             removal.name, removal.version, removal.because
         ));
     }
     for entry in plan.foreign() {
         let update = &entry.update;
-        let change = match (update.installed(), &update.rebuild) {
-            (Some(from), Some(rebuild)) if from == update.version => {
-                format!("{}, built again: {rebuild}", update.version)
+        let detail = match (&update.change, update.origin) {
+            (ForeignChange::Dependency(need), _) => {
+                format!("New, needed by {}.", need.needed_by)
             }
-            (Some(from), Some(rebuild)) => {
-                format!("{from} -> {}, built again: {rebuild}", update.version)
-            }
-            (Some(from), None) => format!("{from} -> {}", update.version),
-            (None, _) => match &update.change {
-                ForeignChange::Dependency(need) => {
-                    format!("{}, needed by {}", update.version, need.needed_by)
-                }
-                ForeignChange::Upgrade { .. } => update.version.clone(),
-            },
+            (_, Origin::GateIron) => "From GateIron.".to_owned(),
+            (_, Origin::Aur) => "From the AUR.".to_owned(),
+            _ => String::new(),
         };
-        let change = match update.origin {
-            Origin::GateIron => format!("{change}, from GateIron's release"),
-            _ => change,
-        };
-        lines.push(line(&update.name, &change, &entry.status));
+        let mut change = versions(update.installed(), &update.version);
+        if let Some(rebuild) = &update.rebuild {
+            change = format!("{change} (rebuilt: {rebuild})");
+        }
+        lines.push(line(&update.name, &change, &detail, &entry.status));
     }
     for Notice {
         item,
@@ -657,7 +656,7 @@ fn plan_text(plan: &Plan) -> String {
         ));
     }
     if lines.is_empty() {
-        lines.push("Nothing to update.".to_owned());
+        lines.push("Up to date.".to_owned());
     }
     lines.extend(
         plan.warnings()
@@ -667,9 +666,19 @@ fn plan_text(plan: &Plan) -> String {
     lines.into_iter().map(|line| line + "\n").collect()
 }
 
-fn line(name: &str, change: &str, status: &Status) -> String {
+/// A change of version, or the version alone when it does not change.
+fn versions(from: Option<&str>, version: &str) -> String {
+    match from {
+        Some(from) if from != version => format!("{from} -> {version}"),
+        _ => version.to_owned(),
+    }
+}
+
+/// An update, with its `detail` when it installs and why when it is held.
+fn line(name: &str, change: &str, detail: &str, status: &Status) -> String {
     match status {
-        Status::Install => format!("{name} {change}"),
-        Status::Hold { reason } => format!("{name} {change}: waits; {reason}"),
+        Status::Install if detail.is_empty() => format!("{name} {change}"),
+        Status::Install => format!("{name} {change}: {detail}"),
+        Status::Hold { reason } => format!("{name} {change}: {reason}"),
     }
 }

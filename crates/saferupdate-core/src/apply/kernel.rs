@@ -405,13 +405,13 @@ impl Run<'_> {
             .failed
             .as_ref()
             .filter(|failed| failed.version == version && failed.cause == cause)
-            .map_or(0, |failed| failed.times);
+            .cloned();
         let at = self.started.try_into().unwrap_or(i64::MAX);
         let failed = FailedBuild {
             version,
             cause,
             at,
-            times: before.saturating_add(1),
+            times: before.as_ref().map_or(1, |before| before.times_by(at)),
         };
         let again = failed.again(at);
         seen.failed = Some(failed);
@@ -419,7 +419,7 @@ impl Run<'_> {
         if let Err(error) = maintainers.save(&path) {
             eprintln!("{}: {error}", path.display());
         }
-        (before > 0).then_some(HoldReason::BuildFailed { again })
+        before.map(|_| HoldReason::BuildFailed { again })
     }
 }
 

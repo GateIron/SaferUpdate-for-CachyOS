@@ -416,17 +416,29 @@ pub struct FailedBuild {
     /// When the update in which it last did started, in seconds since the Unix
     /// epoch.
     pub at: i64,
-    /// How many times in a row it has.
+    /// How many days in a row it has been tried.
     pub times: u32,
 }
 
+/// How long before a failed build's day or week is up it is tried again:
+/// early enough for that night's update when the one before ran by evening.
+const AHEAD_OF_THE_DAY: i64 = 18 * 3_600;
+
 impl FailedBuild {
     /// When it is tried again, as of `now`: the next night, as what it could
-    /// not download may be there by then, and after that each week. Early
-    /// enough for that night's update when this one ran in the evening.
+    /// not download may be there by then, and after that each week.
     pub(crate) fn again(&self, now: i64) -> i64 {
         let days = if self.times < 2 { 1 } else { 7 };
-        self.at.min(now).saturating_add(days * 86_400 - 18 * 3_600)
+        self.at
+            .min(now)
+            .saturating_add(days * 86_400 - AHEAD_OF_THE_DAY)
+    }
+
+    /// Its `times` once it has failed again `at`: a person's own update the
+    /// day after a night's does not bring the week on.
+    pub(crate) fn times_by(&self, at: i64) -> u32 {
+        let another_day = at.saturating_sub(self.at) >= AHEAD_OF_THE_DAY;
+        self.times.saturating_add(u32::from(another_day)).max(1)
     }
 }
 
@@ -702,7 +714,29 @@ impl Unavailable {
 
 #[cfg(test)]
 mod tests {
-    use super::{Maintainers, Release};
+    use super::{FailedBuild, Maintainers, Release};
+
+    #[test]
+    fn a_build_that_fails_twice_in_a_day_is_still_tried_the_next_night() {
+        const HOUR: i64 = 3_600;
+        let fails = |before: &FailedBuild, at| FailedBuild {
+            at,
+            times: before.times_by(at),
+            ..before.clone()
+        };
+        let night = FailedBuild {
+            version: "1-1".to_owned(),
+            cause: "linux 2-1".to_owned(),
+            at: 0,
+            times: 1,
+        };
+
+        let noon = fails(&night, 9 * HOUR);
+        assert!(noon.again(noon.at) <= 24 * HOUR);
+
+        let next_night = fails(&noon, 27 * HOUR + 1);
+        assert!(next_night.again(next_night.at) > 6 * 24 * HOUR);
+    }
 
     #[test]
     fn no_record_is_an_empty_one_and_a_record_that_is_not_one_is_lost() {

@@ -257,6 +257,17 @@ Kirigami.ScrollablePage {
                 }
             ]
         }
+        Repeater {
+            objectName: "conflicts"
+            model: page.idle ? page.plan.conflicts : []
+
+            ConflictMessage {
+                Layout.fillWidth: true
+                mayInstall: !page.client.pending && page.client.settingsProblem === ""
+                onChosen: choice => page.client.install(page.plan.pickedFor(choice))
+                onSkipped: page.plan.skip(modelData)
+            }
+        }
         CountdownSection {
             objectName: "countdown"
             Layout.fillWidth: true

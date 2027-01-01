@@ -1,0 +1,80 @@
+// SPDX-FileCopyrightText: 2026 GateIron, LLC
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+pragma ComponentBehavior: Bound
+
+import QtQuick
+import QtQuick.Controls as QQC2
+import QtQuick.Layouts
+import org.kde.ki18n
+import org.kde.kirigami as Kirigami
+
+// Two packages of which only one can stay, and what can be done about it.
+Kirigami.InlineMessage {
+    id: message
+
+    // As the plan has it.
+    required property var modelData
+    required property bool mayInstall
+
+    signal chosen(choice: var)
+    signal skipped()
+
+    function neededBy(place: int): string {
+        const needing = modelData.choices[place].needing;
+        return needing === "" ? "" : "<br/>" + KI18n.i18nc("@info %1 is a package's number in the message above, %2 a package or a list",
+                                                          "(%1) cannot be removed, because it is needed by %2.",
+                                                          place + 1, needing);
+    }
+
+    objectName: "conflict"
+    type: Kirigami.MessageType.Warning
+    visible: true
+    text: KI18n.i18nc("@info %1 and %2 are packages",
+                      "<b>(1) %1</b> could not be updated because it conflicts with <b>(2) %2</b>. Both cannot be updated.",
+                      modelData.package, modelData.with) + neededBy(0) + neededBy(1)
+    // Not its own actions, which would leave only the first choice in sight
+    // where the window is narrow.
+    bottomPadding: topPadding + buttons.height + Kirigami.Units.smallSpacing
+
+    ButtonRow {
+        id: buttons
+
+        availableWidth: message.availableWidth
+        anchors {
+            right: parent.right
+            bottom: parent.bottom
+            margins: message.topPadding
+        }
+
+        ConflictButton {
+            objectName: "removeFirst"
+            choice: message.modelData.choices[0]
+            text: choice.installs.length > 0 ? KI18n.i18nc("@action:button", "Remove (1) and Update (2)")
+                                             : KI18n.i18nc("@action:button", "Remove (1) and Keep (2)")
+        }
+        ConflictButton {
+            objectName: "removeSecond"
+            choice: message.modelData.choices[1]
+            text: choice.installs.length > 0 ? KI18n.i18nc("@action:button", "Remove (2) and Update (1)")
+                                             : KI18n.i18nc("@action:button", "Remove (2) and Keep (1)")
+        }
+        QQC2.Button {
+            objectName: "skipConflict"
+            Layout.fillWidth: true
+            text: KI18n.i18nc("@action:button", "Skip These")
+            icon.name: "dialog-cancel"
+            onClicked: message.skipped()
+        }
+    }
+
+    component ConflictButton: QQC2.Button {
+        required property var choice
+
+        Layout.fillWidth: true
+        visible: choice.may_be_made
+        enabled: message.mayInstall
+        icon.name: "system-software-update"
+        onClicked: message.chosen(choice)
+    }
+}

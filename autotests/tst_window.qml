@@ -556,6 +556,23 @@ TestCase {
         tryCompare(mock, "calls", ["Install(example-synth 4.2.0-1, example-synth-libs 4.2.0-1)"]);
     }
 
+    function test_onlyOneOfTwoThatConflictStays() {
+        waitForPlan("conflicts.plan.json");
+        tryCompare(item("conflicts"), "count", 3);
+        const conflict = place => item("conflicts").itemAt(place);
+        const button = (place, name) => findChild(conflict(place), name);
+        compare(conflict(0).text, "<b>(1) mesa</b> could not be updated because it conflicts with <b>(2) mesa-git</b>. Both cannot be updated.");
+        verify(!button(1, "removeSecond").visible, "example-player needs it");
+        mouseClick(button(0, "removeSecond"));
+        tryCompare(mock, "calls", ["Install(mesa 1:26.4.0-1, mesa-git 26.5.0_devel.r1100-1)"]);
+
+        mouseClick(button(0, "skipConflict"));
+        tryCompare(item("conflicts"), "count", 2);
+        waitForPlan("ready.plan.json");
+        waitForPlan("conflicts.plan.json");
+        tryCompare(item("conflicts"), "count", 2);
+    }
+
     function test_whatRemovesAPackageIsSelectedByHand() {
         waitForPlan("removals.plan.json");
         verify(item("removalRows").visible);

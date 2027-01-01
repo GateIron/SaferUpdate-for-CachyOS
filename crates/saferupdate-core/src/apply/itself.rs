@@ -135,7 +135,8 @@ impl Run<'_> {
             })
             .collect();
         let installed = links::Installed::read(handle.alpm(), &BTreeSet::new(), &BTreeSet::new());
-        let lacked = links::check(&installing, &BTreeSet::new(), &installed)?;
+        let contents = links::read(&installing)?;
+        let lacked = links::check(&installing, &contents, &BTreeSet::new(), &installed)?;
         match lacked.first() {
             Some(lacked) => Err(waits(lacked.to_string())),
             None => Ok(update),

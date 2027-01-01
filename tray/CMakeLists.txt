@@ -15,6 +15,8 @@ ecm_target_qml_sources(SaferUpdateTray SOURCES
     Main.qml
     UpdatePage.qml
     AboutPage.qml
+    ButtonRow.qml
+    ConflictMessage.qml
     CountdownSection.qml
     ProgressSection.qml
     LastRunSection.qml

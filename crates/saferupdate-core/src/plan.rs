@@ -52,6 +52,9 @@ pub struct Plan {
     /// besides those that what installs replaces.
     #[serde(default)]
     removals: Vec<Removal>,
+    /// The packages of which only one can stay, for a person to choose.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    conflicts: Vec<PackageConflict>,
     /// Updates to packages that no repository offers, by name.
     #[serde(default)]
     foreign: Vec<ForeignEntry>,
@@ -104,6 +107,7 @@ impl Plan {
             archived,
             upcoming: Vec::new(),
             removals,
+            conflicts: Vec::new(),
             foreign,
             sets: Vec::new(),
             news,
@@ -153,6 +157,11 @@ impl Plan {
 
     pub(crate) fn with_upcoming(mut self, upcoming: Vec<Upcoming>) -> Self {
         self.upcoming = upcoming;
+        self
+    }
+
+    pub(crate) fn with_conflicts(mut self, conflicts: Vec<PackageConflict>) -> Self {
+        self.conflicts = conflicts;
         self
     }
 
@@ -226,6 +235,22 @@ impl Plan {
     #[must_use]
     pub fn removals(&self) -> &[Removal] {
         &self.removals
+    }
+
+    /// The packages of which only one can stay, for a person to choose.
+    #[must_use]
+    pub fn conflicts(&self) -> &[PackageConflict] {
+        &self.conflicts
+    }
+
+    /// Whether a person may choose to remove `name`, installed at `version`,
+    /// for a package it conflicts with.
+    #[must_use]
+    pub fn offers_removal(&self, name: &str, version: &str) -> bool {
+        self.conflicts
+            .iter()
+            .flat_map(|conflict| &conflict.choices)
+            .any(|choice| choice.may_be_made && choice.removes == name && choice.version == version)
     }
 
     /// Every update to a package that no repository offers, by name.
@@ -542,6 +567,38 @@ pub struct PendingUpgrade {
     /// The installed packages it replaces, which are removed when it
     /// installs.
     pub replaces: Vec<String>,
+}
+
+/// Two packages that have the same file, so that only one can stay.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PackageConflict {
+    /// The package whose update found it.
+    pub package: String,
+    /// The version that would be installed of it.
+    pub version: String,
+    /// The other.
+    pub with: String,
+    /// The version that would be installed of that, or is.
+    pub with_version: String,
+    /// What a person may do about it: remove the first, then the second.
+    pub choices: [ConflictChoice; 2],
+}
+
+/// Removing one of two packages that conflict.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ConflictChoice {
+    /// The package it removes.
+    pub removes: String,
+    /// The version installed of that.
+    pub version: String,
+    /// Whether it can be done.
+    pub may_be_made: bool,
+    /// The updates that then install, by name: the other's, if it has one,
+    /// and those that needs.
+    pub installs: BTreeSet<String>,
+    /// The installed packages that need the one it removes, which are why it
+    /// cannot be done.
+    pub needed_by: BTreeSet<String>,
 }
 
 /// An installed package the update removes because it is in its way.

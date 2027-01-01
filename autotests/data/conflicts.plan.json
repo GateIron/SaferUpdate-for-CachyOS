@@ -1,0 +1,195 @@
+{
+  "format_version": 1,
+  "created": 1798196880,
+  "download_size": 12000000,
+  "packages": [
+    {
+      "name": "firefox",
+      "version": "146.0.1-1",
+      "repository": "cachyos-extra-v3",
+      "build_date": 1798018200,
+      "download_size": 78000000,
+      "replaces": [],
+      "change": "upgrade",
+      "from": "146.0-1",
+      "status": "install",
+      "may_be_picked": true,
+      "needs": [],
+      "also": [],
+      "size": 78000000
+    },
+    {
+      "name": "mesa",
+      "version": "1:26.4.0-1",
+      "repository": "cachyos-extra-v3",
+      "build_date": 1798018200,
+      "download_size": 12000000,
+      "replaces": [],
+      "change": "upgrade",
+      "from": "1:26.3.2-1",
+      "status": "hold",
+      "may_be_picked": false,
+      "needs": [],
+      "also": [],
+      "size": 12000000,
+      "reason": {
+        "kind": "conflict",
+        "package": "mesa",
+        "with": "mesa-git"
+      }
+    },
+    {
+      "name": "example-codec",
+      "version": "2.0-1",
+      "repository": "cachyos-extra-v3",
+      "build_date": 1798018200,
+      "download_size": 4000000,
+      "replaces": [],
+      "change": "upgrade",
+      "from": "1.0-1",
+      "status": "hold",
+      "may_be_picked": false,
+      "needs": [],
+      "also": [],
+      "size": 4000000,
+      "reason": {
+        "kind": "conflict",
+        "package": "example-codec",
+        "with": "example-codec-free"
+      }
+    },
+    {
+      "name": "xdg-desktop-portal-a-name-as-long-as-any-package-has-been-given-so-far",
+      "version": "2-1",
+      "repository": "cachyos-extra-v3",
+      "build_date": 1798018200,
+      "download_size": 4000000,
+      "replaces": [],
+      "change": "upgrade",
+      "from": "1-1",
+      "status": "hold",
+      "may_be_picked": false,
+      "needs": [],
+      "also": [],
+      "size": 4000000,
+      "reason": {
+        "kind": "conflict",
+        "package": "xdg-desktop-portal-a-name-as-long-as-any-package-has-been-given-so-far",
+        "with": "xdg-desktop-portal-a-name-as-long-as-any-package-has-been-given-so-far-git"
+      }
+    }
+  ],
+  "archived": [],
+  "removals": [],
+  "conflicts": [
+    {
+      "package": "mesa",
+      "version": "1:26.4.0-1",
+      "with": "mesa-git",
+      "with_version": "26.5.0_devel.r1204-1",
+      "choices": [
+        {
+          "removes": "mesa",
+          "version": "1:26.3.2-1",
+          "may_be_made": true,
+          "installs": [
+            "mesa-git"
+          ],
+          "needed_by": []
+        },
+        {
+          "removes": "mesa-git",
+          "version": "26.5.0_devel.r1100-1",
+          "may_be_made": true,
+          "installs": [
+            "mesa"
+          ],
+          "needed_by": []
+        }
+      ]
+    },
+    {
+      "package": "example-codec",
+      "version": "2.0-1",
+      "with": "example-codec-free",
+      "with_version": "1.4-1",
+      "choices": [
+        {
+          "removes": "example-codec",
+          "version": "1.0-1",
+          "may_be_made": true,
+          "installs": [],
+          "needed_by": []
+        },
+        {
+          "removes": "example-codec-free",
+          "version": "1.4-1",
+          "may_be_made": false,
+          "installs": [
+            "example-codec"
+          ],
+          "needed_by": [
+            "example-player",
+            "example-editor",
+            "example-a",
+            "example-b",
+            "example-c"
+          ]
+        }
+      ]
+    },
+    {
+      "package": "xdg-desktop-portal-a-name-as-long-as-any-package-has-been-given-so-far",
+      "version": "2-1",
+      "with": "xdg-desktop-portal-a-name-as-long-as-any-package-has-been-given-so-far-git",
+      "with_version": "1-1",
+      "choices": [
+        {
+          "removes": "xdg-desktop-portal-a-name-as-long-as-any-package-has-been-given-so-far",
+          "version": "1-1",
+          "may_be_made": false,
+          "installs": [],
+          "needed_by": [
+            "plasma-desktop"
+          ]
+        },
+        {
+          "removes": "xdg-desktop-portal-a-name-as-long-as-any-package-has-been-given-so-far-git",
+          "version": "1-1",
+          "may_be_made": false,
+          "installs": [
+            "xdg-desktop-portal-a-name-as-long-as-any-package-has-been-given-so-far"
+          ],
+          "needed_by": [
+            "xdg-desktop-portal-a-name-as-long-as-any-package-has-been-given-so-far"
+          ]
+        }
+      ]
+    }
+  ],
+  "foreign": [
+    {
+      "name": "mesa-git",
+      "version": "26.5.0_devel.r1204-1",
+      "change": "upgrade",
+      "from": "26.5.0_devel.r1100-1",
+      "origin": "aur",
+      "built": "prebuilt",
+      "status": "hold",
+      "reason": {
+        "kind": "conflict",
+        "package": "mesa",
+        "with": "mesa-git"
+      },
+      "may_be_picked": false,
+      "needs": [],
+      "also": [],
+      "size": 202275320,
+      "downloaded": false,
+      "base": "mesa-git"
+    }
+  ],
+  "upcoming": [],
+  "sets": [],
+  "warnings": []
+}

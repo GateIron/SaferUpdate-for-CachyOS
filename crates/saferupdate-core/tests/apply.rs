@@ -17,6 +17,7 @@
 mod support;
 
 use saferupdate_core::apply::{Progress, Step, Update};
+use saferupdate_core::conflicts::{FileConflict, FileConflicts};
 use saferupdate_core::offered::FirstOffered;
 use saferupdate_core::plan::{HoldReason, InTheWay, Need, Unsigned};
 use saferupdate_core::planner::Pick;
@@ -334,16 +335,17 @@ fn a_failed_install_puts_the_databases_back() {
 
 #[test]
 #[ignore = "installs packages: root in a throwaway container only"]
-fn a_file_another_package_has_names_that_package() {
+fn two_packages_with_the_same_file_wait_until_one_is_chosen() {
     let _serial = installing();
     let tool = || pkg("tool", "1-1").file("usr/share/shared", b"tool's".to_vec());
     let sandbox = Machine::new()
-        .installed([pkg("editor", "1-1"), tool()])
-        .repo("core", [pkg("editor", "1-1"), tool()])
+        .installed([pkg("editor", "1-1"), pkg("shell", "1-1"), tool()])
+        .repo("core", [pkg("editor", "1-1"), pkg("shell", "1-1"), tool()])
         .mirror(
             "core",
             [
                 pkg("editor", "2-1").file("usr/share/shared", b"editor's".to_vec()),
+                pkg("shell", "2-1"),
                 tool(),
             ],
         )
@@ -353,15 +355,62 @@ fn a_file_another_package_has_names_that_package() {
 
     let record = run(&sandbox, &mut Recorded::new());
 
-    assert_eq!(record.outcome, Outcome::Failed, "{record:#?}");
+    assert_eq!(record.outcome, Outcome::Installed, "{record:#?}");
+    assert_eq!(sandbox.installed("shell").as_deref(), Some("2-1"));
     assert_eq!(sandbox.installed("editor").as_deref(), Some("1-1"));
     assert_eq!(
-        record.errors,
-        [
-            "editor could not be updated because it conflicts with tool, which is also installed. \
-          Remove the one you don't want, then update again."
-        ]
+        record.held[0].reason,
+        HoldReason::Conflict {
+            package: "editor".to_owned(),
+            with: "tool".to_owned(),
+        }
     );
+
+    let rules = Rules::default();
+    let picks = vec![Pick {
+        name: "editor".to_owned(),
+        version: "2-1".to_owned(),
+        told_waits: true,
+        provider: None,
+    }];
+    let record = update(&sandbox, &rules)
+        .with_picks(picks)
+        .with_removal("tool".to_owned())
+        .run(Recorded::new().sources());
+
+    assert_eq!(record.outcome, Outcome::Installed, "{record:#?}");
+    assert_eq!(sandbox.installed("editor").as_deref(), Some("2-1"));
+    assert_eq!(sandbox.installed("tool"), None);
+    assert!(record.errors.is_empty(), "{:?}", record.errors);
+}
+
+/// One of the two has no update, so that nothing installs.
+#[test]
+#[ignore = "installs packages: root in a throwaway container only"]
+fn a_package_chosen_to_go_goes_though_nothing_installs() {
+    let _serial = installing();
+    let sandbox = Machine::new()
+        .installed([pkg("editor", "1-1"), pkg("tool", "1-1")])
+        .mirror("core", [pkg("editor", "2-1"), pkg("tool", "1-1")])
+        .sandbox(&[None], &[]);
+    let mut conflicts = FileConflicts::default();
+    conflicts.add([FileConflict {
+        package: "editor".to_owned(),
+        version: "2-1".to_owned(),
+        with: "tool".to_owned(),
+        with_version: "1-1".to_owned(),
+    }]);
+    conflicts.save(&sandbox.target.conflicts()).unwrap();
+
+    let rules = Rules::default();
+    let record = update(&sandbox, &rules)
+        .with_picks(Vec::new())
+        .with_removal("editor".to_owned())
+        .run(Recorded::new().sources());
+
+    assert_eq!(record.outcome, Outcome::Installed, "{record:#?}");
+    assert_eq!(sandbox.installed("editor"), None);
+    assert_eq!(sandbox.installed("tool").as_deref(), Some("1-1"));
 }
 
 /// pacman itself, upgrading from the databases the run installed from and

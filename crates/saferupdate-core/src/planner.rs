@@ -17,21 +17,23 @@
 //! package built again; while the build waits, so does the library.
 
 use crate::Error;
+use crate::conflicts::{FileConflict, FileConflicts};
 use crate::foreign;
 use crate::gateiron;
 use crate::kept::{Kept as KeptBuilds, KeptBuild};
 use crate::learned::{Learned, LearnedNeed};
 use crate::offered::FirstOffered;
 use crate::plan::{
-    ArchivedBuild, ArchivedEntry, Change, ForeignEntry, ForeignUpdate, HoldReason, InTheWay,
-    KeptFor, Need, Notice, PendingUpgrade, Picking, Plan, PlanEntry, Provider, Rebuild, Removal,
-    Set, Status, Upcoming, WouldRemove,
+    ArchivedBuild, ArchivedEntry, Change, ConflictChoice, ForeignEntry, ForeignUpdate, HoldReason,
+    InTheWay, KeptFor, Need, Notice, PackageConflict, PendingUpgrade, Picking, Plan, PlanEntry,
+    Provider, Rebuild, Removal, Set, Status, Upcoming, WouldRemove,
 };
 use crate::record::Held;
 use crate::rules::{self, Deciding, Decisions, Graph, Needs, Rules, Ties};
 use crate::sources::{Maintainers, Sources};
-use alpm::{Dep, Depend, Version};
+use alpm::{Dep, Depend, Version, vercmp};
 use alpm_utils::depends::satisfies_dep;
+use std::cmp::Ordering;
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -286,13 +288,19 @@ pub struct Local {
     /// What packages need and do not say, of which planning keeps what is
     /// about the builds there are now.
     pub learned: Learned,
+    /// The builds found to conflict, of which planning keeps what may still
+    /// matter.
+    pub conflicts: FileConflicts,
     /// What a person approved of what waited for that, as it was
     /// shown to them.
     pub approved: Vec<Held>,
     /// What a person picked to install, and nothing else, if one did.
     pub picks: Option<Vec<Pick>>,
-    /// Set by [`plan`]: for each of the `picks` that does not install, a
-    /// sentence that says why.
+    /// The package a person chose to remove with those, as another conflicts
+    /// with it.
+    pub remove: Option<String>,
+    /// Set by [`plan`]: for each of the `picks` that does not install, and
+    /// for what was to be removed and is not, a sentence that says why.
     pub left_out: Vec<String>,
 }
 
@@ -365,6 +373,10 @@ pub fn plan(
     let (news, unread) = unread_news(rules, &mut sources, now, local, &pending, &found.updates);
     warnings.extend(unread);
     local.learned.apply(&mut pending, &mut found.updates);
+    local.conflicts.keep(|name, version| {
+        let installed = manager.standing(name);
+        installed.is_none_or(|now| vercmp(version, now.version.as_str()) != Ordering::Less)
+    });
     let Pending { offers, kept } = pending;
     let graph = Graph::new(&offers, &kept);
     rules.note_offers(&graph, &mut local.first_offered, now);
@@ -388,13 +400,16 @@ pub fn plan(
     let worth_keeping = rules.worth_keeping(&graph, &settled.resolution.holds);
     let mut left_out = Vec::new();
     let picking = if let Some(picks) = &local.picks {
-        let choice = planning.picked(picks, &settled);
+        let remove = local.remove.as_deref();
+        let choice = planning.picked(picks, remove, &settled);
         let picked = planning.settle(&choice)?;
-        left_out = planning.left_out(picks, &settled, &picked);
+        left_out = planning.left_out(picks, remove, &settled, &picked);
         settled = picked;
         None
     } else {
-        Some(planning.picking(&settled))
+        let (picking, sets) = planning.picking(&settled);
+        let conflicts = planning.conflicts(&picking, &settled);
+        Some((picking, sets, conflicts))
     };
     let kernels: BTreeSet<&str> = settled
         .foreign
@@ -409,8 +424,8 @@ pub fn plan(
     local.worth_keeping = worth_keeping;
     let (mut plan, more) = settled.into_plan(&offers, &news, created)?;
     plan = plan.with_needing_kernels(needing_kernels);
-    if let Some((picking, sets)) = picking {
-        plan = plan.with_picking(picking, sets);
+    if let Some((picking, sets, conflicts)) = picking {
+        plan = plan.with_picking(picking, sets).with_conflicts(conflicts);
     }
     for warning in warnings.into_iter().chain(more) {
         plan.warn(warning);
@@ -440,6 +455,8 @@ enum Choice {
         /// What they chose where several packages provide what an update
         /// needs.
         providers: BTreeSet<String>,
+        /// What they chose to do without, as another conflicts with it.
+        remove: Option<Removal>,
     },
 }
 
@@ -619,7 +636,8 @@ impl<M: PackageManager> Planning<'_, '_, M> {
                         continue;
                     }
                     let learned = &self.local.learned;
-                    let unmet = resolution.unmet(learned, self.offers, self.kept, &installs);
+                    let mut unmet = resolution.unmet(learned, self.offers, self.kept, &installs);
+                    unmet.extend(self.conflicting(&resolution, &installs));
                     let foreign = rules::foreign(
                         self.graph,
                         &resolution.holds,
@@ -857,7 +875,174 @@ impl<M: PackageManager> Planning<'_, '_, M> {
         resolution.providers = choice.providers();
         resolution.provide_for(updates, &barred, self.graph, self.manager);
         resolution.keep_what_these_need(self.graph, updates, &decisions.archived);
+        if let Choice::Picked {
+            remove: Some(removal),
+            ..
+        } = choice
+        {
+            resolution.removals.insert(
+                removal.name.clone(),
+                Removing {
+                    removal: removal.clone(),
+                    kept_for: None,
+                    removed_for: BTreeSet::new(),
+                    chosen: true,
+                },
+            );
+        }
         resolution
+    }
+
+    /// The updates that would leave two builds installed that were found to
+    /// conflict, should `resolution` install `installs`.
+    fn conflicting(
+        &self,
+        resolution: &Resolution,
+        installs: &[PendingUpgrade],
+    ) -> BTreeMap<String, HoldReason> {
+        let offers = self.offers.iter().filter_map(|offer| {
+            let installed = offer.installed.as_ref()?;
+            Some((offer.package.name.as_str(), installed.version.as_str()))
+        });
+        let kept = self.kept.iter();
+        let mut after: BTreeMap<&str, &str> = offers
+            .chain(kept.map(|kept| (kept.name.as_str(), kept.build.version.as_str())))
+            .collect();
+        for gone in installs.iter().flat_map(|install| &install.replaces) {
+            after.remove(gone.as_str());
+        }
+        for update in &self.found.updates {
+            if !resolution.holds.contains_key(&update.name) {
+                after.insert(&update.name, &update.version);
+            }
+        }
+        after.extend(
+            installs
+                .iter()
+                .map(|i| (i.name.as_str(), i.version.as_str())),
+        );
+        after.retain(|name, _| !resolution.removals.contains_key(*name));
+        let mut waits = BTreeMap::new();
+        for conflict in self.local.conflicts.among(&after) {
+            let both = BTreeSet::from([conflict.package.clone(), conflict.with.clone()]);
+            let causes = resolution.causes(&both).into_iter();
+            // The other may have no update.
+            let updates = causes.filter(|name| resolution.versions.contains_key(name));
+            waits.extend(updates.map(|name| (name, conflict.reason())));
+        }
+        waits
+    }
+
+    /// What a person may do about each conflict that has updates wait in
+    /// `recommended`. `picking` is what each update needs.
+    fn conflicts(
+        &mut self,
+        picking: &BTreeMap<String, Picking>,
+        recommended: &Settled,
+    ) -> Vec<PackageConflict> {
+        let waits = recommended.held();
+        let mut found = Vec::new();
+        for conflict in self.local.conflicts.iter() {
+            let reason = conflict.reason();
+            let waiting = || waits.iter().filter(|(_, why)| **why == reason);
+            // One new to the machine stands for the update it comes with.
+            let side = |name: &str, other: &str| {
+                if self.manager.standing(name).is_some() {
+                    return Some(name.to_owned());
+                }
+                let mut updates = waiting().map(|(update, _)| update);
+                updates.find(|update| *update != other).cloned()
+            };
+            let one = side(&conflict.package, &conflict.with);
+            let other = side(&conflict.with, &conflict.package);
+            if let (Some(one), Some(other), true) = (one, other, waiting().next().is_some())
+                && one != other
+            {
+                found.push(PackageConflict {
+                    choices: [
+                        self.conflict_choice(&one, &other, picking, recommended),
+                        self.conflict_choice(&other, &one, picking, recommended),
+                    ],
+                    package: one,
+                    version: conflict.version.clone(),
+                    with: other,
+                    with_version: conflict.with_version.clone(),
+                });
+            }
+        }
+        found
+    }
+
+    /// What removing one package for the other that `stays` comes to, tried
+    /// as a person would choose it.
+    fn conflict_choice(
+        &mut self,
+        removes: &str,
+        stays: &str,
+        picking: &BTreeMap<String, Picking>,
+        recommended: &Settled,
+    ) -> ConflictChoice {
+        let mut installs = BTreeSet::new();
+        let mut next = vec![stays];
+        while let Some(name) = next.pop() {
+            if let Some(picking) = picking.get(name)
+                && name != removes
+                && installs.insert(name.to_owned())
+            {
+                next.extend(picking.needs.iter().map(String::as_str));
+            }
+        }
+        // What is new to the machine comes with what needs it.
+        let picks: Vec<Pick> = self
+            .versions()
+            .filter(|(name, _)| installs.contains(*name))
+            .map(|(name, version)| Pick {
+                name: name.to_owned(),
+                version: version.to_owned(),
+                told_waits: true,
+                provider: None,
+            })
+            .collect();
+        installs.retain(|name| picks.iter().any(|pick| pick.name == *name));
+        let choice = self.picked(&picks, Some(removes), recommended);
+        let may_be_made = self.settle(&choice).is_ok_and(|settled| {
+            let held = settled.held();
+            settled.resolution.removals.contains_key(removes)
+                && !installs.iter().any(|name| held.contains_key(name))
+        });
+        let needed_by = if may_be_made {
+            BTreeSet::new()
+        } else {
+            self.needing(removes)
+        };
+        let standing = self.manager.standing(removes);
+        ConflictChoice {
+            removes: removes.to_owned(),
+            version: standing.map_or_else(String::new, |standing| standing.version),
+            may_be_made,
+            installs,
+            needed_by,
+        }
+    }
+
+    /// The installed packages that need `package` as they are now.
+    fn needing(&mut self, package: &str) -> BTreeSet<String> {
+        let everything = self.versions().map(|(name, _)| name.to_owned()).collect();
+        let attempt = self.manager.attempt(
+            &everything,
+            &BTreeMap::new(),
+            &[],
+            &BTreeSet::new(),
+            &BTreeSet::from([package.to_owned()]),
+        );
+        let Ok(Attempt::Refused(problems)) = attempt else {
+            return BTreeSet::new();
+        };
+        let needs = problems.into_iter().filter_map(|problem| match problem {
+            Problem::Needed { need, .. } => Some(need.needed_by),
+            _ => None,
+        });
+        needs.collect()
     }
 
     fn versions(&self) -> impl Iterator<Item = (&str, &str)> {
@@ -894,7 +1079,7 @@ impl<M: PackageManager> Planning<'_, '_, M> {
     /// settled. Only the build they were shown installs. One shown to them as
     /// ready stays if it waits by now, and one they chose a provider for if it
     /// waits for anything else.
-    fn picked(&self, picks: &[Pick], recommended: &Settled) -> Choice {
+    fn picked(&self, picks: &[Pick], remove: Option<&str>, recommended: &Settled) -> Choice {
         let waits = recommended.held();
         let versions: BTreeMap<&str, &str> = self.versions().collect();
         let archived: BTreeSet<(String, String)> = recommended
@@ -989,12 +1174,41 @@ impl<M: PackageManager> Planning<'_, '_, M> {
             archived,
             ready: self.ready(recommended),
             providers,
+            remove: remove.and_then(|package| self.chosen_removal(package)),
         }
     }
 
-    /// Why each of `picks` that `settled` leaves out does not install.
-    /// `recommended` is what installs with none picked.
-    fn left_out(&self, picks: &[Pick], recommended: &Settled, settled: &Settled) -> Vec<String> {
+    /// The removal of an installed `package` that another conflicts with.
+    fn chosen_removal(&self, package: &str) -> Option<Removal> {
+        let with = self.local.conflicts.iter().find_map(|conflict| {
+            let FileConflict {
+                package: one,
+                with: other,
+                ..
+            } = conflict;
+            match package {
+                name if name == one => Some(other),
+                name if name == other => Some(one),
+                _ => None,
+            }
+        })?;
+        Some(Removal {
+            name: package.to_owned(),
+            version: self.manager.standing(package)?.version,
+            because: InTheWay::Conflict { with: with.clone() },
+        })
+    }
+
+    /// Why each of `picks` that `settled` leaves out does not install, and
+    /// what it does not `remove`. `recommended` is what installs with none
+    /// picked.
+    fn left_out(
+        &self,
+        picks: &[Pick],
+        remove: Option<&str>,
+        recommended: &Settled,
+        settled: &Settled,
+    ) -> Vec<String> {
         let versions: BTreeMap<&str, &str> = self.versions().collect();
         let held = settled.held();
         let installs: BTreeSet<&str> = settled
@@ -1045,6 +1259,11 @@ impl<M: PackageManager> Planning<'_, '_, M> {
                     None => format!("{name} {version} is no longer offered, and was left out"),
                 }
             })
+            .chain(
+                remove
+                    .filter(|package| !settled.resolution.removals.contains_key(*package))
+                    .map(|package| format!("{package} is needed, and was not removed")),
+            )
             .collect()
     }
 
@@ -1268,7 +1487,7 @@ impl<M: PackageManager> Planning<'_, '_, M> {
                 provider: (picked == name).then(|| provider.to_owned()),
             })
             .collect();
-        let choice = self.picked(&picks, recommended);
+        let choice = self.picked(&picks, None, recommended);
         Ok(self.settle(&choice)?.held())
     }
 
@@ -1475,6 +1694,8 @@ struct Removing {
     kept_for: Option<KeptFor>,
     /// The upgrades it is in the way of.
     removed_for: BTreeSet<String>,
+    /// Whether a person chose to do without it, whatever upgrades.
+    chosen: bool,
 }
 
 enum Remedy {
@@ -1661,7 +1882,7 @@ impl Resolution {
         self.additions
             .retain(|_, addition| addition.added_for.iter().any(installs));
         self.removals
-            .retain(|_, removing| removing.removed_for.iter().any(installs));
+            .retain(|_, removing| removing.chosen || removing.removed_for.iter().any(installs));
     }
 
     /// Holds each upgrade that would remove a package only a person can
@@ -1885,6 +2106,7 @@ impl Resolution {
                             removal,
                             kept_for,
                             removed_for: causes,
+                            chosen: false,
                         });
                         true
                     }

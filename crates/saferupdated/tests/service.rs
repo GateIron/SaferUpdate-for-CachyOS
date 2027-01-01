@@ -1339,11 +1339,13 @@ fn picking_asks_for_approval_only_when_something_needs_it() {
     let ordinary = serde_json::json!({"name": "editor", "version": "2-1"});
     let waits = picked(&sandbox, "example-helper");
     let provided = serde_json::json!({"name": "synth", "version": "2-1", "provider": "jack2"});
+    let removed = serde_json::json!({"name": "mesa", "version": "1-1", "remove": true});
 
     for picks in [
         vec![ordinary.clone()],
         vec![ordinary, waits],
         vec![provided],
+        vec![removed],
     ] {
         let picks = serde_json::Value::from(picks).to_string();
         assert!(running.service().install(&picks).is_err());
@@ -1358,6 +1360,7 @@ fn picking_asks_for_approval_only_when_something_needs_it() {
             "com.gateiron.saferupdate.update",
             "com.gateiron.saferupdate.install-set-aside",
             "com.gateiron.saferupdate.install-set-aside",
+            "com.gateiron.saferupdate.install-set-aside",
         ]
     );
 }
@@ -1370,8 +1373,13 @@ fn a_pick_approved_as_it_no_longer_waits_installs_nothing() {
     let mut pick = picked(&sandbox, "example-helper");
     pick["version"] = "0-1".into();
     let provided = serde_json::json!({"name": "firefox", "version": "146.0.1-1", "provider": "x"});
+    let removed = serde_json::json!({"name": "mesa", "version": "1-1", "remove": true});
 
-    for (pick, name) in [(pick, "example-helper"), (provided, "firefox")] {
+    for (pick, name) in [
+        (pick, "example-helper"),
+        (provided, "firefox"),
+        (removed, "mesa"),
+    ] {
         let installs = running
             .service()
             .install(&serde_json::json!([pick]).to_string());

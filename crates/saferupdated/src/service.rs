@@ -337,7 +337,7 @@ impl Service {
                 "nothing was named to install".to_owned(),
             ));
         }
-        self.install_shown(&emitter, approved, None).await
+        self.install_shown(&emitter, approved, None, None).await
     }
 
     async fn install(
@@ -359,15 +359,25 @@ impl Service {
         // What waits for approval installs only for the reasons named here,
         // and what waits for a provider only with the one named, so a caller
         // that leaves one out gains nothing by it.
-        let ordinary = approved.is_empty() && picked.iter().all(|pick| pick.provider.is_none());
+        let is_plain = |pick: &Picked| pick.provider.is_none() && !pick.remove;
+        let ordinary = approved.is_empty() && picked.iter().all(is_plain);
         let action = if ordinary {
             Action::Update
         } else {
             Action::InstallSetAside
         };
         let _call = self.admit(connection, &header, action).await?;
+        let (mut removed, picked): (Vec<Picked>, Vec<Picked>) =
+            picked.into_iter().partition(|pick| pick.remove);
+        let remove = removed.pop();
+        if !removed.is_empty() {
+            return Err(Error::InvalidArgs(
+                "more than one was named to remove".to_owned(),
+            ));
+        }
         let picks = picked.into_iter().map(Pick::from).collect();
-        self.install_shown(&emitter, approved, Some(picks)).await
+        self.install_shown(&emitter, approved, Some(picks), remove)
+            .await
     }
 
     #[zbus(out_args("outcome"))]
@@ -800,31 +810,37 @@ impl Service {
     }
 
     /// Installs what a person `approved`, and only their `picks` if there are
-    /// any, unless something of either is no longer as it was shown to them.
+    /// any, and removes what they chose to `remove`, unless something of these
+    /// is no longer as it was shown to them.
     async fn install_shown(
         &self,
         emitter: &SignalEmitter<'_>,
         approved: Vec<Held>,
         picks: Option<Vec<Pick>>,
+        remove: Option<Picked>,
     ) -> Result<(), Error> {
         let rules = self.rules(emitter).await?;
         let operation = self.begin(State::Updating, emitter).await?;
         // Read once the operation is running, so that no check changes
         // what waits between this and the update.
         let target = self.settings.target.clone();
-        let shown = (approved.clone(), picks.clone().unwrap_or_default());
+        let removed = remove.as_ref().map(|removed| removed.name.clone());
+        let shown = (approved.clone(), picks.clone().unwrap_or_default(), remove);
         let changed = blocking::unblock(move || {
-            let (approved, picks) = shown;
+            let (approved, picks, remove) = shown;
             changed_since_shown(&approved, &set_aside(&target)?)?;
-            still_offered(&picks, &target)
+            still_offered(&picks, remove.as_ref(), &target)
         })
         .await;
         let installed = match changed {
             Ok(()) => {
                 self.run(&operation, emitter, rules, move |update| {
-                    let update = update.with_approved(approved);
-                    match picks {
-                        Some(picks) => update.with_picks(picks),
+                    let mut update = update.with_approved(approved);
+                    if let Some(picks) = picks {
+                        update = update.with_picks(picks);
+                    }
+                    match removed {
+                        Some(package) => update.with_removal(package),
                         None => update,
                     }
                 })
@@ -1014,8 +1030,8 @@ fn last_update(target: &Target) -> Option<i64> {
     .flatten()
 }
 
-/// An update a person picked, as `Install` takes it: with why it waits, if
-/// it does.
+/// What a person picked, as `Install` takes it: an update, with why it waits
+/// if it does, or a package to remove.
 #[derive(Deserialize)]
 struct Picked {
     name: String,
@@ -1024,6 +1040,8 @@ struct Picked {
     reasons: Vec<HoldReason>,
     #[serde(default)]
     provider: Option<String>,
+    #[serde(default)]
+    remove: bool,
 }
 
 impl Picked {
@@ -1064,13 +1082,13 @@ fn changed_since_shown(shown: &[Held], now: &[Held]) -> Result<(), Error> {
 }
 
 /// Refuses a provider that a person chose, should the plan kept not offer it
-/// for that update.
-fn still_offered(picks: &[Pick], target: &Target) -> Result<(), Error> {
+/// for that update, and what they chose to `remove`, should it not offer that.
+fn still_offered(picks: &[Pick], remove: Option<&Picked>, target: &Target) -> Result<(), Error> {
     let chosen: Vec<(&Pick, &str)> = picks
         .iter()
         .filter_map(|pick| Some((pick, pick.provider.as_deref()?)))
         .collect();
-    if chosen.is_empty() {
+    if chosen.is_empty() && remove.is_none() {
         return Ok(());
     }
     let plan = Plan::read(&target.plan())
@@ -1079,6 +1097,11 @@ fn still_offered(picks: &[Pick], target: &Target) -> Result<(), Error> {
         .into_iter()
         .filter(|(pick, provider)| !plan.offers_provider(&pick.name, &pick.version, provider))
         .map(|(pick, _)| pick.name.as_str())
+        .chain(
+            remove
+                .filter(|removed| !plan.offers_removal(&removed.name, &removed.version))
+                .map(|removed| removed.name.as_str()),
+        )
         .collect();
     refuse_changed(changed)
 }

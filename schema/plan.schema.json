@@ -12,6 +12,13 @@
         "$ref": "#/$defs/ArchivedEntry"
       }
     },
+    "conflicts": {
+      "description": "The packages of which only one can stay, for a person to choose.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/PackageConflict"
+      }
+    },
     "created": {
       "description": "When the plan was made, in seconds since the Unix epoch.",
       "type": "integer",
@@ -181,6 +188,47 @@
           "type": "string",
           "const": "prebuilt"
         }
+      ]
+    },
+    "ConflictChoice": {
+      "description": "Removing one of two packages that conflict.",
+      "type": "object",
+      "properties": {
+        "installs": {
+          "description": "The updates that then install, by name: the other's, if it has one, and those that needs.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "uniqueItems": true
+        },
+        "may_be_made": {
+          "description": "Whether it can be done.",
+          "type": "boolean"
+        },
+        "needed_by": {
+          "description": "The installed packages that need the one it removes, which are why it cannot be done.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "uniqueItems": true
+        },
+        "removes": {
+          "description": "The package it removes.",
+          "type": "string"
+        },
+        "version": {
+          "description": "The version installed of that.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "removes",
+        "version",
+        "may_be_made",
+        "installs",
+        "needed_by"
       ]
     },
     "ForeignEntry": {
@@ -1360,6 +1408,44 @@
           "type": "string",
           "const": "gateiron"
         }
+      ]
+    },
+    "PackageConflict": {
+      "description": "Two packages that have the same file, so that only one can stay.",
+      "type": "object",
+      "properties": {
+        "choices": {
+          "description": "What a person may do about it: remove the first, then the second.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ConflictChoice"
+          },
+          "maxItems": 2,
+          "minItems": 2
+        },
+        "package": {
+          "description": "The package whose update found it.",
+          "type": "string"
+        },
+        "version": {
+          "description": "The version that would be installed of it.",
+          "type": "string"
+        },
+        "with": {
+          "description": "The other.",
+          "type": "string"
+        },
+        "with_version": {
+          "description": "The version that would be installed of that, or is.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "package",
+        "version",
+        "with",
+        "with_version",
+        "choices"
       ]
     },
     "PlanEntry": {

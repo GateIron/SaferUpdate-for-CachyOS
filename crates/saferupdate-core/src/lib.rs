@@ -7,6 +7,7 @@
 pub mod apply;
 pub mod atomic;
 pub mod bus;
+pub mod conflicts;
 mod elf;
 mod entries;
 mod error;

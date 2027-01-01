@@ -7,12 +7,14 @@
 
 mod support;
 
+use saferupdate_core::conflicts::{FileConflict, FileConflicts};
 use saferupdate_core::plan::{
-    HoldReason, InTheWay, KeptFor, Need, Plan, Removal, Status, WouldRemove,
+    ConflictChoice, HoldReason, InTheWay, KeptFor, Need, Plan, Removal, Status, WouldRemove,
 };
-use saferupdate_core::planner::Local;
+use saferupdate_core::planner::{Local, Pick};
 use saferupdate_core::rules::Rules;
-use support::{Machine, Pkg, Recorded, days_ago, foreign, holds, installs, pkg};
+use std::collections::BTreeSet;
+use support::{Machine, Pkg, Recorded, days_ago, foreign, holds, installs, names, pkg};
 
 /// A codec installed as a dependency of a player whose new build needs
 /// another, which conflicts with it.
@@ -444,4 +446,100 @@ fn one_whose_new_build_is_added_stays() {
         .plan();
 
     assert_eq!(plan.removals(), []);
+}
+
+/// The driver's next build has a file of the one built from its latest
+/// source, which `needing` depends on.
+fn two_drivers(needing: &str) -> (Machine, FileConflicts) {
+    let machine = Machine::new()
+        .installed([
+            pkg("driver", "1-1"),
+            pkg("driver-git", "9-1"),
+            pkg("editor", "1-1"),
+            pkg("game", "1-1").depends(needing),
+        ])
+        .repo(
+            "extra",
+            [
+                pkg("driver", "2-1"),
+                pkg("driver-git", "9-1"),
+                pkg("editor", "2-1"),
+                pkg("game", "1-1").depends(needing),
+            ],
+        );
+    let mut conflicts = FileConflicts::default();
+    conflicts.add([FileConflict {
+        package: "driver".to_owned(),
+        version: "2-1".to_owned(),
+        with: "driver-git".to_owned(),
+        with_version: "9-1".to_owned(),
+    }]);
+    (machine, conflicts)
+}
+
+fn choice(removes: &str, version: &str, installs: &[&str]) -> ConflictChoice {
+    ConflictChoice {
+        removes: removes.to_owned(),
+        version: version.to_owned(),
+        may_be_made: true,
+        installs: names(installs).into_iter().collect(),
+        needed_by: BTreeSet::new(),
+    }
+}
+
+#[test]
+fn only_the_two_that_conflict_wait_and_either_may_go() {
+    let (machine, conflicts) = two_drivers("editor");
+    let mut local = Local {
+        conflicts,
+        ..Local::default()
+    };
+    let shown = machine.plan_settled(&Rules::default(), &mut Recorded::new(), &mut local);
+
+    installs(&shown, "editor");
+    assert!(matches!(
+        holds(&shown, "driver"),
+        HoldReason::Conflict { .. }
+    ));
+    assert_eq!(shown.removals(), []);
+    assert_eq!(
+        shown.conflicts()[0].choices,
+        [
+            choice("driver", "1-1", &[]),
+            choice("driver-git", "9-1", &["driver"]),
+        ]
+    );
+
+    for (picks, removes) in [(vec![], "driver"), (vec!["driver"], "driver-git")] {
+        let picks = picks.iter().map(|name| Pick {
+            name: (*name).to_owned(),
+            version: "2-1".to_owned(),
+            told_waits: true,
+            provider: None,
+        });
+        local.picks = Some(picks.collect());
+        local.remove = Some(removes.to_owned());
+        let plan = machine.plan_settled(&Rules::default(), &mut Recorded::new(), &mut local);
+
+        let gone: Vec<&str> = plan.removals().iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(gone, [removes]);
+        assert_eq!(holds(&plan, "editor"), &HoldReason::NotPicked);
+        assert!(local.left_out.is_empty(), "{:?}", local.left_out);
+    }
+}
+
+#[test]
+fn one_of_two_that_conflict_stays_when_something_needs_it() {
+    let (machine, conflicts) = two_drivers("driver-git");
+    let mut local = Local {
+        conflicts,
+        ..Local::default()
+    };
+
+    let plan = machine.plan_settled(&Rules::default(), &mut Recorded::new(), &mut local);
+
+    let [driver, git] = &plan.conflicts()[0].choices;
+    assert!(driver.may_be_made);
+    assert!(!git.may_be_made);
+    assert_eq!(git.needed_by, BTreeSet::from(["game".to_owned()]));
 }

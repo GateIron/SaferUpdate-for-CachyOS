@@ -27,6 +27,10 @@ class Plan : public QObject
     // id, title and link, when it was published, whether it holds_everything,
     // and the packages it holds if not.
     Q_PROPERTY(QVariantList news READ news NOTIFY changed)
+    // The packages of which only one can stay, but for those a person skipped,
+    // which stay so until either changes: each as the plan has it, with a list
+    // of what needs each package as needing.
+    Q_PROPERTY(QVariantList conflicts READ conflicts NOTIFY conflictsChanged)
 
 public:
     explicit Plan(QObject *parent = nullptr);
@@ -40,12 +44,19 @@ public:
     PackageList *removals() const;
     QStringList warnings() const;
     QVariantList news() const;
+    QVariantList conflicts() const;
+
+    // The updates that a choice of a conflict installs and the package it
+    // removes, as ServiceClient::install takes them.
+    Q_INVOKABLE QString pickedFor(const QVariantMap &choice) const;
+    Q_INVOKABLE void skip(const QVariantMap &conflict);
 
     // Reads the plan's JSON; anything else, an empty string included, is no plan.
     void load(const QString &json);
 
 Q_SIGNALS:
     void changed();
+    void conflictsChanged();
 
 private:
     bool m_valid = false;
@@ -55,4 +66,5 @@ private:
     PackageList *m_removals;
     QStringList m_warnings;
     QVariantList m_news;
+    QVariantList m_conflicts;
 };

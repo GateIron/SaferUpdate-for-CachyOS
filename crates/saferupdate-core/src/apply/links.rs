@@ -16,6 +16,7 @@
 //! version of it they are installed for, which is checked the same way.
 
 use crate::Error;
+use crate::conflicts::FileConflict;
 use crate::elf::Object;
 use crate::language::{LANGUAGES, series};
 use crate::learned::LearnedNeed;
@@ -242,7 +243,10 @@ fn elf_data(mut file: impl Read) -> io::Result<Option<Vec<u8>>> {
 }
 
 #[derive(Default)]
-struct Contents {
+pub(super) struct Contents {
+    /// Of a package that installs, the path of each file, as its database
+    /// entry will have it.
+    files: Vec<String>,
     objects: Vec<(String, Arc<Object>)>,
     /// The links it has, each with the path it leads to.
     links: HashMap<String, String>,
@@ -281,6 +285,10 @@ impl Contents {
             let path = entry.path()?.to_string_lossy().into_owned();
             contents.note_module(&path);
             let kind = entry.header().entry_type();
+            // Those with a dot at the top describe the package.
+            if !kind.is_dir() && !path.starts_with('.') {
+                contents.files.push(path.clone());
+            }
             if (kind.is_symlink() || kind.is_hard_link())
                 && let Some(target) = entry.link_name()?
             {
@@ -583,23 +591,80 @@ impl World<'_> {
     }
 }
 
-/// What `packages`, which install, and the packages held back would lack
-/// once the update that also removes `removed` is done, each with what
-/// would have kept the update from it.
+/// Reads the files of `packages`, in their order.
+pub(super) fn read(packages: &[Installing]) -> Result<Vec<Contents>, Error> {
+    read_each(packages, |package| {
+        Contents::of_package(&package.path).map_err(|source| Error::Unreadable {
+            path: package.path.clone(),
+            source,
+        })
+    })
+}
+
+/// Which of `packages`, which install with `contents`, have a file that
+/// another of them has, or that a package has that stays when they and
+/// `removed` go: libalpm refuses the whole update over one. `built` is the
+/// version of a package that is built here after them.
+pub(super) fn conflicts(
+    packages: &[Installing],
+    contents: &[Contents],
+    removed: &BTreeSet<&str>,
+    built: impl Fn(&str) -> Option<String>,
+    alpm: &Alpm,
+) -> Vec<FileConflict> {
+    let conflict = |package: &Installing, with: &str, with_version: String| FileConflict {
+        package: package.name.clone(),
+        version: package.version.clone(),
+        with: with.to_owned(),
+        with_version,
+    };
+    let mut found = BTreeSet::new();
+    let mut installing: HashMap<&str, &Installing> = HashMap::new();
+    for (package, contents) in packages.iter().zip(contents) {
+        for file in &contents.files {
+            if let Some(other) = installing.insert(file, package) {
+                found.insert(conflict(package, &other.name, other.version.clone()));
+            }
+        }
+    }
+    let local = alpm.localdb();
+    let stays = |package: &&alpm::Package| {
+        let name = package.name();
+        !removed.contains(name) && !packages.iter().any(|other| other.name == name)
+    };
+    for other in local.pkgs().iter().filter(stays) {
+        for file in other.files().files() {
+            let Ok(file) = std::str::from_utf8(file.name()) else {
+                continue;
+            };
+            let Some(&package) = installing.get(file) else {
+                continue;
+            };
+            // The build installed now has it already, by force.
+            let shared = local
+                .pkg(package.name.as_str())
+                .is_ok_and(|now| now.files().contains(file).is_some());
+            if !shared {
+                let version = built(other.name()).unwrap_or_else(|| other.version().to_string());
+                found.insert(conflict(package, other.name(), version));
+            }
+        }
+    }
+    found.into_iter().collect()
+}
+
+/// What `packages`, which install with `installing` as their files, and the
+/// packages held back would lack once the update that also removes `removed`
+/// is done, each with what would have kept the update from it.
 pub(super) fn check(
     packages: &[Installing],
+    installing: &[Contents],
     removed: &BTreeSet<&str>,
     installed: &Installed,
 ) -> Result<Vec<Unprovided>, Error> {
     if installed.held.is_empty() && !packages.iter().any(Installing::stands_apart) {
         return Ok(Vec::new());
     }
-    let installing = read_each(packages, |package| {
-        Contents::of_package(&package.path).map_err(|source| Error::Unreadable {
-            path: package.path.clone(),
-            source,
-        })
-    })?;
     let world = World {
         installed,
         installing: packages
@@ -616,14 +681,14 @@ pub(super) fn check(
         contents: packages
             .iter()
             .map(|package| package.name.as_str())
-            .zip(&installing)
+            .zip(installing)
             .collect(),
         removed,
-        libraries: libraries(packages, &installing),
+        libraries: libraries(packages, installing),
         read: RefCell::default(),
     };
     let mut found = Vec::new();
-    for (package, contents) in packages.iter().zip(&installing) {
+    for (package, contents) in packages.iter().zip(installing) {
         if !installed.held.is_empty() || package.stands_apart() {
             found.extend(lacked_by_installing(&world, package, contents));
         }
@@ -642,7 +707,7 @@ pub(super) fn check(
     // A library found to lack one waits, and those that link it then have
     // the build they had: the next plan is asked of them.
     if found.is_empty() && !installed.held.is_empty() {
-        for (package, contents) in packages.iter().zip(&installing) {
+        for (package, contents) in packages.iter().zip(installing) {
             found.extend(lacked_beneath(&world, package, contents));
         }
     }
@@ -1040,7 +1105,7 @@ impl<'p> Found<'p> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Installed, Installing, check};
+    use super::{Installed, Installing, check, read};
     use std::collections::BTreeSet;
     use std::fmt::Write as _;
     use std::fs;
@@ -1203,22 +1268,28 @@ mod tests {
         /// What the check finds, each as "package version: dependency, for
         /// what".
         fn found(&self) -> Vec<String> {
-            check(&self.installing, &BTreeSet::new(), &self.installed)
-                .unwrap()
-                .into_iter()
-                .map(|lacked| {
-                    let learned = lacked.learned;
-                    let needs = if learned.any_of.is_empty() {
-                        learned.dependency
-                    } else {
-                        learned.any_of.join(" or ")
-                    };
-                    format!(
-                        "{} {}: {needs}, for {}",
-                        learned.package, learned.version, lacked.needs
-                    )
-                })
-                .collect()
+            let contents = read(&self.installing).unwrap();
+            check(
+                &self.installing,
+                &contents,
+                &BTreeSet::new(),
+                &self.installed,
+            )
+            .unwrap()
+            .into_iter()
+            .map(|lacked| {
+                let learned = lacked.learned;
+                let needs = if learned.any_of.is_empty() {
+                    learned.dependency
+                } else {
+                    learned.any_of.join(" or ")
+                };
+                format!(
+                    "{} {}: {needs}, for {}",
+                    learned.package, learned.version, lacked.needs
+                )
+            })
+            .collect()
         }
     }
 
@@ -1699,17 +1770,5 @@ mod tests {
         ];
         bench.installing[0].path = bench.package("thing", &files);
         assert_eq!(bench.found(), [""; 0]);
-    }
-
-    /// Nothing is read when no part of a repository's upgrade is held back.
-    #[test]
-    fn a_whole_upgrade_is_not_read() {
-        let mut bench = Bench::new();
-        bench.installing("app", "2-1", &[]);
-        fs::remove_file(&bench.installing[0].path).unwrap();
-        assert_eq!(bench.found(), [""; 0]);
-
-        bench.installing[0].built_elsewhere = true;
-        assert!(check(&bench.installing, &BTreeSet::new(), &bench.installed).is_err());
     }
 }

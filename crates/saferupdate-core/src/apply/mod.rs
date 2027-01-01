@@ -44,6 +44,7 @@ pub use snapshots::Snapshot;
 pub use verify::Difference;
 
 use crate::Error;
+use crate::conflicts::{FileConflict, FileConflicts};
 use crate::kept::{Kept, KeptBuild};
 use crate::learned::Learned;
 use crate::offered::FirstOffered;
@@ -146,6 +147,12 @@ impl Target {
     #[must_use]
     pub fn plan(&self) -> PathBuf {
         self.state_dir.join("plan.json")
+    }
+
+    /// Where the packages found to conflict are kept.
+    #[must_use]
+    pub fn conflicts(&self) -> PathBuf {
+        self.state_dir.join("conflicts.json")
     }
 
     /// Where the news items acknowledged are kept.
@@ -401,6 +408,7 @@ pub struct Update<'a> {
     reporter: Reporter,
     approved: Vec<Held>,
     picks: Option<Vec<Pick>>,
+    remove: Option<String>,
 }
 
 impl<'a> Update<'a> {
@@ -414,6 +422,7 @@ impl<'a> Update<'a> {
             reporter: Reporter::default(),
             approved: Vec::new(),
             picks: None,
+            remove: None,
         }
     }
 
@@ -429,6 +438,14 @@ impl<'a> Update<'a> {
     #[must_use]
     pub fn with_picks(mut self, picked: Vec<Pick>) -> Self {
         self.picks = Some(picked);
+        self
+    }
+
+    /// Removes `package`, which a person chose to do without as another
+    /// conflicts with it, unless something needs it.
+    #[must_use]
+    pub fn with_removal(mut self, package: String) -> Self {
+        self.remove = Some(package);
         self
     }
 
@@ -668,6 +685,7 @@ struct Run<'u> {
     reporter: &'u Reporter,
     approved: &'u [Held],
     picks: Option<&'u [Pick]>,
+    remove: Option<&'u str>,
     shared: Arc<Mutex<Shared>>,
     plan: Option<Plan>,
     /// When it did, in seconds since the Unix epoch.
@@ -703,6 +721,7 @@ impl<'u> Run<'u> {
             reporter: &update.reporter,
             approved: &update.approved,
             picks: update.picks.as_deref(),
+            remove: update.remove.as_deref(),
             shared: Shared::new(update.reporter.clone()),
             plan: None,
             log: None,
@@ -791,6 +810,7 @@ impl<'u> Run<'u> {
             self.cancel.clone(),
         );
         let learned = Learned::load(&target.learned());
+        let conflicts = FileConflicts::load(&target.conflicts());
         let mut local = Local {
             learned: learned.clone(),
             maintainers: Maintainers::load(&target.maintainers()),
@@ -804,6 +824,8 @@ impl<'u> Run<'u> {
                 .map(|&missing| HoldReason::NoBuilder { missing }),
             approved: self.approved.to_vec(),
             picks: self.picks.map(<[Pick]>::to_vec),
+            remove: self.remove.map(str::to_owned),
+            conflicts: conflicts.clone(),
             left_out: Vec::new(),
             kept: Kept::load(&target.kept()),
             worth_keeping: Vec::new(),
@@ -830,6 +852,14 @@ impl<'u> Run<'u> {
             plan.warn(format!(
                 "cannot keep what packages need and do not say in {}: {error}",
                 target.learned().display()
+            ));
+        }
+        if local.conflicts != conflicts
+            && let Err(error) = local.conflicts.save(&target.conflicts())
+        {
+            plan.warn(format!(
+                "cannot keep which packages conflict in {}: {error}",
+                target.conflicts().display()
             ));
         }
         for (repository, server) in cache_servers(&target.pacman_conf) {
@@ -950,10 +980,11 @@ impl<'u> Run<'u> {
     }
 
     /// Plans, and downloads what the plan installs, until all of it, and
-    /// what it leaves, would find its libraries once installed: what a
-    /// package needs and does not say is found from its files, and the next
-    /// plan knows. With the plan come the parts it installs in, if it does not
-    /// install as one.
+    /// what it leaves, would find its libraries once installed, and none of
+    /// it has a file of another package: what a package needs or conflicts
+    /// with and does not say is found from its files, and the next plan knows.
+    /// With the plan come the parts it installs in, if it does not install as
+    /// one.
     fn plan_what_starts(
         &mut self,
         config: &Config,
@@ -970,9 +1001,14 @@ impl<'u> Run<'u> {
             let downloads = self.download(config, &plan, &expected)?;
             self.stop_if_asked()?;
             self.report(Progress::Step(Step::Checking));
-            lacked = self.lacked(config, &plan, &downloads)?;
+            let conflicting;
+            (lacked, conflicting) = self.check_files(config, &plan, &downloads)?;
             self.stop_if_asked()?;
+            let is_new = self.note_conflicts(conflicting)?;
             if lacked.is_empty() {
+                if is_new {
+                    continue;
+                }
                 match self.part(config, &plan, &downloads)? {
                     Parted::Whole => return Ok((plan, None)),
                     Parted::InTwo(parts) => return Ok((plan, Some(parts))),
@@ -992,14 +1028,28 @@ impl<'u> Run<'u> {
         Err(Error::Refused(Refusal::Unprovided(lacked)))
     }
 
+    /// Keeps the conflicts `found` for the plans to come, and says whether any
+    /// is new.
+    fn note_conflicts(&self, found: Vec<FileConflict>) -> Result<bool, Error> {
+        let path = self.target.conflicts();
+        let mut conflicts = FileConflicts::load(&path);
+        let is_new = conflicts.add(found);
+        if is_new {
+            conflicts
+                .save(&path)
+                .map_err(|source| Error::State { path, source })?;
+        }
+        Ok(is_new)
+    }
+
     /// What the packages in `downloads`, and those `plan` holds back, would
-    /// lack once installed.
-    fn lacked(
+    /// lack once installed, and which of them have a file of another.
+    fn check_files(
         &self,
         config: &Config,
         plan: &Plan,
         downloads: &[links::Installing],
-    ) -> Result<Vec<Unprovided>, Error> {
+    ) -> Result<(Vec<Unprovided>, Vec<FileConflict>), Error> {
         let held: BTreeSet<&str> = plan
             .packages()
             .iter()
@@ -1022,7 +1072,15 @@ impl<'u> Run<'u> {
             .collect();
         let handle = self.open_handle(config)?;
         let installed = links::Installed::read(handle.alpm(), &held, &plan.refused());
-        links::check(downloads, &removed, &installed)
+        let contents = links::read(downloads)?;
+        let lacked = links::check(downloads, &contents, &removed, &installed)?;
+        // One built here installs after these, and is not built yet.
+        let built = |name: &str| {
+            let update = plan.builds().find(|update| update.name == name);
+            update.map(|update| update.version.clone())
+        };
+        let conflicts = links::conflicts(downloads, &contents, &removed, built, handle.alpm());
+        Ok((lacked, conflicts))
     }
 
     /// Builds and installs the plan's updates from the AUR, each after those
@@ -1098,12 +1156,9 @@ impl<'u> Run<'u> {
                 None => self
                     .build_base(builds, &base, None, &mut *aur)
                     .and_then(|made| {
-                        self.has_missing_module(builds, &base, &made)
-                            .and_then(|()| {
-                                self.install_built(builds.config, plan, &base, &made.packages)
-                            })
-                            .and_then(|()| self.note_built(&base, &made))
-                            .map_err(BuildError::Failed)
+                        self.has_missing_module(builds, &base, &made)?;
+                        self.install_built(builds.config, plan, &base, &made.packages)?;
+                        self.note_built(&base, &made).map_err(BuildError::Failed)
                     }),
             };
             match result {
@@ -1225,15 +1280,16 @@ impl<'u> Run<'u> {
     }
 
     /// Installs the packages built for `base` that the plan updates, once
-    /// checked to be the names and versions planned. Those new to the machine
-    /// are marked as dependencies, so that they go with what needs them.
+    /// checked to be the names and versions planned, with no file of another
+    /// package. Those new to the machine are marked as dependencies, so that
+    /// they go with what needs them.
     fn install_built(
         &self,
         config: &Config,
         plan: &Plan,
         base: &[&ForeignUpdate],
         packages: &[PathBuf],
-    ) -> Result<(), Error> {
+    ) -> Result<(), BuildError> {
         let mut handle = Handle::open(config, Path::new(&config.db_path), &self.shared)?;
         let expected = Expected::built(base.iter().copied());
         let mut transaction = handle.begin(TransFlag::NONE, plan)?;
@@ -1250,13 +1306,33 @@ impl<'u> Run<'u> {
                 },
                 other => other,
             })?;
+        let built: Vec<links::Installing> = handle::located(&transaction, &transaction.added())
+            .into_iter()
+            .map(|(added, path)| links::Installing {
+                name: added.name,
+                version: added.version,
+                path,
+                depends: added.depends,
+                built_elsewhere: false,
+                archived: false,
+            })
+            .collect();
+        let contents = links::read(&built)?;
+        let found = links::conflicts(&built, &contents, &BTreeSet::new(), |_| None, &transaction);
+        if let Some(reason) = found.first().map(FileConflict::reason) {
+            self.note_conflicts(found)?;
+            return Err(BuildError::Held(reason));
+        }
         let new: Vec<String> = base
             .iter()
             .filter(|update| update.installed().is_none())
             .map(|update| update.name.clone())
             .collect();
         self.commit(&mut transaction, &new, None)?;
-        transaction.mark_dependencies(&new).map_err(Error::Install)
+        transaction
+            .mark_dependencies(&new)
+            .map_err(Error::Install)?;
+        Ok(())
     }
 
     /// Removes `names`, which a run added only for building updates from the
@@ -1327,6 +1403,11 @@ impl<'u> Run<'u> {
                 .map_err(Error::Refused)?;
             let sizes = transaction.sizes(self.rules.boot_packages());
             let added = transaction.added();
+            // Asked only to download, libalpm still removes what it is to
+            // remove when nothing is added.
+            if added.is_empty() {
+                return Ok(Vec::new());
+            }
             lock(&self.shared).meter = progress::Meter::new(sizes.download, sizes.files);
             let mut pace = Pace::new(history.good_enough());
             let mut sampled = Instant::now();
@@ -2067,6 +2148,12 @@ struct Made {
 enum BuildError {
     Held(HoldReason),
     Failed(Error),
+}
+
+impl From<Error> for BuildError {
+    fn from(error: Error) -> Self {
+        Self::Failed(error)
+    }
 }
 
 /// What `plan` adds only for building the updates from the AUR, from the

@@ -114,17 +114,20 @@ Cancel. Both changes come with PropertiesChanged.
          the name and version the plan kept gives, and reasons, every one it
          gives for the update to wait: its own reason, then those in also.
          One that needs one of several packages installs with the one that
-         provider names, of those the plan gives as its providers.
+         provider names, of those the plan gives as its providers. One
+         object may name, with remove true, an installed package and its
+         version, which is removed: one that a choice of the plan's conflicts
+         removes.
          None given with reasons waits for a time. One given with none that
          waits by now stays, and so do one whose version changed since; one
          built on that, or on an update that is ready and was not given; one
          that the plan locks (may_be_picked false); and one that does not fit
          the rest. The record's errors say why. Asks for the action
-         install-set-aside when any reason needs a person's approval, or any
-         provider is named, or else update. Fails with
+         install-set-aside when any reason needs a person's approval, any
+         provider is named, or anything is removed, or else update. Fails with
          org.freedesktop.DBus.Error.InvalidArgs, installing nothing, when the
-         list is empty, or when one approved, or a provider named, is no longer
-         as shown. -->
+         list is empty, or when one approved, a provider named, or what is to
+         be removed is no longer as shown. -->
     <method name="Install">
       <arg name="picked" type="s" direction="in"/>
     </method>

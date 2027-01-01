@@ -1055,19 +1055,24 @@ QString UpdateChoice::pickedWith(int row) const
     const Update &update = m_choices.at(chosen.choice).packages.at(chosen.package);
     QJsonObject with = pick(update);
     with.insert(u"provider"_s, provider.value(u"name"));
-    QJsonArray picked{with};
+    QJsonArray picked = picks(provider.value(u"needs").toArray());
+    picked.prepend(with);
+    return QString::fromUtf8(QJsonDocument(picked).toJson(QJsonDocument::Compact));
+}
+
+QJsonArray UpdateChoice::picks(const QJsonArray &names) const
+{
+    QJsonArray picked;
     QSet<QString> listed;
-    for (const QJsonValue &needed : provider.value(u"needs").toArray()) {
-        for (const Choice &choice : m_choices) {
-            for (const Update &package : choice.packages) {
-                if (!package.older && name(package) == needed.toString() && !listed.contains(name(package))) {
-                    listed << name(package);
-                    picked << pick(package);
-                }
+    for (const Choice &choice : m_choices) {
+        for (const Update &package : choice.packages) {
+            if (!package.older && names.contains(name(package)) && !listed.contains(name(package))) {
+                listed << name(package);
+                picked << pick(package);
             }
         }
     }
-    return QString::fromUtf8(QJsonDocument(picked).toJson(QJsonDocument::Compact));
+    return picked;
 }
 
 QJsonObject UpdateChoice::providerIn(const Row &row) const

@@ -179,7 +179,10 @@ impl Run<'_> {
             .and_then(|()| transaction.prepare(&expected));
         drop(transaction);
         match accepted {
-            Ok(()) => Ok(self.lacked(config, first, downloads)?.is_empty()),
+            Ok(()) => {
+                let (lacked, conflicts) = self.check_files(config, first, downloads)?;
+                Ok(lacked.is_empty() && conflicts.is_empty())
+            }
             Err(Error::Refused(_)) => Ok(false),
             Err(error) => Err(error),
         }

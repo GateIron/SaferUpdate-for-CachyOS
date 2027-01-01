@@ -11,6 +11,8 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLocale>
+#include <QSettings>
+#include <QStandardPaths>
 
 #include <algorithm>
 
@@ -79,6 +81,40 @@ QList<UpdateChoice::Combination> installing(const QJsonArray &archived)
     }
     return combinations;
 }
+
+// Which builds conflict: another of either is another conflict.
+QString builds(const QVariantMap &conflict)
+{
+    const QStringList both{conflict.value(u"package"_s).toString(),
+                           conflict.value(u"version"_s).toString(),
+                           conflict.value(u"with"_s).toString(),
+                           conflict.value(u"with_version"_s).toString()};
+    return both.join(u' ');
+}
+
+QVariantList conflictsIn(const QJsonObject &plan)
+{
+    QVariantList conflicts;
+    for (const QJsonValue &value : plan.value(u"conflicts").toArray()) {
+        QVariantMap conflict = value.toObject().toVariantMap();
+        QVariantList choices;
+        for (const QJsonValue &choice : value.toObject().value(u"choices").toArray()) {
+            QVariantMap told = choice.toObject().toVariantMap();
+            told.insert(u"needing"_s, Holds::shortList(told.value(u"needed_by"_s).toStringList()));
+            choices << told;
+        }
+        conflict.insert(u"choices"_s, choices);
+        conflicts << conflict;
+    }
+    return conflicts;
+}
+
+const QString skippedKey = u"SkippedConflicts"_s;
+
+QSettings settings()
+{
+    return QSettings(QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation) + u"/saferupdate-trayrc"_s, QSettings::IniFormat);
+}
 }
 
 Plan::Plan(QObject *parent)
@@ -123,6 +159,30 @@ QVariantList Plan::news() const
     return m_news;
 }
 
+QVariantList Plan::conflicts() const
+{
+    const QStringList skipped = settings().value(skippedKey).toStringList();
+    QVariantList asked = m_conflicts;
+    asked.removeIf([&skipped](const QVariant &conflict) {
+        return skipped.contains(builds(conflict.toMap()));
+    });
+    return asked;
+}
+
+QString Plan::pickedFor(const QVariantMap &choice) const
+{
+    QJsonArray picked = m_updates->picks(QJsonArray::fromVariantList(choice.value(u"installs"_s).toList()));
+    picked << QJsonObject{{u"name"_s, choice.value(u"removes"_s).toString()}, {u"version"_s, choice.value(u"version"_s).toString()}, {u"remove"_s, true}};
+    return QString::fromUtf8(QJsonDocument(picked).toJson(QJsonDocument::Compact));
+}
+
+void Plan::skip(const QVariantMap &conflict)
+{
+    QSettings kept = settings();
+    kept.setValue(skippedKey, kept.value(skippedKey).toStringList() << builds(conflict));
+    Q_EMIT conflictsChanged();
+}
+
 void Plan::load(const QString &json)
 {
     const QJsonObject plan = QJsonDocument::fromJson(json.toUtf8()).object();
@@ -158,9 +218,11 @@ void Plan::load(const QString &json)
     m_created = m_valid ? QDateTime::fromSecsSinceEpoch(plan.value(u"created").toInteger()) : QDateTime();
     m_warnings = m_valid ? plan.value(u"warnings").toVariant().toStringList() : QStringList();
     m_news = m_valid ? plan.value(u"news").toArray().toVariantList() : QVariantList();
+    m_conflicts = m_valid ? conflictsIn(plan) : QVariantList();
     m_updates->setUpdates(updates, combinations, plan.value(u"sets").toArray());
     m_removals->setPackages(removals);
     Q_EMIT changed();
+    Q_EMIT conflictsChanged();
 }
 
 #include "moc_plan.cpp"

@@ -72,6 +72,10 @@ An update that needs something several packages provide waits for you to choose
 one. The window lists them, and the button beside each installs it with the
 update.
 
+When an update has a file that belongs to another package, both wait and the
+rest installs. The window asks which of the two to remove, and removes neither
+until you choose.
+
 ### Validated
 
 Validated means an update has passed SaferUpdate's checks. Kernels, graphics

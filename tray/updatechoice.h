@@ -143,6 +143,8 @@ public:
     // The update that the provider in a row is for, with that provider and
     // the other updates it installs with.
     Q_INVOKABLE QString pickedWith(int row) const;
+    // The updates named, as they are picked.
+    QJsonArray picks(const QJsonArray &names) const;
     Q_INVOKABLE QString text() const;
 
 Q_SIGNALS:

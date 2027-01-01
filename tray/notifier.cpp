@@ -47,7 +47,7 @@ void Notifier::onLastRunChanged()
 {
     const LastRun *run = m_backend->lastRun();
     const bool cutShort = run->outcome() == LastRun::Outcome::Finished || run->outcome() == LastRun::Outcome::Interrupted;
-    if (!run->valid() || run->finished() < (cutShort ? m_booted : m_since)) {
+    if (!run->valid() || run->dismissed() || run->finished() < (cutShort ? m_booted : m_since)) {
         return;
     }
     m_since = run->finished().addSecs(1);

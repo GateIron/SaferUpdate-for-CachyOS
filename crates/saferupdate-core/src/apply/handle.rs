@@ -55,6 +55,13 @@ impl Shared {
     }
 }
 
+/// Whether `message` has the package's or hook's `name` as a word of its own.
+fn names(message: &str, name: &str) -> bool {
+    message
+        .split(|c: char| !c.is_ascii_alphanumeric() && !"@._+-".contains(c))
+        .any(|word| word == name)
+}
+
 fn subject_of(operation: &PackageOperation<'_>) -> String {
     let (PackageOperation::Install(package)
     | PackageOperation::Upgrade(package, _)
@@ -85,6 +92,8 @@ impl Handle {
         shared: &Arc<Mutex<Shared>>,
     ) -> Result<Self, Error> {
         let alpm = configured_alpm(config, db_path)?;
+        // A package that failed part way is never reported as done.
+        lock(shared).subject = None;
         let downloads = Arc::clone(shared);
         alpm.set_dl_cb((), move |file, event, ()| {
             let mut shared = lock(&downloads);
@@ -136,7 +145,7 @@ impl Handle {
             let message = message.trim_end().to_owned();
             let mut shared = lock(&log);
             if level.contains(LogLevel::ERROR) {
-                let about = shared.subject.as_ref().filter(|it| !message.contains(*it));
+                let about = shared.subject.as_ref().filter(|it| !names(&message, it));
                 let error = match about {
                     Some(subject) => format!("{subject}: {message}"),
                     None => message,

@@ -59,6 +59,7 @@ public:
     PackageList *removals() const;
     PackageList *reviews() const;
     QStringList errors() const;
+    bool dismissed() const;
     Q_INVOKABLE void dismissErrors();
 
     // Reads the record's JSON; anything else, an empty string included, is no record.
@@ -69,6 +70,7 @@ Q_SIGNALS:
 
 private:
     bool m_valid = false;
+    bool m_dismissed = false;
     Outcome m_outcome = Outcome::NothingToInstall;
     QDateTime m_started;
     QDateTime m_finished;

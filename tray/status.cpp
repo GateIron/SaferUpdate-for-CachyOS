@@ -55,7 +55,8 @@ Status::Kind Status::kind() const
     // A failure stands until a later check, which plans afresh. The service's
     // own check, right after each update, is not that: the failure of a night
     // would be gone by morning.
-    const bool failed = m_lastRun->valid() && (m_lastRun->outcome() == LastRun::Outcome::Failed || m_lastRun->outcome() == LastRun::Outcome::Refused);
+    const bool failed = m_lastRun->valid() && !m_lastRun->dismissed()
+        && (m_lastRun->outcome() == LastRun::Outcome::Failed || m_lastRun->outcome() == LastRun::Outcome::Refused);
     if (failed && !(m_plan->valid() && m_plan->created() > m_lastRun->finished().addSecs(followUpCheck))) {
         return Kind::Problem;
     }

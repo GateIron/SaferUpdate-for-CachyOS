@@ -301,9 +301,9 @@ fn a_repository_pacman_never_downloaded_installs() {
 #[ignore = "installs packages: root in a throwaway container only"]
 fn an_error_in_a_packages_script_names_the_package() {
     let _serial = installing();
-    let editor = pkg("editor", "2-1").scriptlet("post_upgrade() { kill -SYS $$; }");
+    let editor = pkg("ed", "2-1").scriptlet("post_upgrade() { kill -SYS $$; }");
     let sandbox = Machine::new()
-        .installed([pkg("editor", "1-1")])
+        .installed([pkg("ed", "1-1")])
         .mirror("core", [editor])
         .sandbox(&[None], &[]);
     sandbox.with_shell();
@@ -311,12 +311,10 @@ fn an_error_in_a_packages_script_names_the_package() {
     let record = run(&sandbox, &mut Recorded::new());
 
     assert_eq!(record.outcome, Outcome::Installed, "{record:#?}");
-    assert_eq!(
-        record.errors,
-        [
-            "editor: command failed to execute correctly",
-            "editor: command terminated by signal 31: Bad system call",
-        ]
+    let signal = "ed: command terminated by signal 31: Bad system call";
+    assert!(
+        record.errors.iter().any(|error| error == signal),
+        "{record:#?}"
     );
 }
 

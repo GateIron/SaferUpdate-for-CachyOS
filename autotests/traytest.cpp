@@ -345,6 +345,39 @@ private Q_SLOTS:
         QVERIFY(shown.actions.contains(u"default"_s));
     }
 
+    void dismissingAProblemTakesItOffTheIcon()
+    {
+        m_mock->setPlan(u"ready.plan.json"_s);
+        m_mock->setLastRunJustFinished(u"failed.last-run.json"_s);
+        QTRY_COMPARE(m_item->iconName(), u"update-high"_s);
+
+        m_backend->lastRun()->dismissErrors();
+
+        QTRY_COMPARE(m_item->iconName(), u"update-low"_s);
+    }
+
+    void aDismissedProblemStaysDismissedInAnotherTimeZone()
+    {
+        m_mock->setLastRunJustFinished(u"finished.last-run.json"_s, 5);
+        QTRY_COMPARE(m_notifications->shown.size(), 1);
+        m_backend->lastRun()->dismissErrors();
+
+        const QByteArray zone = qgetenv("TZ");
+        qputenv("TZ", "Pacific/Auckland");
+        tzset();
+        Backend restarted(QDBusConnection::systemBus(), QDBusConnection::sessionBus(), u"/proc"_s);
+        QWindow window;
+        const Notifier notifier(&restarted, &window);
+        QTRY_VERIFY(restarted.lastRun()->valid());
+        const QStringList errors = restarted.lastRun()->errors();
+        zone.isEmpty() ? qunsetenv("TZ") : qputenv("TZ", zone);
+        tzset();
+
+        QCOMPARE(errors, QStringList());
+        QTest::qWait(300);
+        QCOMPARE(m_notifications->shown.size(), 1);
+    }
+
     void runsThatAreNotNewsAreNotAnnounced()
     {
         m_mock->setLastRun(u"installed.last-run.json"_s);
@@ -410,6 +443,7 @@ int main(int argc, char *argv[])
     QFile::copy(QStringLiteral(NOTIFYRC), home.filePath(u"data/knotifications6/saferupdate-tray.notifyrc"_s));
     qputenv("XDG_DATA_HOME", QFile::encodeName(home.filePath(u"data"_s)));
     qputenv("XDG_CONFIG_HOME", QFile::encodeName(home.filePath(u"config"_s)));
+    qputenv("XDG_STATE_HOME", QFile::encodeName(home.filePath(u"state"_s)));
     const PrivateBus bus;
 
     QApplication app(argc, argv);

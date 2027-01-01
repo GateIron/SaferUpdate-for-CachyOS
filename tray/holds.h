@@ -52,6 +52,9 @@ Concern concern(const QJsonObject &reason, const QHash<QString, QJsonObject> &wh
 // Whether a package from the AUR waits for a trait that malware there has had.
 bool isRiskFactor(const QJsonObject &reason);
 
+// Whether a package waits because its build failed.
+bool isFailedBuild(const QJsonObject &reason);
+
 // The packages a package waits for, any of several it could use, or one;
 // none when it waits on its own account.
 QStringList waitsFor(const QJsonObject &reason);

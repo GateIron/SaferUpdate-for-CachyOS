@@ -1224,6 +1224,15 @@ impl HoldReason {
                 | Self::Flagged { .. }
         )
     }
+
+    /// Whether it waits because its build failed, which a person may have
+    /// tried again at once by picking it.
+    pub(crate) fn is_failed_build(&self) -> bool {
+        matches!(
+            self,
+            Self::BuildFailed { .. } | Self::UpdateBuildFailed { .. }
+        )
+    }
 }
 
 /// Why a release of one of GateIron's packages counts as unsigned.

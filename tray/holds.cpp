@@ -229,6 +229,11 @@ bool Holds::isRiskFactor(const QJsonObject &reason)
     return factors.contains(kind(reason)) || reason.value(u"changed_hands").toBool();
 }
 
+bool Holds::isFailedBuild(const QJsonObject &reason)
+{
+    return kind(reason) == u"build_failed" || kind(reason) == u"update_build_failed";
+}
+
 Holds::Concern Holds::concern(const QJsonObject &reason, const QHash<QString, QJsonObject> &why)
 {
     QStringList next = waitsFor(reason);
@@ -353,7 +358,7 @@ QString Holds::describe(const QString &name, const QJsonObject &reason, bool awa
     if (kind == u"needs_module") {
         return i18nc("@info why a kernel waits; %1 is a package", "Held until %1 can be built for this kernel.", text(reason, u"waits_for"));
     }
-    if (kind == u"build_failed" || kind == u"update_build_failed") {
+    if (isFailedBuild(reason)) {
         const QString builtFor = text(reason, u"built_for");
         const QString why = kind == u"update_build_failed" ? i18nc("@info why a package waits", "Held because it could not be built.")
             : builtFor.isEmpty()                           ? i18nc("@info why a package waits", "Held because it could not be built for the new kernel.")

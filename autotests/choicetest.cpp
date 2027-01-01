@@ -721,6 +721,23 @@ private Q_SLOTS:
         }
     }
 
+    void aFailedBuildCanBePickedToTryItAgain()
+    {
+        load(u"held.plan.json"_s, [](QJsonObject &entry) {
+            if (entry[u"name"].toString() == u"example-builder") {
+                entry[u"reason"] = QJsonObject{{u"kind"_s, u"update_build_failed"_s}, {u"again"_s, QDateTime::currentSecsSinceEpoch() + 3600}};
+                entry[u"may_be_picked"] = true;
+            }
+        });
+
+        m_updates->toggleOpen(row(u"Blocked"_s));
+        m_updates->toggle(row(u"example-builder"_s));
+
+        QCOMPARE(state(u"example-builder"_s), Qt::Checked);
+        QVERIFY(m_updates->picked().contains(u"update_build_failed"_s));
+        QCOMPARE(m_updates->coreSkipped() + m_updates->aurRisky() + m_updates->aurUnproven(), 0);
+    }
+
     void whatTheComputerNeedsIsNotOfferedForRemoval()
     {
         load(u"held.plan.json"_s, [](QJsonObject &entry) {

@@ -583,9 +583,30 @@ fn a_library_waits_for_a_program_not_built_again_unless_picked_or_under_attack()
     }
 }
 
+#[test]
+fn a_build_that_failed_for_a_library_is_tried_again_with_it_when_picked() {
+    let app = pkg("app", "1.0-1").depends("libfoo.so=1-64");
+    let machine = libfoo_drops_its_soname(app);
+    let mut recorded = Recorded::new().in_aur("app", "1.0-1", &[], &["gcc"]);
+    let mut local = with_failed_build("app", "libfoo.so=1-64");
+    let plan = machine.plan_settled(&Rules::default(), &mut recorded, &mut local);
+    assert_eq!(
+        foreign(&plan, "app").picking.needs,
+        BTreeSet::from(["libfoo".to_owned()])
+    );
+
+    let picks = [("app", "1.0-1"), ("libfoo", "2-1")];
+    let picks = picks.map(|(name, version)| pick_from(&plan, name, version));
+    local.picks = Some(picks.to_vec());
+    let plan = machine.plan_settled(&Rules::default(), &mut recorded, &mut local);
+
+    installs(&plan, "libfoo");
+    assert_eq!(*status(&plan, "app"), Status::Install);
+}
+
 /// It is tried again the next night, then each week, or as soon as the AUR or
-/// what it is built against has something new. What it needs new from the AUR
-/// is not installed meanwhile.
+/// what it is built against has something new or a person picks it. What it
+/// needs new from the AUR is not installed meanwhile.
 #[test]
 fn an_update_that_did_not_build_waits_until_it_may() {
     const SAME: [&str; 5] = ["2-1", "6.0-1", "15.1-1", "1-1", "0"];
@@ -672,6 +693,13 @@ fn an_update_that_did_not_build_waits_until_it_may() {
                 }
             );
             assert!(is_told, "{what}: {reason:?}");
+
+            let picks = [("app", "2-1"), ("helper", "1-1")];
+            let picks = picks.map(|(name, version)| pick_from(&plan, name, version));
+            local.picks = Some(picks.to_vec());
+            let plan = machine.plan_settled(&Rules::default(), &mut recorded, &mut local);
+            let built = plan.foreign_installs().count();
+            assert_eq!(built, 2, "{what}, and picked: {plan:#?}");
         }
     }
 }

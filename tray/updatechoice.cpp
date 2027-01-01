@@ -672,8 +672,15 @@ void UpdateChoice::setUpdates(const QList<Update> &updates, const QList<Combinat
             choice.lines << line;
         }
         choice.lines.removeDuplicates();
+        // It can be picked, to try it again, though it skips no validation.
+        const bool failed = std::ranges::all_of(choice.packages, [](const Update &package) {
+            const QList<QJsonObject> why = reasons(package);
+            return why.isEmpty() || Holds::isFailedBuild(why.first());
+        });
         if (choice.installs) {
             choice.category = Ready;
+        } else if (failed) {
+            choice.category = Blocked;
         } else if (!choice.selectable) {
             const bool asks = std::ranges::any_of(choice.packages, [](const Update &package) {
                 return !providers(package).isEmpty();

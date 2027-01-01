@@ -11,8 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::foreign::Found;
 use crate::plan::{ForeignUpdate, HoldReason, Rebuild};
-use crate::planner::{PackageManager, Pending};
-use crate::sources::Maintainers;
+use crate::planner::{Local, PackageManager, Pending};
 
 /// A build that failed.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -147,13 +146,13 @@ fn needs(program: &ForeignUpdate, update: &ForeignUpdate) -> bool {
 
 /// Has each update `found` wait whose build failed, as the `maintainers` record
 /// has it, with what the same build makes, until it is worth trying again:
-/// once the AUR or a package it is built against has changed, or else for a
-/// while.
+/// once the AUR or a package it is built against has changed, a person picks
+/// it, or else for a while.
 pub(crate) fn hold(
     found: &mut Found,
     pending: &Pending,
     manager: &impl PackageManager,
-    maintainers: &Maintainers,
+    local: &Local,
     now: i64,
 ) {
     let versions = Versions::new(&found.updates, pending, manager);
@@ -169,13 +168,23 @@ pub(crate) fn hold(
         .updates
         .iter()
         .filter_map(|update| {
-            let failed = maintainers.packages.get(&update.name)?.failed.as_ref()?;
+            let failed = local
+                .maintainers
+                .packages
+                .get(&update.name)?
+                .failed
+                .as_ref()?;
             let reason = failed.holds(update, &found.updates, now)?;
             Some((update.base.clone(), reason))
         })
         .collect();
+    let picks = local.picks.iter().flatten();
+    let tried_again = |update: &ForeignUpdate, reason: &HoldReason| {
+        picks.clone().any(|pick| pick.tries_again(update, reason))
+    };
     for (base, reason) in &failing {
-        for update in found.updates.iter().filter(|update| update.base == *base) {
+        let updates = found.updates.iter().filter(|update| update.base == *base);
+        for update in updates.filter(|update| !tried_again(update, reason)) {
             let barred = found.barred.entry(update.name.clone());
             barred.or_insert_with(|| reason.clone());
         }

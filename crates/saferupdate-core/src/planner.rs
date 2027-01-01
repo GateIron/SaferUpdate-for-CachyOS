@@ -360,6 +360,17 @@ pub struct Pick {
     pub provider: Option<String>,
 }
 
+impl Pick {
+    /// Whether it has `update` built again at once though it waits for
+    /// `reason`, as its build failed.
+    pub(crate) fn tries_again(&self, update: &ForeignUpdate, reason: &HoldReason) -> bool {
+        self.name == update.name
+            && self.version == update.version
+            && reason.is_failed_build()
+            && self.reasons.contains(reason)
+    }
+}
+
 /// One of two packages that conflict, which a person chose to remove.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChosenRemoval {
@@ -963,7 +974,8 @@ impl<M: PackageManager> Planning<'_, '_, M> {
 
     /// The other updates each needs, by name. Of several that may have what
     /// one was learned to need, those that install with `recommended`, or all
-    /// of them when none does.
+    /// of them when none does. A library or a kernel needs no program whose build
+    /// for it failed.
     fn needs(&self, recommended: &Settled) -> Needs {
         let mut needs = self.needs_without(&recommended.installs);
         let offers = self.offered();
@@ -988,6 +1000,14 @@ impl<M: PackageManager> Planning<'_, '_, M> {
         }
         for (name, brings) in self.sharing(recommended) {
             needs.entry(name).or_default().insert(brings);
+        }
+        let waits = recommended.held();
+        let failed = waits.iter().filter(|(_, reason)| reason.is_failed_build());
+        let failed: BTreeSet<&String> = failed.map(|(name, _)| name).collect();
+        for (name, needed) in &mut needs {
+            if offers.contains_key(name.as_str()) {
+                needed.retain(|needed| !failed.contains(needed));
+            }
         }
         needs
     }
@@ -1064,7 +1084,9 @@ impl<M: PackageManager> Planning<'_, '_, M> {
         let mut barred = self.found.barred.clone();
         match choice {
             Choice::Recommended | Choice::Trying(_) => {}
-            Choice::Everything { .. } => barred.retain(|_, reason| !reason.may_be_approved()),
+            Choice::Everything { .. } => {
+                barred.retain(|_, r| !r.may_be_approved() && !r.is_failed_build());
+            }
             Choice::Picked { rest, .. } => {
                 let left_out = updates
                     .iter()

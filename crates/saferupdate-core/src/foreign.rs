@@ -228,7 +228,7 @@ pub(crate) fn updates(
     // record written after this plan is whole again.
     local.maintainers.lost = false;
     add_new_dependencies(&mut found, pending, manager, rules, aur, local, &trust);
-    failed_build::hold(&mut found, pending, manager, &local.maintainers, now);
+    failed_build::hold(&mut found, pending, manager, local, now);
     found
 }
 

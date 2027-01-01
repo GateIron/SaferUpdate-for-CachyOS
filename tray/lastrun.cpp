@@ -219,9 +219,12 @@ void LastRun::load(const QString &json)
     const qint64 dismissed = errorsState().readEntry(dismissedKey, qint64(0));
     m_dismissed = m_valid && dismissed == m_started.toSecsSinceEpoch();
     m_errors = m_valid && !m_dismissed ? record.value(u"errors").toVariant().toStringList() : QStringList();
-    // A version before 0.12 did not tell them apart.
-    const QJsonValue faults = record.value(u"faults");
-    m_faults = m_valid && !m_dismissed && faults.isArray() ? faults.toVariant().toStringList() : m_errors;
+    if (const QJsonValue faults = record.value(u"faults"); faults.isArray()) {
+        m_faults = m_errors.isEmpty() ? QStringList() : faults.toVariant().toStringList();
+    } else {
+        // A version before 0.12 did not tell them apart.
+        m_faults = m_outcome == Outcome::Installed ? m_errors : QStringList();
+    }
     m_stopped = m_valid && !m_dismissed ? record.value(u"stopped").toVariant().toStringList() : QStringList();
     m_earlier.clear();
     if (m_valid) {

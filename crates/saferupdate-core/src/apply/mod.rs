@@ -2179,17 +2179,16 @@ impl<'u> Run<'u> {
             Ok(_) => Vec::new(),
             Err(error) => vec![chain(error)],
         };
-        let (mut logged, mut faults, stopped, installing) = {
+        let (mut logged, mut faults, stopped) = {
             let mut shared = lock(&self.shared);
             (
                 std::mem::take(&mut shared.errors),
                 std::mem::take(&mut shared.faults),
                 std::mem::take(&mut shared.stopped),
-                shared.installing,
             )
         };
-        // A build that fails, or a cancel, leaves what installed before whole.
-        if installing && !matches!(result, Ok(_) | Err(Error::Cancelled | Error::Build { .. })) {
+        // The hooks that an install cut short skipped have yet to run.
+        if self.is_unfinished() {
             faults.extend(errors.iter().cloned());
         }
         errors.append(&mut logged);

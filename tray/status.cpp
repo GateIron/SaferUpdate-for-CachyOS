@@ -185,10 +185,9 @@ QStringList Status::problems() const
 
 bool Status::restartWithheld() const
 {
-    return (m_lastRun->restart() && !unanswered(m_lastRun->faults()).isEmpty())
-        || std::ranges::any_of(m_lastRun->earlier(), [this](const LastRun::Failure &failure) {
-               return !unanswered(failure.errors).isEmpty();
-           });
+    return !unanswered(m_lastRun->faults()).isEmpty() || std::ranges::any_of(m_lastRun->earlier(), [this](const LastRun::Failure &failure) {
+        return !unanswered(failure.errors).isEmpty();
+    });
 }
 
 #include "moc_status.cpp"

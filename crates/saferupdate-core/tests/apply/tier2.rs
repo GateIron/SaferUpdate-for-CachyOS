@@ -1423,6 +1423,7 @@ fn a_run_cut_short_whose_package_cannot_be_had_is_finished_once_it_can() {
 
     assert_eq!(refused.outcome, Outcome::Refused, "{refused:#?}");
     let said = refused.errors.join("\n");
+    assert_eq!(refused.faults, Some(refused.errors[..1].to_vec()));
     assert!(said.contains("cannot be finished safely"), "{said}");
     assert!(said.contains("start it from snapshot 7, of "), "{said}");
     assert_finished(&sandbox, &record);

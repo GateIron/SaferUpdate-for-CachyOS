@@ -79,11 +79,11 @@ Kirigami.ScrollablePage {
     function risk(name: string): string {
         switch (name) {
         case "kernels":
-            return KI18n.i18nc("@info", "In a replay of five years, 43 versions later reported to keep computers from starting installed with no wait, and 15 with 14 days.");
+            return KI18n.i18nc("@info", "In a replay of five years, 43 versions later reported to keep computers from starting installed with no wait, and 11 with 14 days.");
         case "foundation":
-            return KI18n.i18nc("@info", "The C library, systemd, mkinitcpio and the bootloaders. In a replay of ten years, 30 versions that turned out to have a problem installed with a wait of 1 day, and 25 with 7 days.");
+            return KI18n.i18nc("@info", "The C library, systemd, mkinitcpio and the bootloaders. In a replay of ten years, 29 versions that turned out to have a problem installed with a wait of 1 day, and 25 with 7 days.");
         case "desktop":
-            return KI18n.i18nc("@info", "KDE, Qt and Mesa. In a replay of ten years, 70 versions that turned out to have a problem installed with a wait of 1 day, and 59 with 7 days.");
+            return KI18n.i18nc("@info", "KDE, Qt and Mesa. In a replay of ten years, 66 versions that turned out to have a problem installed with a wait of 1 day, and 54 with 7 days.");
         case "aur":
             return KI18n.i18nc("@info", "With a shorter wait, malware is more likely to install before it is found and removed.");
         case "security_fixes":

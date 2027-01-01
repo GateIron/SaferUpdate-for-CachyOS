@@ -236,6 +236,7 @@
       "reason": {
         "kind": "on_probation",
         "since": 1797500000,
+        "changed_hands": true,
         "qualifies": 1799400600
       },
       "may_be_picked": true,
@@ -279,6 +280,7 @@
         "kind": "maintainer_changed",
         "from": "original",
         "to": "newcomer",
+        "active_since": 1741770000,
         "qualifies": 1799400600
       },
       "may_be_picked": true,

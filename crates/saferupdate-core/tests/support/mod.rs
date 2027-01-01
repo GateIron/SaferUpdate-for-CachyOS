@@ -21,7 +21,7 @@ use saferupdate_core::rules::Rules;
 use saferupdate_core::sources::{
     Archive, Aur, AurPackage, Downloaded, Flaw, Flaws, Hardware, Issue, KernelFlaw, KnownFlaws,
     KnownReports, News, NewsItem, PackageChange, PciDevice, Release, Releases, Report, Reports,
-    Sources, Tracker, Unavailable,
+    Sources, Tracker, Unavailable, Upkeep,
 };
 use signal_hook::consts::SIGINT;
 use signal_hook::iterator::Signals;
@@ -1037,6 +1037,7 @@ impl RecordedReleases {
 #[derive(Default)]
 pub struct RecordedAur {
     pub packages: Vec<AurPackage>,
+    upkeep: Upkeep,
     down: bool,
     answers_left: Option<usize>,
 }
@@ -1308,11 +1309,18 @@ impl Recorded {
             provides: Vec::new(),
             maintainer: Some(MAINTAINER.to_owned()),
             comaintainers: BTreeSet::new(),
+            first_submitted: 0,
             last_modified: 0,
             out_of_date: None,
             num_votes: 0,
             popularity: 0.0,
         });
+        self
+    }
+
+    /// What the maintainer of each package is known to have done with it.
+    pub fn kept_up(mut self, upkeep: Upkeep) -> Self {
+        self.aur.upkeep = upkeep;
         self
     }
 
@@ -1533,6 +1541,10 @@ impl Aur for RecordedAur {
 
     fn srcinfo(&mut self, base: &str) -> Result<Option<String>, Unavailable> {
         Err(Unavailable::new(base, "not recorded"))
+    }
+
+    fn upkeep(&mut self, _: &AurPackage, _: i64) -> Upkeep {
+        self.upkeep
     }
 }
 

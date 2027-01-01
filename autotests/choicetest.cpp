@@ -185,7 +185,7 @@ private Q_SLOTS:
         // Both a new hand and a library that waits: the first is the worse.
         QVERIFY(row(u"example-app-bin"_s) > row(m_aur));
         const QString why = value(u"example-app-bin"_s, UpdateChoice::DetailRole).toString();
-        QVERIFY2(why.startsWith(u"It is new here or its maintainer changed recently, "), qPrintable(why));
+        QVERIFY2(why.startsWith(u"Its maintainers changed recently, "), qPrintable(why));
         QVERIFY2(why.endsWith(u"<br/>Held as dependent on qt6-base."), qPrintable(why));
     }
 
@@ -502,7 +502,7 @@ private Q_SLOTS:
         };
         load(on(QDate::currentDate().addDays(3)));
         m_updates->toggle(row(u"tool"_s));
-        QCOMPARE(m_updates->aurRisky(), 2);
+        QCOMPARE(m_updates->aurUnproven(), 2);
 
         load(on(QDate::currentDate()));
         m_updates->toggle(row(u"tool"_s));
@@ -522,11 +522,11 @@ private Q_SLOTS:
             });
             m_updates->toggle(row(u"example-codec"_s));
         };
-        for (const QString &kind : {u"flagged"_s, u"maintainer_changed"_s, u"co_maintainers_added"_s, u"orphaned"_s, u"on_probation"_s}) {
+        for (const QString &kind : {u"flagged"_s, u"maintainer_changed"_s, u"co_maintainers_added"_s, u"orphaned"_s}) {
             waitingFor(kind);
             QVERIFY2(m_updates->aurRisky() == 1 && m_updates->aurUnproven() == 0, qPrintable(kind));
         }
-        for (const QString &kind : {u"new_from_aur"_s, u"record_lost"_s}) {
+        for (const QString &kind : {u"new_from_aur"_s, u"record_lost"_s, u"on_probation"_s}) {
             waitingFor(kind);
             QVERIFY2(m_updates->aurRisky() == 0 && m_updates->aurUnproven() == 1, qPrintable(kind));
         }

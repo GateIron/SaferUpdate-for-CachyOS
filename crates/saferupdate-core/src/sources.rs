@@ -187,6 +187,9 @@ pub struct AurPackage {
     /// Its co-maintainers' accounts.
     #[serde(default, rename = "CoMaintainers")]
     pub comaintainers: BTreeSet<String>,
+    /// When it was first submitted, in seconds since the Unix epoch.
+    #[serde(default)]
+    pub first_submitted: i64,
     /// When it last changed, in seconds since the Unix epoch.
     #[serde(default)]
     pub last_modified: i64,
@@ -227,6 +230,21 @@ pub trait Aur {
     ///
     /// When the AUR cannot be read.
     fn srcinfo(&mut self, base: &str) -> Result<Option<String>, Unavailable>;
+
+    /// What the account that maintains `package` has done with it: nothing
+    /// when that cannot be told. Only an account known to the AUR since
+    /// before `settled`, in seconds since the Unix epoch, can be told.
+    fn upkeep(&mut self, package: &AurPackage, settled: i64) -> Upkeep;
+}
+
+/// What the account that maintains a package from the AUR has done with it, as
+/// far as is known.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Upkeep {
+    /// Since when it has made every change, in seconds since the Unix epoch.
+    pub alone_since: Option<i64>,
+    /// When it first made a change, in seconds since the Unix epoch.
+    pub first: Option<i64>,
 }
 
 /// An item in a news feed.
@@ -381,6 +399,10 @@ pub struct Seen {
     /// first needed, new to the machine.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub probation: Option<i64>,
+    /// Whether that probation is since they took it over, and not since it was
+    /// first seen.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub changed_hands: bool,
     /// When the record of who maintained it was found lost, in seconds
     /// since the Unix epoch: it waits from then as after a change of hands.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -400,6 +422,7 @@ impl Seen {
             failed: None,
             changed: None,
             probation: None,
+            changed_hands: false,
             record_lost: None,
         }
     }

@@ -1360,12 +1360,15 @@ impl<'u> Run<'u> {
         let mut maintainers = Maintainers::load(&path);
         for update in base {
             let previous = maintainers.packages.get(&update.name);
-            let probation = maintainers
-                .new
-                .remove(&update.name)
-                .map(|new| new.since)
-                .or_else(|| previous.and_then(|seen| Some(seen.changed.as_ref()?.since)))
-                .or_else(|| previous.and_then(|seen| seen.probation));
+            let (probation, changed_hands) = match (maintainers.new.remove(&update.name), previous)
+            {
+                (Some(new), _) => (Some(new.since), false),
+                (None, Some(seen)) => match &seen.changed {
+                    Some(changed) => (Some(changed.since), true),
+                    None => (seen.probation, seen.changed_hands),
+                },
+                (None, None) => (None, false),
+            };
             maintainers.packages.insert(
                 update.name.clone(),
                 Seen {
@@ -1376,6 +1379,7 @@ impl<'u> Run<'u> {
                     failed: None,
                     changed: None,
                     probation,
+                    changed_hands,
                     record_lost: None,
                 },
             );

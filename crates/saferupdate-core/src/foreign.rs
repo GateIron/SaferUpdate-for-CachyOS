@@ -24,7 +24,7 @@ use crate::plan::{
 };
 use crate::planner::{Kept, Local, Offer, PackageManager, Pending};
 use crate::rules::Rules;
-use crate::sources::{Aur, AurPackage, Maintainers, Seen, Unavailable, Waiting};
+use crate::sources::{Aur, AurPackage, Maintainers, Seen, Unavailable, Upkeep, Waiting};
 use alpm::{Dep, Depend, Version, vercmp};
 use alpm_utils::depends::{satisfies_dep, satisfies_provide};
 use std::cmp::{Ordering, Reverse};
@@ -69,6 +69,21 @@ impl Trust {
 
     fn on_probation(&self, since: i64) -> bool {
         self.now < since.saturating_add(self.probation)
+    }
+
+    /// Whether who maintains the AUR's `answer` has alone made every change to
+    /// it for as long as probation lasts. Which of several accounts pushed
+    /// cannot be told, nor since when each may.
+    fn is_long_kept(&self, answer: &AurPackage, aur: &mut dyn Aur) -> bool {
+        answer.comaintainers.is_empty()
+            && self
+                .upkeep(answer, aur)
+                .alone_since
+                .is_some_and(|since| !self.on_probation(since))
+    }
+
+    fn upkeep(&self, answer: &AurPackage, aur: &mut dyn Aur) -> Upkeep {
+        aur.upkeep(answer, self.now.saturating_sub(self.probation))
     }
 
     /// Why the AUR's `answer`, which waits for `reason` until `qualifies`,
@@ -193,9 +208,10 @@ pub(crate) fn updates(
         // What a kernel lacks already comes last, as nothing waits for it.
         let rebuild = causes.next().or_else(|| kernels.next()).or(missing);
         found.hold_for(kernels.as_slice(), kept);
-        let vetting = vetting(kept, answer, &mut local.maintainers, &trust)
+        let updates = order == Ordering::Greater || rebuild.is_some();
+        let vetting = vetting(kept, answer, &mut local.maintainers, &trust, updates, aur)
             .filter(|reason| !local.approves(&kept.name, &answer.version, reason));
-        if order == Ordering::Greater || rebuild.is_some() {
+        if updates {
             let failed = rebuild.as_ref().and_then(|rebuild| {
                 failed(
                     &local.maintainers.packages[&kept.name],
@@ -207,9 +223,8 @@ pub(crate) fn updates(
             if let Some(reason) = local.unbuildable.clone().or(vetting).or(failed) {
                 found.barred.insert(kept.name.clone(), reason);
             }
-            let change = ForeignChange::Upgrade {
-                from: kept.build.version.clone(),
-            };
+            let from = kept.build.version.clone();
+            let change = ForeignChange::Upgrade { from };
             found.updates.push(ForeignUpdate {
                 also_for: causes.collect(),
                 ..update(rules, answer, change, rebuild)
@@ -721,12 +736,16 @@ fn unmet(
 
 /// Why a build of `kept` from the AUR waits, if it does: no one maintains it,
 /// who does has changed or the record of who did was lost, those who maintain
-/// it are on probation, or, once it has waited, it is flagged.
+/// it are on probation, or, once it has waited, it is flagged. What they did
+/// before, which `aur` is asked only for one that `updates`, ends the probation
+/// of a package only first seen lately, and no wait after a change of hands.
 fn vetting(
     kept: &Kept,
     answer: &AurPackage,
     maintainers: &mut Maintainers,
     trust: &Trust,
+    updates: bool,
+    aur: &mut dyn Aur,
 ) -> Option<HoldReason> {
     let lost = maintainers.lost;
     let seen = maintainers
@@ -734,8 +753,10 @@ fn vetting(
         .entry(kept.name.clone())
         .or_insert_with(|| first_seen(answer, &kept.build.version, lost, trust.now));
     if seen.version != kept.build.version {
+        let changes_hands = seen.probation.is_some() && changed(seen, answer, trust.now).is_some();
         *seen = Seen {
             probation: seen.probation,
+            changed_hands: seen.changed_hands || changes_hands,
             ..Seen::of(answer, &kept.build.version)
         };
     }
@@ -743,9 +764,16 @@ fn vetting(
     let qualifies = trust.qualifies(waiting.since, answer);
     if let Some(reason) = changed(seen, answer, qualifies) {
         seen.changed = Some(waiting);
-        return trust.waits(reason, qualifies, answer);
+        let mut reason = trust.waits(reason, qualifies, answer);
+        if let Some(HoldReason::MaintainerChanged { active_since, .. }) = &mut reason
+            && updates
+        {
+            *active_since = trust.upkeep(answer, aur).first;
+        }
+        return reason;
     }
-    seen.changed = None;
+    // Who had it for a while may have pushed under the name of who has it back.
+    seen.changed_hands |= seen.changed.take().is_some();
     if let Some(lost) = seen.record_lost {
         let qualifies = trust.qualifies(lost.min(trust.now), answer);
         if let Some(reason) = trust.waits(HoldReason::RecordLost { qualifies }, qualifies, answer) {
@@ -759,12 +787,19 @@ fn vetting(
         .probation
         .map(|since| since.min(trust.now))
         .filter(|&since| trust.on_probation(since))?;
+    let changed_hands = seen.changed_hands;
     let qualifies = answer.last_modified.saturating_add(trust.wait);
-    trust.waits(
-        HoldReason::OnProbation { since, qualifies },
+    let reason = HoldReason::OnProbation {
+        since,
+        changed_hands,
         qualifies,
-        answer,
-    )
+    };
+    let reason = trust.waits(reason, qualifies, answer)?;
+    if updates && !changed_hands && trust.is_long_kept(answer, aur) {
+        seen.probation = None;
+        return None;
+    }
+    Some(reason)
 }
 
 /// The record of a package not recorded before: on probation from `now`, and,
@@ -789,6 +824,7 @@ fn changed(seen: &Seen, answer: &AurPackage, qualifies: i64) -> Option<HoldReaso
         return Some(HoldReason::MaintainerChanged {
             from: seen.maintainer.clone(),
             to: now.clone(),
+            active_since: None,
             qualifies,
         });
     }

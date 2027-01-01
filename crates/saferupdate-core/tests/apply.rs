@@ -2161,6 +2161,14 @@ fn an_update_from_the_aur_builds_as_its_account_after_the_rest() {
         "2-1",
         "test \"$(id -un)\" = saferupdate-build",
     );
+    let since = days_ago(20);
+    let maintainers = sandbox.target.maintainers();
+    fs::create_dir_all(maintainers.parent().unwrap()).unwrap();
+    fs::write(
+        &maintainers,
+        format!(r#"{{"packages": {{"app": {{"maintainer": "before", "version": "1-1", "changed": {{"maintainer": "{MAINTAINER}", "since": {since}}}}}}}}}"#),
+    )
+    .unwrap();
 
     let record = update(&sandbox, &rules).run(recorded.sources());
 
@@ -2182,6 +2190,14 @@ fn an_update_from_the_aur_builds_as_its_account_after_the_rest() {
     assert_eq!(
         seen.packages["app"].version, "2-1",
         "seen with what was built"
+    );
+    assert_eq!(
+        (
+            seen.packages["app"].probation,
+            seen.packages["app"].changed_hands
+        ),
+        (Some(since), true),
+        "on probation from when it changed hands"
     );
     // What changed in the build is kept for a person to review.
     assert_eq!(record.reviews.len(), 1, "{record:#?}");

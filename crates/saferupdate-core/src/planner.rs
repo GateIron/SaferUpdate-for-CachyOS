@@ -384,6 +384,21 @@ impl Local {
                     HoldReason::InTheWay { removes: shown },
                     HoldReason::InTheWay { removes: removed },
                 ) => removed.iter().all(|package| shown.contains(package)),
+                // What the new one did before may be told of it only later.
+                (
+                    HoldReason::MaintainerChanged {
+                        from: shown_from,
+                        to: shown_to,
+                        qualifies: shown_until,
+                        ..
+                    },
+                    HoldReason::MaintainerChanged {
+                        from,
+                        to,
+                        qualifies,
+                        ..
+                    },
+                ) => (shown_from, shown_to, shown_until) == (from, to, qualifies),
                 (shown, reason) => shown == reason,
             })
     }
@@ -2816,6 +2831,10 @@ mod tests {
 
         fn srcinfo(&mut self, base: &str) -> Result<Option<String>, Unavailable> {
             Err(Unavailable::new(base, "silent"))
+        }
+
+        fn upkeep(&mut self, _: &AurPackage, _: i64) -> crate::sources::Upkeep {
+            crate::sources::Upkeep::default()
         }
     }
 

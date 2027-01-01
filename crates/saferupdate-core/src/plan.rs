@@ -1038,6 +1038,10 @@ pub enum HoldReason {
         from: Option<String>,
         /// The one now.
         to: String,
+        /// Since when the one now has made changes to it, in seconds since the
+        /// Unix epoch, when that is known.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        active_since: Option<i64>,
         /// When it may install, in seconds since the Unix epoch.
         qualifies: i64,
     },
@@ -1080,6 +1084,10 @@ pub enum HoldReason {
     OnProbation {
         /// Since when, in seconds since the Unix epoch.
         since: i64,
+        /// Whether that is since it changed hands, and not since it was first
+        /// seen.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        changed_hands: bool,
         /// When it may install, in seconds since the Unix epoch.
         qualifies: i64,
     },
@@ -1388,25 +1396,21 @@ impl fmt::Display for HoldReason {
                  the {instead} driver instead."
             ),
             Self::MaintainerChanged {
-                from: Some(from),
+                from,
                 to,
+                active_since,
                 qualifies,
-            } => write!(
-                f,
-                "Its maintainer has changed from {from} to {to}, which is a recurring malware \
-                 risk factor. {}",
-                Validating(*qualifies)
-            ),
-            Self::MaintainerChanged {
-                from: None,
-                to,
-                qualifies,
-            } => write!(
-                f,
-                "Its maintainer has changed to {to}, which is a recurring malware \
-                 risk factor. {}",
-                Validating(*qualifies)
-            ),
+            } => {
+                write!(f, "Its maintainer has changed ")?;
+                if let Some(from) = from {
+                    write!(f, "from {from} ")?;
+                }
+                write!(f, "to {to}, which is a recurring malware risk factor. ")?;
+                if let Some(since) = active_since {
+                    write!(f, "{to} has made changes to it since {}. ", Day(*since))?;
+                }
+                write!(f, "{}", Validating(*qualifies))
+            }
             Self::CoMaintainersAdded { names, qualifies } => write!(
                 f,
                 "It has new co-maintainers ({}), which is a recurring malware risk factor. {}",
@@ -1443,10 +1447,21 @@ impl fmt::Display for HoldReason {
                  malware risk factor. {}",
                 Validating(*qualifies)
             ),
-            Self::OnProbation { qualifies, .. } => write!(
+            Self::OnProbation {
+                changed_hands: true,
+                qualifies,
+                ..
+            } => write!(
                 f,
-                "It is new here or its maintainer changed recently, which are recurring malware \
-                 risk factors. {}",
+                "Its maintainers changed recently, which is a recurring malware risk factor. {}",
+                Validating(*qualifies)
+            ),
+            Self::OnProbation {
+                since, qualifies, ..
+            } => write!(
+                f,
+                "SaferUpdate first saw it on {}. {}",
+                Day(*since),
                 Validating(*qualifies)
             ),
             Self::Flagged { .. } => write!(
@@ -1575,6 +1590,15 @@ struct Moment(i64);
 impl fmt::Display for Moment {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         local(f, self.0.saturating_add(59), "%Y-%m-%d %H:%M")
+    }
+}
+
+/// The day of a moment in seconds since the Unix epoch, in local time.
+struct Day(i64);
+
+impl fmt::Display for Day {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        local(f, self.0, "%Y-%m-%d")
     }
 }
 

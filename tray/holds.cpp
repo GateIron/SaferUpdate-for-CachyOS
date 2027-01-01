@@ -29,6 +29,11 @@ QString endTime(const QJsonObject &reason, QStringView field = u"qualifies")
     return QLocale().toString(end(reason, field).addSecs(59), QLocale::ShortFormat);
 }
 
+QString day(const QJsonObject &reason, QStringView field)
+{
+    return QLocale().toString(end(reason, field).date(), QLocale::ShortFormat);
+}
+
 // Escaped, for a sentence shown as rich text.
 QString text(const QJsonObject &reason, QStringView field)
 {
@@ -123,13 +128,25 @@ QString untrusted(const QJsonObject &reason)
     }
     QString what;
     if (kind == u"maintainer_changed") {
-        what = i18nc("@info why a package waits", "Its maintainer has changed, which is a recurring malware risk factor.");
+        const QString from = text(reason, u"from");
+        const QString to = text(reason, u"to");
+        what = from.isEmpty()
+            ? i18nc("@info why a package waits; %1 is a person's account", "Its maintainer has changed to %1, which is a recurring malware risk factor.", to)
+            : i18nc("@info why a package waits; %1 and %2 are people's accounts",
+                    "Its maintainer has changed from %1 to %2, which is a recurring malware risk factor.",
+                    from,
+                    to);
+        if (reason.contains(u"active_since")) {
+            what = note(what, i18nc("@info %1 is a person's account, %2 a date", "%1 has made changes to it since %2.", to, day(reason, u"active_since")));
+        }
     } else if (kind == u"co_maintainers_added") {
         what = i18nc("@info why a package waits", "It has new co-maintainers, which is a recurring malware risk factor.");
     } else if (kind == u"orphaned") {
         what = i18nc("@info why a package waits", "It has no maintainer, which is a recurring malware risk factor.");
     } else if (kind == u"on_probation") {
-        what = i18nc("@info why a package waits", "It is new here or its maintainer changed recently, which are recurring malware risk factors.");
+        what = reason.value(u"changed_hands").toBool()
+            ? i18nc("@info why a package waits", "Its maintainers changed recently, which is a recurring malware risk factor.")
+            : i18nc("@info why a package waits; %1 is a date", "SaferUpdate first saw it on %1.", day(reason, u"since"));
     } else if (kind == u"record_lost") {
         what = i18nc("@info why a package waits", "Its maintainer history could not be read, so we cannot rule out a recurring malware risk factor.");
     } else {
@@ -208,8 +225,8 @@ Holds::Breakdown Holds::breakDown(const QList<Held> &held)
 
 bool Holds::isRiskFactor(const QJsonObject &reason)
 {
-    static const QSet<QString> factors{u"flagged"_s, u"maintainer_changed"_s, u"co_maintainers_added"_s, u"orphaned"_s, u"on_probation"_s};
-    return factors.contains(kind(reason));
+    static const QSet<QString> factors{u"flagged"_s, u"maintainer_changed"_s, u"co_maintainers_added"_s, u"orphaned"_s};
+    return factors.contains(kind(reason)) || reason.value(u"changed_hands").toBool();
 }
 
 Holds::Concern Holds::concern(const QJsonObject &reason, const QHash<QString, QJsonObject> &why)

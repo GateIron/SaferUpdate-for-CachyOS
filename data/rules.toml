@@ -443,12 +443,16 @@ phrases = ["reinstall", "remove"]
 # For probation_days from the change, or from when the package was first seen,
 # each new build waits wait_days from when it was pushed: an account that took
 # a package over could otherwise wait out the first wait and push its payload
-# after. Should the record of maintainers be unreadable, each package waits
-# afresh. A person may install one sooner, with an administrator's password;
-# Skip Wait does not.
+# after. That ends early for a package only first seen lately, not one whose
+# maintainers changed, when `mirror`, which records when each push reached it,
+# shows its one maintainer making every change for probation_days or more.
+# Should the record of maintainers be unreadable, each package waits afresh. A
+# person may install one sooner, with an administrator's password; Skip Wait
+# does not.
 [aur]
 rpc = "https://aur.archlinux.org/rpc/v5"
 git = "https://aur.archlinux.org"
+mirror = "archlinux/aur"
 build_timeout_minutes = 60
 builds_timeout_minutes = 240
 build_memory_mib = 8192

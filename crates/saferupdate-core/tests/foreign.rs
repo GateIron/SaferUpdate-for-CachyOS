@@ -15,7 +15,7 @@ use saferupdate_core::plan::{
 use saferupdate_core::planner::Local;
 use saferupdate_core::record::Held;
 use saferupdate_core::rules::Rules;
-use saferupdate_core::sources::{FailedBuild, Seen, Waiting};
+use saferupdate_core::sources::{FailedBuild, Seen, Upkeep, Waiting};
 use std::collections::BTreeSet;
 use support::shown::pick_from;
 use support::{
@@ -882,6 +882,7 @@ fn a_rebuild_that_did_not_cure_it_is_not_tried_again() {
             failed: None,
             changed: None,
             probation: None,
+            changed_hands: false,
             record_lost: None,
         },
     );
@@ -1413,6 +1414,7 @@ fn seen(maintainer: Option<&str>, version: &str) -> Local {
             failed: None,
             changed: None,
             probation: None,
+            changed_hands: false,
             record_lost: None,
         },
     );
@@ -1448,6 +1450,7 @@ fn a_package_first_seen_is_on_probation_so_a_build_pushed_lately_waits() {
         *waits(&plan, "tool"),
         HoldReason::OnProbation {
             since: CREATED,
+            changed_hands: false,
             qualifies: pushed + 14 * 86_400,
         }
     );
@@ -1514,6 +1517,7 @@ fn a_wait_said_to_start_later_starts_now() {
         *waits(&probation, "tool"),
         HoldReason::OnProbation {
             since: CREATED,
+            changed_hands: false,
             qualifies: pushed + 14 * 86_400,
         }
     );
@@ -1550,6 +1554,7 @@ fn a_new_maintainer_since_the_version_installed_holds_the_update() {
         HoldReason::MaintainerChanged {
             from: Some("before".to_owned()),
             to: MAINTAINER.to_owned(),
+            active_since: None,
             qualifies: WAITED,
         }
     );
@@ -1599,6 +1604,7 @@ fn changing_hands_again_starts_the_wait_afresh() {
         HoldReason::MaintainerChanged {
             from: Some("before".to_owned()),
             to: "someone-else".to_owned(),
+            active_since: None,
             qualifies: WAITED + 14 * 86_400,
         }
     );
@@ -1706,14 +1712,94 @@ fn on_probation_each_new_build_waits_from_when_it_was_pushed() {
         *reason,
         HoldReason::OnProbation {
             since,
+            changed_hands: false,
             qualifies: pushed + 14 * 86_400,
         }
     );
-    assert_eq!(
-        reason.to_string(),
-        "It is new here or its maintainer changed recently, which are recurring malware risk \
-             factors. It has been validated, and installs automatically with the next update."
-    );
+}
+
+/// What its maintainer did before counts for a package first seen lately, and
+/// for none that changed hands.
+#[test]
+fn a_maintainer_s_own_history_ends_only_the_probation_of_a_package_first_seen() {
+    let days_alone = |days: i64| Upkeep {
+        alone_since: Some(CREATED - days * 86_400),
+        first: Some(CREATED - days * 86_400),
+    };
+    let first_seen = || on_probation(CREATED - 86_400);
+    let taken_over = || {
+        let mut local = first_seen();
+        let seen = local.maintainers.packages.get_mut("tool").unwrap();
+        seen.changed_hands = true;
+        local
+    };
+    // Installed by hand while it waited as it had changed hands.
+    let installed_since = || {
+        let mut local = first_seen();
+        let seen = local.maintainers.packages.get_mut("tool").unwrap();
+        seen.maintainer = Some("before".to_owned());
+        seen.version = "0-1".to_owned();
+        local
+    };
+    let handed_back = || {
+        let mut local = first_seen();
+        let seen = local.maintainers.packages.get_mut("tool").unwrap();
+        seen.changed = Some(Waiting {
+            maintainer: Some("someone-else".to_owned()),
+            comaintainers: BTreeSet::new(),
+            since: CREATED - 86_400,
+        });
+        local
+    };
+    let update = || tool_update().pushed("tool", CREATED - 86_400);
+    let cases = [
+        ("90 days", first_seen(), days_alone(90), update(), true),
+        ("89 days", first_seen(), days_alone(89), update(), false),
+        ("unknown", first_seen(), Upkeep::default(), update(), false),
+        (
+            "others may push",
+            first_seen(),
+            days_alone(900),
+            update().comaintained_by("tool", &["helper"]),
+            false,
+        ),
+        ("taken over", taken_over(), days_alone(900), update(), false),
+        (
+            "installed since",
+            installed_since(),
+            days_alone(900),
+            update(),
+            false,
+        ),
+        (
+            "handed back",
+            handed_back(),
+            days_alone(900),
+            update(),
+            false,
+        ),
+        (
+            "changes hands",
+            seen(Some("before"), "1-1"),
+            days_alone(900),
+            update(),
+            false,
+        ),
+    ];
+    for (case, mut local, upkeep, recorded, installs) in cases {
+        if case == "others may push" {
+            let seen = local.maintainers.packages.get_mut("tool").unwrap();
+            seen.comaintainers = BTreeSet::from(["helper".to_owned()]);
+        }
+        let plan = tool_machine().plan_settled(
+            &Rules::default(),
+            &mut recorded.kept_up(upkeep),
+            &mut local,
+        );
+
+        let status = status(&plan, "tool");
+        assert_eq!(*status == Status::Install, installs, "{case}: {status:?}");
+    }
 }
 
 #[test]
@@ -1751,6 +1837,7 @@ fn an_approved_maintainer_change_installs() {
         reason: HoldReason::MaintainerChanged {
             from: Some("before".to_owned()),
             to: MAINTAINER.to_owned(),
+            active_since: None,
             qualifies: WAITED,
         },
     }];
@@ -1783,6 +1870,7 @@ fn an_orphaned_package_adopted_since_holds_its_update() {
         HoldReason::MaintainerChanged {
             from: None,
             to: MAINTAINER.to_owned(),
+            active_since: None,
             qualifies: WAITED,
         }
     );
@@ -1871,6 +1959,7 @@ fn a_package_no_longer_installed_leaves_the_record() {
             failed: None,
             changed: None,
             probation: None,
+            changed_hands: false,
             record_lost: None,
         },
     );

@@ -704,6 +704,14 @@
           "description": "Its maintainer in the AUR is not the one seen when the version installed was: the new one's build waits, as AUR malware has come by adoption.",
           "type": "object",
           "properties": {
+            "active_since": {
+              "description": "Since when the one now has made changes to it, in seconds since the Unix epoch, when that is known.",
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int64"
+            },
             "from": {
               "description": "The one seen before, or none when it was orphaned.",
               "type": [
@@ -836,6 +844,10 @@
           "description": "Those who maintain it in the AUR took it over, it was first needed, or SaferUpdate first saw it, not long ago, so each new build of it waits as the first did.",
           "type": "object",
           "properties": {
+            "changed_hands": {
+              "description": "Whether that is since it changed hands, and not since it was first seen.",
+              "type": "boolean"
+            },
             "kind": {
               "type": "string",
               "const": "on_probation"

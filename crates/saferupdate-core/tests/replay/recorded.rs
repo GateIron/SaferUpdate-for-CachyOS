@@ -11,6 +11,7 @@ use saferupdate_core::planner::Relations;
 use saferupdate_core::sources::{
     Archive, Aur, AurPackage, Downloaded, Flaws, Hardware, Issue, KnownFlaws, KnownReports, News,
     NewsItem, PackageChange, PciDevice, Release, Releases, Report, Reports, Tracker, Unavailable,
+    Upkeep,
 };
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -158,6 +159,10 @@ impl Aur for Nothing {
 
     fn srcinfo(&mut self, base: &str) -> Result<Option<String>, Unavailable> {
         Err(Unavailable::new(base, "not replayed"))
+    }
+
+    fn upkeep(&mut self, _: &AurPackage, _: i64) -> Upkeep {
+        Upkeep::default()
     }
 }
 

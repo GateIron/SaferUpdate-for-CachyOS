@@ -99,6 +99,8 @@ struct Aur {
     rpc: values::HttpsUrl,
     /// Each package's build is cloned from `<git>/<base>.git`.
     git: values::HttpsUrl,
+    /// Its mirror on GitHub, which records when each push reached it.
+    mirror: values::GitHubRepository,
     /// For one package's build.
     build_timeout_minutes: u64,
     /// For all of a run's builds together.
@@ -448,6 +450,10 @@ impl Rules {
 
     pub(crate) fn aur_git(&self) -> &str {
         &self.aur.git
+    }
+
+    pub(crate) fn aur_mirror(&self) -> &str {
+        &self.aur.mirror
     }
 
     pub(crate) fn build_limits(&self) -> BuildLimits {

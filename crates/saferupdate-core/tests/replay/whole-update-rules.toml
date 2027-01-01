@@ -94,6 +94,7 @@ pages = []
 [aur]
 rpc = "https://aur.archlinux.org/rpc/v5"
 git = "https://aur.archlinux.org"
+mirror = "archlinux/aur"
 build_timeout_minutes = 60
 builds_timeout_minutes = 240
 build_memory_mib = 8192

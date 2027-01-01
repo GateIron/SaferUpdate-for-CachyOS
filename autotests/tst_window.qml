@@ -215,7 +215,7 @@ TestCase {
                              "A significant update that impacts many programs. Held for safety validation until ",
                              "Blocked because this driver no longer supports your graphics card, which needs the nvidia-dkms-580xx driver instead.",
                              "SaferUpdate cannot proceed due to one or more missing components.",
-                             "Its maintainer has changed, which is a recurring malware risk factor. ",
+                             "Its maintainer has changed from original to newcomer, which is a recurring malware risk factor. ",
                              "A dependency of example-helper. To be installed automatically with the next update.",
                              "Blocked because we could not verify the publisher."]) {
             verify(reasons.some(reason => reason.startsWith(start)), start);

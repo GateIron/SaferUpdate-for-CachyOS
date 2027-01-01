@@ -6,9 +6,11 @@
 
 mod flaws;
 pub(crate) mod reports;
+mod upkeep;
 
 use flaws::FlawLists;
 use reports::ProblemReports;
+use upkeep::Mirror;
 
 use crate::hardware::Sysfs;
 use crate::plan::ArchivedBuild;
@@ -16,7 +18,7 @@ use crate::planner::Relations;
 use crate::rules::Rules;
 use crate::sources::{
     Archive, Aur, AurPackage, Downloaded, Issue, News, NewsItem, Release, Releases, Sources,
-    Tracker, Unavailable,
+    Tracker, Unavailable, Upkeep,
 };
 use curl::easy::{Easy, List};
 use jiff::Timestamp;
@@ -126,6 +128,7 @@ impl Web {
                     timeout: SRCINFO_TIMEOUT,
                     ..Http::default()
                 },
+                mirror: Mirror::new(rules),
                 failed: None,
             },
             news: Feeds {
@@ -165,12 +168,14 @@ impl Web {
     }
 
     /// Keeps in `dir`, between runs, the tracker's pages, the reports, the
-    /// flaws, the news items' pages and the releases downloaded.
+    /// flaws, what the AUR's maintainers did, the news items' pages and the
+    /// releases downloaded.
     #[must_use]
     pub fn keeping_in(mut self, dir: &Path) -> Self {
         self.tracker.kept = Some(dir.join("tracker.json"));
         self.reports.keep_in(dir);
         self.flaws.keep_in(dir);
+        self.aur.mirror.keep_in(dir);
         self.news.kept = Some(dir.join("news-pages.json"));
         self.releases.kept = Some(dir.join("gateiron"));
         self
@@ -509,6 +514,7 @@ struct AurRpc {
     web: String,
     pages: Http,
     http: Http,
+    mirror: Mirror,
     /// Why it could not be read, the last time it could not.
     failed: Option<Unavailable>,
 }
@@ -585,6 +591,10 @@ impl Aur for AurRpc {
             Err(Failure::NotFound) => Ok(None),
             Err(failure) => Err(failure.at(&url)),
         }
+    }
+
+    fn upkeep(&mut self, package: &AurPackage, settled: i64) -> Upkeep {
+        self.mirror.upkeep(package, settled)
     }
 }
 

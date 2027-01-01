@@ -60,6 +60,11 @@ Status::Kind Status::kind() const
     if (failed && !(m_plan->valid() && m_plan->created() > m_lastRun->finished().addSecs(followUpCheck))) {
         return Kind::Problem;
     }
+    // A restart is not offered over what it may need, until a person dismisses
+    // that.
+    if (installedWithErrors() && restartNeeded()) {
+        return Kind::Problem;
+    }
     if (restartNeeded()) {
         return Kind::RestartNeeded;
     }
@@ -110,10 +115,18 @@ QString Status::summary() const
         if (!m_client->settingsProblem().isEmpty()) {
             return i18nc("@info:status", "Updates are paused: invalid settings");
         }
+        if (installedWithErrors()) {
+            return i18nc("@info:status", "The last update had problems");
+        }
         return m_lastRun->outcome() == LastRun::Outcome::Refused ? i18nc("@info:status", "The last update was refused")
                                                                  : i18nc("@info:status", "The last update failed");
     }
     return {};
+}
+
+bool Status::installedWithErrors() const
+{
+    return m_lastRun->valid() && m_lastRun->outcome() == LastRun::Outcome::Installed && !m_lastRun->errors().isEmpty();
 }
 
 bool Status::restartNeeded() const

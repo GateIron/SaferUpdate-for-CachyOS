@@ -323,6 +323,17 @@ private Q_SLOTS:
         QVERIFY(shown.actions.contains(u"Restart"_s));
     }
 
+    void whatFailedInAnUpdateComesBeforeTheRestart()
+    {
+        m_mock->setRestartNeeded(true);
+        m_mock->setLastRunJustFinished(u"installed-with-errors.last-run.json"_s);
+        QTRY_COMPARE(m_notifications->shown.size(), 1);
+        const Shown shown = m_notifications->shown.first();
+        QCOMPARE(shown.summary, u"Updates Installed, with Problems"_s);
+        QVERIFY(shown.body.contains(u"mkinitcpio"_s));
+        QVERIFY(!shown.actions.contains(u"Restart"_s));
+    }
+
     void aFailedUpdateIsAProblem()
     {
         m_mock->setLastRunJustFinished(u"failed.last-run.json"_s);

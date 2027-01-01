@@ -126,7 +126,7 @@ ColumnLayout {
     Kirigami.InlineMessage {
         objectName: "restartMessage"
         Layout.fillWidth: true
-        visible: section.status.restartNeeded
+        visible: section.status.restartNeeded && !(section.lastRun.outcome === LastRun.Installed && section.lastRun.errors.length > 0)
         type: Kirigami.MessageType.Information
         text: KI18n.i18nc("@info", "Restart the computer to finish installing the updates.")
         actions: Kirigami.Action {

@@ -748,6 +748,17 @@ TestCase {
         verify(item("lastRunSentence").text.indexOf("12 updates") >= 0);
     }
 
+    function test_restartIsNotOfferedOverWhatFailed() {
+        waitForLastRun("installed-with-errors.last-run.json");
+        mock.setRestartNeeded(true);
+        tryCompare(backend.status, "kind", Status.Problem);
+        compare(backend.status.summary, "The last update had problems");
+        verify(!item("restartMessage").visible);
+        item("runErrors").actions[0].trigger();
+        tryCompare(item("restartMessage"), "visible", true);
+        compare(backend.status.kind, Status.RestartNeeded);
+    }
+
     function test_programsToRestart() {
         const message = item("outdatedMessage");
         verify(!message.visible);

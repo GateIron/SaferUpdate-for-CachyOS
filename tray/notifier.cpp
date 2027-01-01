@@ -60,6 +60,14 @@ void Notifier::onLastRunChanged()
     const int removed = run->removals()->rowCount();
     switch (run->outcome()) {
     case LastRun::Outcome::Installed:
+        // What failed may be what the next start needs.
+        if (!run->errors().isEmpty()) {
+            KNotification *notification =
+                notify(u"problem"_s, i18nc("@title notification", "Updates Installed, with Problems"), run->errors().join(u'\n'), u"update-high"_s);
+            offerOpen(notification);
+            replace(m_problem, notification);
+            break;
+        }
         if (installed == 0 && removed > 0) {
             notify(u"installed"_s,
                    i18nc("@title notification", "Removed"),

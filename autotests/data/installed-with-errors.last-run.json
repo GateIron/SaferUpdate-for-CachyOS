@@ -1,0 +1,37 @@
+{
+  "format_version": 1,
+  "started": 1798196405,
+  "finished": 1798196817,
+  "outcome": "installed",
+  "installed": [
+    {
+      "name": "alsa-lib",
+      "from": "1.0-1",
+      "version": "1.0-2"
+    },
+    {
+      "name": "bash",
+      "from": "1.0-1",
+      "version": "1.0-2"
+    },
+    {
+      "name": "binutils",
+      "from": "1.0-1",
+      "version": "1.0-2"
+    }
+  ],
+  "removed": [],
+  "archived": [],
+  "held": [],
+  "errors": [
+    "90-mkinitcpio-install.hook: command failed to execute correctly"
+  ],
+  "restart": true,
+  "reviews": [
+    {
+      "name": "example-tool",
+      "version": "1.4-1",
+      "changes": "/var/lib/saferupdate/aur/example-tool/1.4-1.diff"
+    }
+  ]
+}

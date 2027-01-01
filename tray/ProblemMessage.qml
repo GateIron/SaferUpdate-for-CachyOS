@@ -12,21 +12,6 @@ Kirigami.InlineMessage {
     required property LastRun lastRun
     required property list<string> problems
 
-    function heading(): string {
-        switch (lastRun.outcome) {
-        case LastRun.Failed:
-            return KI18n.i18nc("@info %1 is when, such as 2027/01/01 at 03:05 AM", "The update on %1 failed:", lastRun.when);
-        case LastRun.Refused:
-            return KI18n.i18nc("@info %1 is when, such as 2027/01/01 at 03:05 AM", "The update on %1 was refused:", lastRun.when);
-        case LastRun.Installed:
-            return KI18n.i18nc("@info %1 is when, such as 2027/01/01 at 03:05 AM", "The update on %1 had problems:", lastRun.when);
-        case LastRun.NothingToInstall:
-            return KI18n.i18nc("@info", "An earlier update had problems:");
-        default:
-            return "";
-        }
-    }
-
     type: {
         switch (lastRun.outcome) {
         case LastRun.Cancelled:
@@ -37,7 +22,7 @@ Kirigami.InlineMessage {
             return Kirigami.MessageType.Error;
         }
     }
-    text: [heading(), ...problems].filter(line => line !== "").join("\n")
+    text: problems.join("\n")
     // The message's own close button would leave it hidden for the next run.
     actions: Kirigami.Action {
         text: KI18n.i18nc("@action:button", "Dismiss")

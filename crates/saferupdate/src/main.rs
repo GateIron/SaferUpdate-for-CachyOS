@@ -690,6 +690,9 @@ fn record_text(record: &LastRun) -> String {
         }
     }
     lines.extend(record.errors.iter().cloned());
+    lines.extend(record.stopped.iter().map(|unit| {
+        format!("{unit} stopped while its files were replaced, and could not be started again.")
+    }));
     for review in &record.reviews {
         lines.push(format!(
             "What changed in the build of {} {} is kept for you to review: {}",

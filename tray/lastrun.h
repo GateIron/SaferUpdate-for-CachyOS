@@ -31,7 +31,6 @@ class LastRun : public QObject
     // The builds from the AUR it installed, each with the file of what
     // changed in it, for a person to review.
     Q_PROPERTY(PackageList *reviews READ reviews CONSTANT)
-    Q_PROPERTY(bool failedBeforeRestart READ failedBeforeRestart NOTIFY changed)
 
 public:
     enum class Outcome {
@@ -61,10 +60,18 @@ public:
     PackageList *removals() const;
     PackageList *reviews() const;
     // Why it stopped, was refused or failed, for a person to read, until
-    // dismissed: the newest on each package or hook.
+    // dismissed.
     QStringList errors() const;
-    // Whether what failed may be what the next start needs, until dismissed.
-    bool failedBeforeRestart() const;
+    // The services it stopped and could not start again, until dismissed.
+    QStringList stopped() const;
+    struct Failure {
+        QDateTime started;
+        QStringList errors;
+    };
+    // What failed in the runs before it that the computer has not restarted
+    // since, from the newest, until dismissed: on each package or hook, only
+    // what the last run with it said.
+    QList<Failure> earlier() const;
     bool dismissed() const;
     Q_INVOKABLE void dismissErrors();
 
@@ -77,7 +84,6 @@ Q_SIGNALS:
 private:
     bool m_valid = false;
     bool m_dismissed = false;
-    bool m_earlier = false;
     Outcome m_outcome = Outcome::NothingToInstall;
     QDateTime m_started;
     QDateTime m_finished;
@@ -89,4 +95,6 @@ private:
     PackageList *m_removals;
     PackageList *m_reviews;
     QStringList m_errors;
+    QStringList m_stopped;
+    QList<Failure> m_earlier;
 };

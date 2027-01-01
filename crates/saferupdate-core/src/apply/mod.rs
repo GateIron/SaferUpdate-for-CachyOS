@@ -1928,11 +1928,7 @@ impl<'u> Run<'u> {
             )));
         }
         if committed.is_ok() {
-            for unit in running.start_again() {
-                self.tell(format!(
-                    "{unit} stopped while its files were replaced, and could not be started again."
-                ));
-            }
+            lock(&self.shared).stopped.extend(running.start_again());
         }
         committed
     }
@@ -2216,6 +2212,7 @@ impl<'u> Run<'u> {
             held,
             archived,
             errors,
+            stopped: std::mem::take(&mut lock(&self.shared).stopped),
             restart,
             reviews: self.reviews.clone(),
             earlier: Vec::new(),

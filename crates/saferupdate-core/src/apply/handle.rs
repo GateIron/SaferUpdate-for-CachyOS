@@ -41,6 +41,8 @@ pub(super) struct Shared {
     /// What the run's record gives as errors: those libalpm logged, and what
     /// else a person is told.
     pub(super) errors: Vec<String>,
+    /// The services that could not be started again.
+    pub(super) stopped: Vec<String>,
 }
 
 impl Shared {
@@ -53,6 +55,7 @@ impl Shared {
             changing: None,
             subject: None,
             errors: Vec::new(),
+            stopped: Vec::new(),
         }))
     }
 

@@ -29,7 +29,7 @@ run_rust() {
 run_window() {
     locale=$1
     shift
-    LC_ALL=$locale ctest --test-dir "${BUILD_DIR:-build}" -j "$(nproc)" --output-on-failure --no-tests=ignore "$@"
+    LC_ALL=$locale ctest --test-dir "${BUILD_DIR:-build}" -j "$(nproc)" --output-on-failure --no-tests=error "$@"
 }
 
 for tier; do
@@ -45,7 +45,7 @@ for tier; do
         ;;
     3)
         run_rust tier3::
-        run_window en_US.UTF-8 -L tier3
+        run_window en_US.UTF-8 -L tier3 --no-tests=ignore
         ;;
     *)
         echo "there is no tier $tier: 1, 2 or 3" >&2

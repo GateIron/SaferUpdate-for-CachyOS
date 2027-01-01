@@ -3,11 +3,14 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
 # Builds the AUR's package, ci/aur/PKGBUILD, from this checkout's last commit,
-# as an unprivileged user, as makepkg requires, and checks it. The program's
-# tests have run by then. With OUTPUT, the package is copied there. Run as root
+# as an unprivileged user, as makepkg requires, and checks it. With
+# OUTPUT, the package is copied there, and what follows goes to makepkg, such as
+# --nocheck where the program's tests have run already. Run as root
 # in a clean Arch container with base-devel, git, namcap and the build
 # dependencies installed.
 set -eu
+output=${1:-}
+[ $# -eq 0 ] || shift
 if [ ! -e /run/.containerenv ] && [ ! -e /.dockerenv ]; then
     echo "check-package.sh adds a user and installs and removes packages: run it in a container" >&2
     exit 1
@@ -33,7 +36,7 @@ git -C "$repo" archive --format=tar.gz --prefix="SaferUpdate-for-CachyOS-$versio
 sum=$(sha256sum "$tarball" | cut -d ' ' -f 1)
 sed -i -e "s/^pkgver=.*/pkgver=$version/" -e "s/^sha256sums=.*/sha256sums=('$sum')/" "$work/PKGBUILD"
 chown -R builder: "$work"
-(cd "$work" && runuser -u builder -- env HOME=/home/builder makepkg --noconfirm --nocheck)
+(cd "$work" && runuser -u builder -- env HOME=/home/builder makepkg --noconfirm "$@")
 
 # The package itself, not the debug symbols makepkg splits off.
 package=$(ls "$work"/saferupdate-[0-9]*.pkg.tar.zst)
@@ -92,6 +95,6 @@ test ! -e /usr/share/polkit-1/actions/com.gateiron.saferupdate.policy
 test ! -e /usr/lib/sysusers.d/saferupdate.conf
 
 echo "package checked: $(basename "$package")"
-if [ $# -gt 0 ]; then
-    cp "$package" "$1"
+if [ -n "$output" ]; then
+    cp "$package" "$output"
 fi

@@ -7,8 +7,11 @@
 #include "plan.h"
 #include "runprogress.h"
 #include "serviceclient.h"
+#include "stamp.h"
 
 #include <KLocalizedString>
+
+#include <algorithm>
 
 using namespace Qt::StringLiterals;
 
@@ -16,6 +19,30 @@ namespace
 {
 // Within how many seconds of an update the service's check after it plans.
 constexpr int followUpCheck = 30 * 60;
+
+QString hadProblems(const QDateTime &when)
+{
+    return i18nc("@info %1 is when, such as 2027/01/01 at 03:05 AM", "The update on %1 had problems:", stamp(when));
+}
+
+// None where the errors say all there is.
+QString failureHeading(const LastRun &run)
+{
+    switch (run.outcome()) {
+    case LastRun::Outcome::Failed:
+        return i18nc("@info %1 is when, such as 2027/01/01 at 03:05 AM", "The update on %1 failed:", run.when());
+    case LastRun::Outcome::Refused:
+        return i18nc("@info %1 is when, such as 2027/01/01 at 03:05 AM", "The update on %1 was refused:", run.when());
+    case LastRun::Outcome::Installed:
+    case LastRun::Outcome::NothingToInstall:
+        return hadProblems(run.finished());
+    case LastRun::Outcome::Cancelled:
+    case LastRun::Outcome::Finished:
+    case LastRun::Outcome::Interrupted:
+        return {};
+    }
+    return {};
+}
 }
 
 Status::Status(ServiceClient *client, Plan *plan, LastRun *lastRun, RunProgress *progress, QObject *parent)
@@ -62,7 +89,7 @@ Status::Kind Status::kind() const
     }
     // A restart is not offered over what it may need, until a person dismisses
     // that.
-    if (m_lastRun->failedBeforeRestart() && restartNeeded()) {
+    if (restartNeeded() && restartWithheld()) {
         return Kind::Problem;
     }
     if (restartNeeded()) {
@@ -115,7 +142,7 @@ QString Status::summary() const
         if (!m_client->settingsProblem().isEmpty()) {
             return i18nc("@info:status", "Updates are paused: invalid settings");
         }
-        if (m_lastRun->failedBeforeRestart()) {
+        if (restartNeeded() && restartWithheld()) {
             return i18nc("@info:status", "The last update had problems");
         }
         return m_lastRun->outcome() == LastRun::Outcome::Refused ? i18nc("@info:status", "The last update was refused")
@@ -129,15 +156,40 @@ bool Status::restartNeeded() const
     return m_client->restartNeeded();
 }
 
-QStringList Status::problems() const
+QStringList Status::unanswered(QStringList errors) const
 {
-    QStringList problems = m_lastRun->errors();
     if (m_plan->created() >= m_lastRun->finished()) {
-        problems.removeIf([this](const QString &problem) {
-            return m_plan->asksAbout(problem);
+        errors.removeIf([this](const QString &error) {
+            return m_plan->asksAbout(error);
         });
     }
-    return problems;
+    return errors;
+}
+
+QStringList Status::problems() const
+{
+    QStringList lines = unanswered(m_lastRun->errors());
+    for (const QString &service : m_lastRun->stopped()) {
+        lines << i18nc("@info %1 is a service, such as cups.service", "%1 stopped while its files were replaced, and could not be started again.", service);
+    }
+    if (const QString heading = failureHeading(*m_lastRun); !lines.isEmpty() && !heading.isEmpty()) {
+        lines.prepend(heading);
+    }
+    for (const LastRun::Failure &failure : m_lastRun->earlier()) {
+        if (const QStringList errors = unanswered(failure.errors); !errors.isEmpty()) {
+            lines << hadProblems(failure.started) << errors;
+        }
+    }
+    return lines;
+}
+
+bool Status::restartWithheld() const
+{
+    const auto isOpen = [this](const LastRun::Failure &failure) {
+        return !unanswered(failure.errors).isEmpty();
+    };
+    return (m_lastRun->outcome() == LastRun::Outcome::Installed && !unanswered(m_lastRun->errors()).isEmpty())
+        || std::ranges::any_of(m_lastRun->earlier(), isOpen);
 }
 
 #include "moc_status.cpp"

@@ -26,6 +26,8 @@ class Status : public QObject
     // computer has not restarted since, and still matters: not what was
     // dismissed, nor what the plan made since asks about.
     Q_PROPERTY(QStringList problems READ problems NOTIFY changed)
+    // Whether what went wrong may be what the next start needs.
+    Q_PROPERTY(bool restartWithheld READ restartWithheld NOTIFY changed)
 
 public:
     enum class Kind {
@@ -48,11 +50,15 @@ public:
     QString summary() const;
     bool restartNeeded() const;
     QStringList problems() const;
+    bool restartWithheld() const;
 
 Q_SIGNALS:
     void changed();
 
 private:
+    // Those of `errors` that the plan made since does not ask about.
+    QStringList unanswered(QStringList errors) const;
+
     ServiceClient *const m_client;
     Plan *const m_plan;
     LastRun *const m_lastRun;

@@ -15,9 +15,9 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QSet>
 
 #include <algorithm>
-#include <iterator>
 #include <optional>
 
 using namespace Qt::StringLiterals;
@@ -48,20 +48,10 @@ QDateTime time(const QJsonObject &record, QStringView field)
     return QDateTime::fromSecsSinceEpoch(record.value(field).toInteger());
 }
 
-// Those of `older` on what no error of `newer` is about, as the service names
-// it first, before a colon.
-QStringList notIn(const QStringList &newer, const QStringList &older)
+// What an error is about, as the service names it first: a package or a hook.
+QString subject(const QString &error)
 {
-    const auto subject = [](const QString &error) {
-        return error.section(u": "_s, 0, 0);
-    };
-    QStringList left;
-    std::ranges::copy_if(older, std::back_inserter(left), [&](const QString &error) {
-        return std::ranges::none_of(newer, [&](const QString &other) {
-            return subject(other) == subject(error);
-        });
-    });
-    return left;
+    return error.section(u": "_s, 0, 0);
 }
 
 KConfigGroup errorsState()
@@ -146,9 +136,14 @@ QStringList LastRun::errors() const
     return m_errors;
 }
 
-bool LastRun::failedBeforeRestart() const
+QStringList LastRun::stopped() const
 {
-    return m_earlier || (m_valid && m_outcome == Outcome::Installed && !m_errors.isEmpty());
+    return m_stopped;
+}
+
+QList<LastRun::Failure> LastRun::earlier() const
+{
+    return m_earlier;
 }
 
 bool LastRun::dismissed() const
@@ -165,8 +160,9 @@ void LastRun::dismissErrors()
     KSharedConfig::openStateConfig()->sync();
 #endif
     m_dismissed = true;
-    m_earlier = false;
+    m_earlier.clear();
     m_errors.clear();
+    m_stopped.clear();
     Q_EMIT changed();
 }
 
@@ -217,16 +213,33 @@ void LastRun::load(const QString &json)
     const qint64 dismissed = errorsState().readEntry(dismissedKey, qint64(0));
     m_dismissed = m_valid && dismissed == m_started.toSecsSinceEpoch();
     m_errors = m_valid && !m_dismissed ? record.value(u"errors").toVariant().toStringList() : QStringList();
-    m_earlier = false;
+    m_stopped = m_valid && !m_dismissed ? record.value(u"stopped").toVariant().toStringList() : QStringList();
+    m_earlier.clear();
     if (m_valid) {
-        // From the newest, whose word on a package or a hook replaces those before.
+        QSet<QString> settled;
+        for (const PackageList::Package &package : std::as_const(installed)) {
+            settled << package.name;
+        }
+        for (const QString &error : std::as_const(m_errors)) {
+            settled << subject(error);
+        }
         const QJsonArray earlier = record.value(u"earlier").toArray();
         for (qsizetype at = earlier.size(); at-- > 0;) {
-            const QJsonValue value = earlier.at(at);
-            if (value[u"started"].toInteger() > dismissed) {
-                m_earlier = true;
-                m_errors << notIn(m_errors, value[u"errors"].toVariant().toStringList());
+            const QJsonObject run = earlier.at(at).toObject();
+            if (run.value(u"started").toInteger() <= dismissed) {
+                continue;
             }
+            QStringList errors = run.value(u"errors").toVariant().toStringList();
+            errors.removeIf([&settled](const QString &error) {
+                return settled.contains(subject(error));
+            });
+            if (errors.isEmpty()) {
+                continue;
+            }
+            for (const QString &error : std::as_const(errors)) {
+                settled << subject(error);
+            }
+            m_earlier << Failure{time(run, u"started"), errors};
         }
     }
     m_installed->setPackages(installed);

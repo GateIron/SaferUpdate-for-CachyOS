@@ -43,6 +43,10 @@ pub struct LastRun {
     /// Why it stopped, refused or failed, or what it found of a run cut
     /// short, for a person to read.
     pub errors: Vec<String>,
+    /// The services that stopped while their files were replaced, and could
+    /// not be started again. What installed may need a restart to run them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stopped: Vec<String>,
     /// Whether the machine must restart for what installed to take effect:
     /// the running kernel's package, or a package the rules name as starting
     /// the machine, changed.
@@ -167,6 +171,7 @@ impl LastRun {
             held: Vec::new(),
             archived: Vec::new(),
             errors: vec![why],
+            stopped: Vec::new(),
             restart: false,
             reviews: Vec::new(),
             earlier: Vec::new(),
@@ -174,12 +179,19 @@ impl LastRun {
     }
 
     /// What of this record the next one keeps, on a machine last started at
-    /// `booted`.
+    /// `booted`: not what failed of a package that has installed again since.
     fn unsettled(self, booted: u64) -> Vec<Earlier> {
         if self.finished < booted {
             return Vec::new();
         }
         let mut earlier = self.earlier;
+        for run in &mut earlier {
+            run.errors.retain(|error| {
+                let about = error.split_once(": ").map_or("", |(subject, _)| subject);
+                self.installed.iter().all(|package| package.name != about)
+            });
+        }
+        earlier.retain(|run| !run.errors.is_empty());
         if self.restart && !self.errors.is_empty() {
             earlier.push(Earlier {
                 started: self.started,
@@ -374,6 +386,21 @@ mod tests {
             assert_eq!(kept.earlier.len(), 1);
             assert_eq!(kept.earlier[0].errors, ["no boot image"]);
         }
+
+        written(night(now + 3, true, Some("mesa: its script failed")));
+        let installed = vec![Installed {
+            name: "mesa".to_owned(),
+            from: Some("1-1".to_owned()),
+            version: "1-2".to_owned(),
+        }];
+        let again = LastRun {
+            installed,
+            ..night(now + 4, false, None)
+        };
+        written(again);
+        let kept = written(night(now + 5, false, None));
+        assert_eq!(kept.earlier.len(), 1, "a newer mesa installed");
+        assert_eq!(kept.earlier[0].errors, ["no boot image"]);
 
         written(night(now - 20, true, Some("no boot image")));
         assert_eq!(written(night(now, false, None)).earlier, []);

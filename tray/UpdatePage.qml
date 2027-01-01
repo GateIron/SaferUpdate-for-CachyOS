@@ -243,7 +243,7 @@ Kirigami.ScrollablePage {
         Kirigami.InlineMessage {
             objectName: "restartMessage"
             Layout.fillWidth: true
-            visible: page.idle && page.backend.status.restartNeeded && !page.backend.lastRun.failedBeforeRestart
+            visible: page.idle && page.backend.status.restartNeeded && !page.backend.status.restartWithheld
             type: Kirigami.MessageType.Information
             text: KI18n.i18nc("@info", "Restart the computer to finish installing the updates.")
             actions: Kirigami.Action {

@@ -752,8 +752,8 @@ TestCase {
 
     function test_restartIsNotOfferedOverWhatFailed_data() {
         return [
-            {tag: "that night", lastRun: "installed-with-errors.last-run.json"},
-            {tag: "the next", lastRun: "after-errors.last-run.json"}
+            {tag: "that night", lastRun: "installed-with-errors.last-run.json", isOfLastRun: true},
+            {tag: "the next", lastRun: "after-errors.last-run.json", isOfLastRun: false}
         ];
     }
 
@@ -763,9 +763,19 @@ TestCase {
         tryCompare(backend.status, "kind", Status.Problem);
         compare(backend.status.summary, "The last update had problems");
         verify(!item("restartMessage").visible);
+        const heading = item("runErrors").text.split("\n")[0];
+        verify(/^The update on .* had problems:$/.test(heading), heading);
+        compare(heading.indexOf(backend.lastRun.when) >= 0, data.isOfLastRun, heading);
         item("runErrors").actions[0].trigger();
         tryCompare(item("restartMessage"), "visible", true);
         compare(backend.status.kind, Status.RestartNeeded);
+    }
+
+    function test_restartIsOfferedForAServiceThatNeedsIt() {
+        waitForLastRun("service-stopped.last-run.json");
+        mock.setRestartNeeded(true);
+        tryCompare(item("restartMessage"), "visible", true);
+        verify(item("runErrors").text.endsWith("\ndocker.service stopped while its files were replaced, and could not be started again."), item("runErrors").text);
     }
 
     function test_programsToRestart() {

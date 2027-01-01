@@ -77,6 +77,13 @@
       "type": "integer",
       "format": "uint64",
       "minimum": 0
+    },
+    "stopped": {
+      "description": "The services that stopped while their files were replaced, and could not be started again. What installed may need a restart to run them.",
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
     }
   },
   "required": [

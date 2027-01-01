@@ -222,7 +222,7 @@ bool Plan::asksAbout(const QString &message) const
     const QStringList words = message.split(notInNames, Qt::SkipEmptyParts);
     return std::ranges::any_of(m_conflicts, [&words](const QVariant &conflict) {
         const QVariantMap packages = conflict.toMap();
-        return words.contains(packages.value(u"package"_s).toString()) || words.contains(packages.value(u"with"_s).toString());
+        return words.contains(packages.value(u"package"_s).toString()) && words.contains(packages.value(u"with"_s).toString());
     });
 }
 

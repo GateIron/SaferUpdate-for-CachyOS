@@ -1186,7 +1186,7 @@ checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
 name = "saferupdate"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -1198,7 +1198,7 @@ dependencies = [
 
 [[package]]
 name = "saferupdate-core"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "alpm",
  "alpm-utils",
@@ -1226,7 +1226,7 @@ dependencies = [
 
 [[package]]
 name = "saferupdated"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "anyhow",
  "async-channel",

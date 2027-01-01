@@ -670,7 +670,8 @@ fn unmet(
 /// who does has changed or the record of who did was lost, those who maintain
 /// it are on probation, or, once it has waited, it is flagged. What they did
 /// before, which `aur` is asked only for one that `updates`, ends the probation
-/// of a package only first seen lately, and no wait after a change of hands.
+/// of a package only first seen lately, for a build pushed since, and no wait
+/// after a change of hands.
 fn vetting(
     kept: &Kept,
     answer: &AurPackage,
@@ -685,10 +686,16 @@ fn vetting(
         .entry(kept.name.clone())
         .or_insert_with(|| first_seen(answer, &kept.build.version, lost, trust.now));
     if seen.version != kept.build.version {
-        let changes_hands = seen.probation.is_some() && changed(seen, answer, trust.now).is_some();
+        let is_same = seen.changed.is_none()
+            && seen.maintainer == answer.maintainer
+            && seen.comaintainers == answer.comaintainers;
         *seen = Seen {
             probation: seen.probation,
-            changed_hands: seen.changed_hands || changes_hands,
+            changed_hands: if is_same {
+                seen.changed_hands
+            } else {
+                seen.probation.map(|_| true)
+            },
             ..Seen::of(answer, &kept.build.version)
         };
     }
@@ -705,7 +712,9 @@ fn vetting(
         return reason;
     }
     // Who had it for a while may have pushed under the name of who has it back.
-    seen.changed_hands |= seen.changed.take().is_some();
+    if seen.changed.take().is_some() {
+        seen.changed_hands = Some(true);
+    }
     if let Some(lost) = seen.record_lost {
         let qualifies = trust.qualifies(lost.min(trust.now), answer);
         if let Some(reason) = trust.waits(HoldReason::RecordLost { qualifies }, qualifies, answer) {
@@ -719,7 +728,7 @@ fn vetting(
         .probation
         .map(|since| since.min(trust.now))
         .filter(|&since| trust.on_probation(since))?;
-    let changed_hands = seen.changed_hands;
+    let changed_hands = seen.changed_hands != Some(false);
     let qualifies = answer.last_modified.saturating_add(trust.wait);
     let reason = HoldReason::OnProbation {
         since,
@@ -727,7 +736,10 @@ fn vetting(
         qualifies,
     };
     let reason = trust.waits(reason, qualifies, answer)?;
-    if updates && !changed_hands && trust.is_long_kept(answer, aur) {
+    // Whoever pushed the build out when it was first seen may have handed the
+    // package back since, and a co-maintainer may have pushed and left.
+    let is_watched = since < answer.last_modified && seen.comaintainers.is_empty();
+    if updates && !changed_hands && is_watched && trust.is_long_kept(answer, aur) {
         seen.probation = None;
         return None;
     }
@@ -741,6 +753,7 @@ fn vetting(
 fn first_seen(answer: &AurPackage, version: &str, lost: bool, now: i64) -> Seen {
     Seen {
         probation: Some(now),
+        changed_hands: Some(false),
         record_lost: lost.then_some(now),
         ..Seen::of(answer, version)
     }

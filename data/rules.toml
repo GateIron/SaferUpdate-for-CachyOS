@@ -443,9 +443,10 @@ phrases = ["reinstall", "remove"]
 # For probation_days from the change, or from when the package was first seen,
 # each new build waits wait_days from when it was pushed: an account that took
 # a package over could otherwise wait out the first wait and push its payload
-# after. That ends early for a package only first seen lately, not one whose
-# maintainers changed, when `mirror`, which records when each push reached it,
-# shows its one maintainer making every change for probation_days or more.
+# after. That ends early, with the first build pushed since, for a package only
+# first seen lately, not one whose maintainers changed, when `mirror`, which
+# records when each push reached it, shows its one maintainer making every change
+# for probation_days or more.
 # Should the record of maintainers be unreadable, each package waits afresh. A
 # person may install one sooner, with an administrator's password; Skip Wait
 # does not.

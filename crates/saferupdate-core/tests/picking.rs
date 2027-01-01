@@ -807,7 +807,7 @@ fn tool_waiting_twice() -> (Machine, Recorded, Local) {
         failed: None,
         changed: None,
         probation: Some(CREATED - 30 * DAY),
-        changed_hands: false,
+        changed_hands: Some(false),
         record_lost: None,
     };
     let local = Local {

@@ -2197,7 +2197,7 @@ fn an_update_from_the_aur_builds_as_its_account_after_the_rest() {
             seen.packages["app"].probation,
             seen.packages["app"].changed_hands
         ),
-        (Some(since), true),
+        (Some(since), Some(true)),
         "on probation from when it changed hands"
     );
     // What changed in the build is kept for a person to review.
@@ -2228,7 +2228,7 @@ fn needing_helper(
     fs::create_dir_all(record.parent().unwrap()).unwrap();
     fs::write(
         &record,
-        format!(r#"{{"packages": {{}}, "new": {{"helper": {{"maintainer": "{MAINTAINER}", "since": {since}}}}}}}"#),
+        format!(r#"{{"packages": {{}}, "new": {{"helper": {{"maintainer": "{MAINTAINER}", "since": {since}, "changed_hands": true}}}}}}"#),
     )
     .unwrap();
     let approved = Held {
@@ -2273,10 +2273,11 @@ fn an_approved_new_dependency_builds_and_installs_first_as_a_dependency() {
         "{record:#?}"
     );
     let kept = Maintainers::load(&sandbox.target.maintainers());
+    let helper = &kept.packages["helper"];
     assert_eq!(
-        kept.packages["helper"].probation,
-        Some(since),
-        "on probation from when it was first needed: {kept:#?}"
+        (helper.probation, helper.changed_hands),
+        (Some(since), Some(true)),
+        "on probation from when it changed hands as it waited: {kept:#?}"
     );
 }
 

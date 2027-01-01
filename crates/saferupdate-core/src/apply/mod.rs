@@ -1373,12 +1373,12 @@ impl<'u> Run<'u> {
             let previous = maintainers.packages.get(&update.name);
             let (probation, changed_hands) = match (maintainers.new.remove(&update.name), previous)
             {
-                (Some(new), _) => (Some(new.since), false),
+                (Some(new), _) => (Some(new.since), Some(new.changed_hands)),
                 (None, Some(seen)) => match &seen.changed {
-                    Some(changed) => (Some(changed.since), true),
+                    Some(changed) => (Some(changed.since), Some(true)),
                     None => (seen.probation, seen.changed_hands),
                 },
-                (None, None) => (None, false),
+                (None, None) => (None, None),
             };
             maintainers.packages.insert(
                 update.name.clone(),

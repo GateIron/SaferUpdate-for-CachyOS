@@ -978,7 +978,7 @@ fn a_rebuild_that_did_not_cure_it_is_not_tried_again() {
             failed: None,
             changed: None,
             probation: None,
-            changed_hands: false,
+            changed_hands: None,
             record_lost: None,
         },
     );
@@ -1174,6 +1174,7 @@ fn a_new_package_changing_hands_while_it_waits_starts_afresh() {
         waits(&plan, "helper"),
         HoldReason::NewFromAur { qualifies, .. } if *qualifies == WAITED + 14 * 86_400
     ));
+    assert!(local.maintainers.new["helper"].changed_hands);
     assert_eq!(*status(&plan, "codec"), Status::Install);
 }
 
@@ -1510,7 +1511,7 @@ fn seen(maintainer: Option<&str>, version: &str) -> Local {
             failed: None,
             changed: None,
             probation: None,
-            changed_hands: false,
+            changed_hands: None,
             record_lost: None,
         },
     );
@@ -1591,6 +1592,7 @@ fn a_wait_said_to_start_later_starts_now() {
         maintainer: Some(MAINTAINER.to_owned()),
         comaintainers: BTreeSet::new(),
         since: CREATED + 365 * 86_400,
+        changed_hands: false,
     });
     let pushed = CREATED - 86_400;
     let mut update = tool_update().pushed("tool", pushed);
@@ -1785,12 +1787,9 @@ fn a_build_pushed_partway_through_the_wait_waits_from_when_it_was_pushed() {
 /// on probation since `since`.
 fn on_probation(since: i64) -> Local {
     let mut local = seen(Some(MAINTAINER), "1-1");
-    local
-        .maintainers
-        .packages
-        .get_mut("tool")
-        .unwrap()
-        .probation = Some(since);
+    let seen = local.maintainers.packages.get_mut("tool").unwrap();
+    seen.probation = Some(since);
+    seen.changed_hands = Some(false);
     local
 }
 
@@ -1823,57 +1822,72 @@ fn a_maintainer_s_own_history_ends_only_the_probation_of_a_package_first_seen() 
         first: Some(CREATED - days * 86_400),
     };
     let first_seen = || on_probation(CREATED - 86_400);
-    let taken_over = || {
+    let but = |change: fn(&mut Seen)| {
         let mut local = first_seen();
-        let seen = local.maintainers.packages.get_mut("tool").unwrap();
-        seen.changed_hands = true;
+        change(local.maintainers.packages.get_mut("tool").unwrap());
         local
     };
+    let helped = |seen: &mut Seen| seen.comaintainers = BTreeSet::from(["helper".to_owned()]);
+    let taken_over = but(|seen| seen.changed_hands = Some(true));
     // Installed by hand while it waited as it had changed hands.
-    let installed_since = || {
-        let mut local = first_seen();
-        let seen = local.maintainers.packages.get_mut("tool").unwrap();
+    let installed_since = but(|seen| {
         seen.maintainer = Some("before".to_owned());
         seen.version = "0-1".to_owned();
-        local
-    };
-    let handed_back = || {
-        let mut local = first_seen();
-        let seen = local.maintainers.packages.get_mut("tool").unwrap();
+    });
+    let installed_since_they_left = but(|seen| {
+        seen.comaintainers = BTreeSet::from(["helper".to_owned()]);
+        seen.version = "0-1".to_owned();
+    });
+    let handed_back = but(|seen| {
         seen.changed = Some(Waiting {
             maintainer: Some("someone-else".to_owned()),
             comaintainers: BTreeSet::new(),
             since: CREATED - 86_400,
+            changed_hands: false,
         });
-        local
-    };
-    let update = || tool_update().pushed("tool", CREATED - 86_400);
+    });
+    let update = || tool_update().pushed("tool", CREATED - 3_600);
     let cases = [
         ("90 days", first_seen(), days_alone(90), update(), true),
+        (
+            "out already when first seen",
+            first_seen(),
+            days_alone(900),
+            tool_update().pushed("tool", CREATED - 86_400),
+            false,
+        ),
+        (
+            "a co-maintainer left",
+            but(helped),
+            days_alone(900),
+            update(),
+            false,
+        ),
+        (
+            "installed since they left",
+            installed_since_they_left,
+            days_alone(900),
+            update(),
+            false,
+        ),
         ("89 days", first_seen(), days_alone(89), update(), false),
         ("unknown", first_seen(), Upkeep::default(), update(), false),
         (
             "others may push",
-            first_seen(),
+            but(helped),
             days_alone(900),
             update().comaintained_by("tool", &["helper"]),
             false,
         ),
-        ("taken over", taken_over(), days_alone(900), update(), false),
+        ("taken over", taken_over, days_alone(900), update(), false),
         (
             "installed since",
-            installed_since(),
+            installed_since,
             days_alone(900),
             update(),
             false,
         ),
-        (
-            "handed back",
-            handed_back(),
-            days_alone(900),
-            update(),
-            false,
-        ),
+        ("handed back", handed_back, days_alone(900), update(), false),
         (
             "changes hands",
             seen(Some("before"), "1-1"),
@@ -1883,10 +1897,6 @@ fn a_maintainer_s_own_history_ends_only_the_probation_of_a_package_first_seen() 
         ),
     ];
     for (case, mut local, upkeep, recorded, installs) in cases {
-        if case == "others may push" {
-            let seen = local.maintainers.packages.get_mut("tool").unwrap();
-            seen.comaintainers = BTreeSet::from(["helper".to_owned()]);
-        }
         let plan = tool_machine().plan_settled(
             &Rules::default(),
             &mut recorded.kept_up(upkeep),
@@ -2055,7 +2065,7 @@ fn a_package_no_longer_installed_leaves_the_record() {
             failed: None,
             changed: None,
             probation: None,
-            changed_hands: false,
+            changed_hands: None,
             record_lost: None,
         },
     );

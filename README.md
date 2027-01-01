@@ -97,8 +97,9 @@ to be safe.*</ins>
   new build of them.
 - **An AUR package that is new here, has a new maintainer, or has none:** 14
   days. Each new build waits as long, for 90 days after a change of maintainer
-  or after SaferUpdate first sees the package, unless its maintainer has made
-  every change to it for 90 days already.
+  or after SaferUpdate first sees the package. A build pushed after that first
+  sight does not wait if its one maintainer has made every change for 90 days
+  already.
 - **An update with an open report of a serious problem:** until Arch builds the
   package again with a fix, or 7 days after the report closes. The version after
   a reported one waits until it has been out for 7 days. A build CachyOS made
@@ -187,10 +188,12 @@ planned.
   starts its wait again if it changes hands again. To install one sooner, check
   it in the window or use `saferupdate approve`; `--skip-wait` does not.
 - **Long-standing maintainers:** the `probation_days` of a package that
-  SaferUpdate only first saw end early when it has one maintainer, who has made
-  every change to it for that long. GitHub's mirror of the AUR says when each
-  change was pushed. A change is the maintainer's when its commit has the email
-  address they first submitted a package to the AUR with, that long ago or more.
+  SaferUpdate only first saw end early with the first build pushed after that,
+  when it has had one maintainer, who has made every change to it for that long.
+  GitHub's mirror of the AUR says when each change was pushed. A change counts as
+  the maintainer's when its commit has the email address they first submitted a
+  package to the AUR with, that long ago or more. An address that a service such
+  as GitHub Actions signs with for many people does not count.
 - **Rebuilds:** a package is built again when a library it needs changes its
   soname or is gone, when Python, Perl or Ruby changes its version, and, if it
   has a ready-built module, for a new kernel. It is built before that update

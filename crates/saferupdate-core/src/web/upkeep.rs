@@ -7,10 +7,15 @@
 //! A commit's dates, name and email address are whatever its author typed, and
 //! the AUR publishes no record of who pushed it. Two things cannot be made up:
 //! when the mirror received each push, and which account first submitted a
-//! package. A commit is the maintainer's when its address is the one on the
-//! first commit of a package that account submitted before probation would have
-//! begun. One who took a package over and signs as the maintainer before, even
-//! with an account renamed to match, submitted no such package.
+//! package. A commit is taken as the maintainer's when its address is the one on
+//! the first commit of a package that account submitted before probation would
+//! have begun.
+//!
+//! That shows who one who took a package over is not: even with an account
+//! renamed to match, they submitted no such package. It does not show who
+//! pushed a commit: another who could push may have signed with the
+//! maintainer's address and handed the package back, or left. Whoever asks has
+//! to have watched who maintains it since before the push.
 
 use super::{
     Failure, GITHUB_API, GITHUB_HEADERS, Http, LONGEST_LIMIT, PAGE_TIMEOUT, UNNAMED_LIMIT, now,
@@ -32,9 +37,9 @@ const MOST_OTHERS: usize = 3;
 /// those of the others.
 const MOST_FOR_ONE: usize = 2 + MOST_OTHERS;
 
-/// The most requests to GitHub in an hour, which leaves as many of the 60 it
-/// allows to the kernel tracker.
-const MOST_AN_HOUR: usize = 30;
+/// The most requests to GitHub in an hour. Two computers behind one address
+/// share the 60 it allows, and the kernel tracker needs some.
+const MOST_AN_HOUR: usize = 20;
 
 const HOUR: i64 = 3_600;
 const DAY: i64 = 24 * HOUR;
@@ -272,13 +277,39 @@ fn read(
     Ok(Some(Upkeep::default()))
 }
 
-/// Whether `email` can tell one person from another: not when git made it up
-/// from a computer's name, gives it as its example, or GitHub signs with it.
+/// Whether `email`, in lower case, can tell one person from another: not when
+/// git made it up from a computer's name or gives it as its example, nor when a
+/// service signs with it for everyone who uses it.
 fn is_one_person_s(email: &str) -> bool {
-    let domain = email.split_once('@').map_or("", |(_, domain)| domain);
-    domain.contains('.')
-        && !domain.ends_with(".localdomain")
-        && !matches!(email, "you@example.com" | "noreply@github.com")
+    let (local, domain) = email.rsplit_once('@').unwrap_or_default();
+    if !domain.contains('.') || domain.ends_with(".localdomain") || domain == "example.com" {
+        return false;
+    }
+    if local.contains("[bot]") || local.contains("github-actions") {
+        return false;
+    }
+    let (name, tag) = local.split_once('+').unwrap_or((local, ""));
+    let is_github_account = domain == "users.noreply.github.com"
+        && !tag.is_empty()
+        && name.bytes().all(|byte| byte.is_ascii_digit());
+    let mut words = name.split(|c: char| !c.is_ascii_alphanumeric());
+    is_github_account
+        || !words.any(|word| {
+            word.ends_with("bot")
+                || word.ends_with("reply")
+                || matches!(
+                    word,
+                    "action"
+                        | "actions"
+                        | "automation"
+                        | "build"
+                        | "builder"
+                        | "ci"
+                        | "jenkins"
+                        | "release"
+                        | "releases"
+                )
+        })
 }
 
 /// A push, as the mirror received it.
@@ -691,6 +722,53 @@ mod tests {
         }
     }
 
+    #[test]
+    fn an_address_a_service_signs_with_for_many_is_no_one_s() {
+        let of_all = [
+            "bot@goreleaser.com",
+            "Bot+release@GoReleaser.com",
+            "goreleaserbot@example.net",
+            "49699333+dependabot[bot]@users.noreply.github.com",
+            "41898282+github-actions[bot]@users.noreply.github.com",
+            "github-actions@github.com",
+            "actions@users.noreply.github.com",
+            "noreply@github.com",
+            "No-Reply@forge.org",
+            "ci@forge.org",
+            "svc-core-bot_1@forge.org",
+        ];
+        let of_one = [
+            "k@keeper.org",
+            "keeper+aur@mail.org",
+            "1234+keeper@users.noreply.github.com",
+            "1234+keeper-ci@users.noreply.github.com",
+            "keeper@users.noreply.github.com",
+            "cian.build3r@mail.org",
+        ];
+        let told = |email: &'static str| {
+            let body = |url: &str| {
+                let mut listed = KEPT.at(url);
+                for commit in listed.as_array_mut().into_iter().flatten() {
+                    if let Some(signed) = commit.get_mut("commit") {
+                        signed["committer"]["email"] = email.into();
+                    }
+                }
+                listed.to_string().into_bytes()
+            };
+            let package = package("tool", NOW - DAY);
+            let mut record = Record::default();
+            record.upkeep(&places(), &package, NOW - 90 * DAY, NOW, &mut |url| {
+                Ok(body(url))
+            })
+        };
+        for email in of_all {
+            assert_eq!(told(email), Upkeep::default(), "{email}");
+        }
+        for email in of_one {
+            assert!(told(email).alone_since.is_some(), "{email}");
+        }
+    }
+
     /// How many requests a check of `packages` at `now` sends to GitHub.
     fn asks(
         record: &mut Record,
@@ -721,7 +799,7 @@ mod tests {
         let fifty: Vec<AurPackage> = (0..50).map(|n| package(&format!("p{n}"), 1)).collect();
         let nothing = |_: &str| Ok(b"[]".to_vec());
         let mut record = Record::default();
-        let hours: BTreeMap<i64, usize> = (0..3)
+        let hours: BTreeMap<i64, usize> = (0..4)
             .map(|hour| {
                 (
                     hour,

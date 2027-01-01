@@ -401,9 +401,9 @@ pub struct Seen {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub probation: Option<i64>,
     /// Whether that probation is since they took it over, and not since it was
-    /// first seen.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub changed_hands: bool,
+    /// first seen. Not known, it counts as a change of hands.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changed_hands: Option<bool>,
     /// When the record of who maintained it was found lost, in seconds
     /// since the Unix epoch: it waits from then as after a change of hands.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -423,7 +423,7 @@ impl Seen {
             failed: None,
             changed: None,
             probation: None,
-            changed_hands: false,
+            changed_hands: None,
             record_lost: None,
         }
     }
@@ -440,6 +440,9 @@ pub struct Waiting {
     pub comaintainers: BTreeSet<String>,
     /// When it was first seen so, in seconds since the Unix epoch.
     pub since: i64,
+    /// Whether it was seen to wait with others to maintain it before.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub changed_hands: bool,
 }
 
 impl Waiting {
@@ -463,6 +466,7 @@ impl Waiting {
                 maintainer: answer.maintainer.clone(),
                 comaintainers: answer.comaintainers.clone(),
                 since: now,
+                changed_hands: kept.is_some(),
             },
         }
     }
@@ -479,13 +483,30 @@ impl Maintainers {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
             Err(error) => Err(error.to_string()),
         };
-        read.unwrap_or_else(|error| {
+        let mut record = read.unwrap_or_else(|error| {
             eprintln!("{}: {error}", path.display());
             Self {
                 lost: true,
                 ..Self::default()
             }
-        })
+        });
+        record.tell_first_seen();
+        record
+    }
+
+    /// Says why each probation began that a version before 0.12 recorded
+    /// without. The first check saw every package at one moment, before any
+    /// could change hands: only those that share the earliest are surely first
+    /// seen.
+    fn tell_first_seen(&mut self) {
+        let began: Vec<i64> = self.packages.values().filter_map(|s| s.probation).collect();
+        let first = began.iter().min().copied();
+        let is_shared = began.iter().filter(|&&at| Some(at) == first).count() > 1;
+        for seen in self.packages.values_mut() {
+            if seen.probation.is_some() && seen.changed_hands.is_none() {
+                seen.changed_hands = Some(!is_shared || seen.probation != first);
+            }
+        }
     }
 
     /// Keeps them at `path`, unless the record there is still lost: one
@@ -736,6 +757,36 @@ mod tests {
         assert!(!absent.lost);
         assert!(cut_short.lost);
         assert!(cut_short.packages.is_empty());
+    }
+
+    #[test]
+    fn an_old_record_is_of_a_package_first_seen_only_if_it_began_with_others_at_the_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("aur-maintainers.json");
+        let load = |began: &[(&str, i64)]| {
+            let packages: serde_json::Map<_, _> = began
+                .iter()
+                .map(|(name, at)| {
+                    let seen = serde_json::json!({
+                        "maintainer": "keeper", "version": "1-1", "probation": at,
+                    });
+                    ((*name).to_owned(), seen)
+                })
+                .collect();
+            let record = serde_json::json!({ "packages": packages });
+            std::fs::write(&path, record.to_string()).unwrap();
+            let loaded = Maintainers::load(&path).packages;
+            loaded
+                .into_values()
+                .map(|seen| seen.changed_hands)
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(
+            load(&[("a", 100), ("b", 100), ("taken", 90_000)]),
+            [Some(false), Some(false), Some(true)]
+        );
+        assert_eq!(load(&[("alone", 100)]), [Some(true)]);
     }
 
     #[test]

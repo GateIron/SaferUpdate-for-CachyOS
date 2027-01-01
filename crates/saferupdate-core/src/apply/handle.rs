@@ -421,8 +421,10 @@ impl Transaction<'_> {
     }
 
     /// Adds and removes again what `installing` was doing when it was cut
-    /// short, each package at the same version and from where it came, its
-    /// file already downloaded. The error says why it cannot.
+    /// short, each package at the same version and from where it came. One
+    /// from a repository downloads again if its file is gone from the cache,
+    /// where libalpm deletes one it finds damaged. The error says why it
+    /// cannot.
     pub(super) fn add_again(&mut self, installing: &Installing) -> Result<(), String> {
         for add in &installing.adds {
             if let Source::File { path, checked } = &add.source {
@@ -445,10 +447,6 @@ impl Transaction<'_> {
                     .ok_or_else(|| {
                         format!("{repository} no longer has {} {}", add.name, add.version)
                     })?;
-                let file = package.filename().unwrap_or_default();
-                if cached(self, file).is_none() {
-                    return Err(format!("{file} is gone from pacman's cache"));
-                }
                 self.trans_add_pkg(package)
                     .map_err(|refused| refused.error.to_string())?;
             }
@@ -707,6 +705,7 @@ impl Transaction<'_> {
                 .collect(),
             build_only,
             done: false,
+            cleared: false,
         })
     }
 

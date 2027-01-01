@@ -2782,28 +2782,74 @@ fn pre_snapshot(sandbox: &Sandbox, number: u64) {
 
 #[test]
 #[ignore = "installs packages: root in a throwaway container only"]
-fn a_run_cut_short_whose_package_left_the_cache_is_finished_once_it_is_back() {
+fn a_run_cut_short_whose_package_cannot_be_had_is_finished_once_it_can() {
     let _serial = installing();
     let sandbox = kernel_machine(editor_2().scriptlet(&format!("pre_upgrade() {{ {CUT}; }}")));
     cut_short(&sandbox, None);
     pre_snapshot(&sandbox, 7);
-    let cached = sandbox.path("cache/editor-2-1-any.pkg.tar.zst");
+    fs::remove_file(sandbox.path("cache/editor-2-1-any.pkg.tar.zst")).unwrap();
+    let offered = sandbox.path("mirror/core/editor-2-1-any.pkg.tar.zst");
     let aside = sandbox.path("editor-2-1-any.pkg.tar.zst");
-    fs::rename(&cached, &aside).unwrap();
+    fs::rename(&offered, &aside).unwrap();
 
     let refused = finish(&sandbox);
-    fs::rename(&aside, &cached).unwrap();
+    fs::rename(&aside, &offered).unwrap();
     let record = finish(&sandbox);
 
     assert_eq!(refused.outcome, Outcome::Refused, "{refused:#?}");
     let said = refused.errors.join("\n");
     assert!(said.contains("cannot be finished safely"), "{said}");
-    assert!(
-        said.contains("editor-2-1-any.pkg.tar.zst is gone from pacman's cache"),
-        "{said}"
-    );
     assert!(said.contains("start it from snapshot 7, of "), "{said}");
     assert_finished(&sandbox, &record);
+}
+
+/// A cut can leave what had just downloaded empty. libalpm deletes such a
+/// file as it refuses it, and it downloads again at the next try.
+#[test]
+#[ignore = "installs packages: root in a throwaway container only"]
+fn a_run_cut_short_with_a_damaged_download_is_finished_at_the_second_try() {
+    let _serial = installing();
+    let sandbox = kernel_machine(editor_2().scriptlet(&format!("pre_upgrade() {{ {CUT}; }}")));
+    cut_short(&sandbox, None);
+    let cached = sandbox.path("cache/editor-2-1-any.pkg.tar.zst");
+    fs::write(&cached, "").unwrap();
+
+    refused(&sandbox);
+    assert!(!cached.exists());
+    assert_eq!(boot_image(&sandbox), None);
+    let record = finish(&sandbox);
+
+    assert_finished(&sandbox, &record);
+}
+
+/// Cut short in its first package, one not installed before, a run leaves
+/// nothing in the database but that package's entry, half made. The first
+/// try clears it.
+#[test]
+#[ignore = "installs packages: root in a throwaway container only"]
+fn a_run_cut_short_in_a_new_package_is_finished_at_the_second_try() {
+    let _serial = installing();
+    let sandbox = Machine::new()
+        .installed([pkg("editor", "1-1")])
+        .repo("core", [pkg("editor", "1-1")])
+        .mirror(
+            "core",
+            [
+                pkg("editor", "2-1").depends("spelling"),
+                pkg("spelling", "1-1").payload(32 << 20),
+            ],
+        )
+        .sandbox(&[None], &[]);
+    cut_short(&sandbox, Some("spelling"));
+    assert!(sandbox.db().join("local/spelling-1-1").exists());
+    fs::write(sandbox.path("cache/editor-2-1-any.pkg.tar.zst"), "").unwrap();
+
+    refused(&sandbox);
+    let record = finish(&sandbox);
+
+    assert_eq!(record.outcome, Outcome::Finished, "{record:#?}");
+    assert_eq!(sandbox.installed("editor").as_deref(), Some("2-1"));
+    assert_eq!(sandbox.installed("spelling").as_deref(), Some("1-1"));
 }
 
 /// The lock removed since, as pacman's documentation tells a person to,

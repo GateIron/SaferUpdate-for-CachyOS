@@ -1816,6 +1816,9 @@ impl<'u> Run<'u> {
         if let Some(original) = original {
             installing.carry(original);
         }
+        // What downloaded may still be in memory alone, and a cut would leave
+        // the run to be finished from files that are empty.
+        rustix::fs::sync();
         installing.keep(&path)?;
         let begun = lock(&self.shared).begun;
         let committed = transaction
@@ -1832,6 +1835,11 @@ impl<'u> Run<'u> {
                  install, which a failed install skips."
                     .to_owned(),
             );
+            return committed;
+        }
+        // A replay that changed nothing leaves the cut run as unfinished as
+        // it was.
+        if committed.is_err() && original.is_some() {
             return committed;
         }
         if let Err(error) = Installing::forget(&path) {
@@ -1868,7 +1876,7 @@ impl<'u> Run<'u> {
     /// held.
     fn finish_interrupted(&mut self, config: &Config) -> Result<Option<Outcome>, Error> {
         let path = Installing::path(&self.target.state_dir);
-        let installing = match Installing::load(&path) {
+        let mut installing = match Installing::load(&path) {
             Ok(Some(installing)) => installing,
             Ok(None) => return Ok(None),
             Err(why) => {
@@ -1933,16 +1941,12 @@ impl<'u> Run<'u> {
                 Ok(Some(Outcome::Interrupted))
             }
             (_, Found::Changed { leftovers }) => {
-                // Only the snapshot is refused: what installs comes from
-                // pacman's cache, so neither a download command nor a low
-                // battery stands in the way of finishing.
+                // Only the snapshot is refused: what installs is in pacman's
+                // cache, all but a file found damaged there, so neither a
+                // download command nor a low battery stands in the way of
+                // finishing.
                 self.not_a_snapshot().map_err(Error::Refused)?;
-                for leftover in &leftovers {
-                    fs::remove_dir_all(leftover).map_err(|source| Error::State {
-                        path: leftover.clone(),
-                        source,
-                    })?;
-                }
+                installing.clear(&leftovers, &path)?;
                 if left == Lock::Stale {
                     remove(&lock_path)?;
                 }

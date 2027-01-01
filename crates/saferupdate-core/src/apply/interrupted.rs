@@ -42,6 +42,10 @@ pub(super) struct Installing {
     /// Set when the commit finished and this record could not be removed.
     #[serde(default)]
     pub(super) done: bool,
+    /// Set once a try at finishing it clears `leftovers`, which may have been
+    /// all that showed a change.
+    #[serde(default)]
+    pub(super) cleared: bool,
 }
 
 /// A process, by its ID and when it started, as an ID is used again.
@@ -221,6 +225,7 @@ impl Installing {
         self.started = original.started;
         self.removes.clone_from(&original.removes);
         self.build_only.clone_from(&original.build_only);
+        self.cleared = original.cleared;
         for add in &mut self.adds {
             if let Some(first) = original.adds.iter().find(|first| first.name == add.name) {
                 add.from.clone_from(&first.from);
@@ -233,6 +238,23 @@ impl Installing {
     pub(super) fn keep_done(mut self, path: &Path) -> Result<(), Error> {
         self.done = true;
         self.keep(path)
+    }
+
+    /// Removes the database entries `leftovers`, found with what is kept at
+    /// `path`.
+    pub(super) fn clear(&mut self, leftovers: &[PathBuf], path: &Path) -> Result<(), Error> {
+        if leftovers.is_empty() {
+            return Ok(());
+        }
+        self.cleared = true;
+        self.keep(path)?;
+        for leftover in leftovers {
+            fs::remove_dir_all(leftover).map_err(|source| Error::State {
+                path: leftover.clone(),
+                source,
+            })?;
+        }
+        Ok(())
     }
 
     /// Removes what is kept at `path`. What the commit wrote must be on disk
@@ -273,7 +295,7 @@ impl Installing {
             installed(name)
                 .filter(|version| whole(&local.join(format!("{name}-{version}")), name, version))
         };
-        let mut changed = false;
+        let mut changed = self.cleared;
         let mut leftovers = Vec::new();
         for add in &self.adds {
             let now = whole(&add.name);
@@ -371,6 +393,7 @@ mod tests {
             assumed: Vec::new(),
             build_only: BTreeSet::new(),
             done: false,
+            cleared: false,
         }
     }
 

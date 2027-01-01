@@ -811,15 +811,25 @@ pub fn target_in(dir: &Path) -> Target {
 }
 
 /// Builds each package into `dir` and writes the repository's sync
-/// database, `<name>.db`, beside them, giving each file's real size.
+/// database, `<name>.db`, beside them, giving each file's real size and
+/// checksum.
 pub fn write_repo(dir: &Path, name: &str, packages: &[Pkg]) {
     fs::create_dir_all(dir).unwrap();
     let file = fs::File::create(dir.join(format!("{name}.db"))).unwrap();
     let mut archive = tar::Builder::new(file);
     for package in packages {
         let built = package.build();
-        fs::write(dir.join(package.file_name()), &built).unwrap();
-        let desc = package.desc_with(Some((built.len() as u64, package.installed_size())));
+        let file = dir.join(package.file_name());
+        fs::write(&file, &built).unwrap();
+        let mut desc = package.desc_with(Some((built.len() as u64, package.installed_size())));
+        let sum = Command::new("sha256sum")
+            .arg(&file)
+            .output()
+            .unwrap()
+            .stdout;
+        let sum = String::from_utf8(sum).unwrap();
+        let (sum, _) = sum.split_once(' ').unwrap();
+        write!(desc, "%SHA256SUM%\n{sum}\n\n").unwrap();
         archive
             .append_data(
                 &mut package.entry_header(&desc),

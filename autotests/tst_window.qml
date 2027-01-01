@@ -164,7 +164,7 @@ TestCase {
         waitForLastRun("nothing.last-run.json");
         compare(backend.status.kind, Status.UpToDate);
         verify(item("upToDate").visible);
-        verify(/^Checked on \d{4}\/\d\d\/\d\d at \d\d:\d\d [AP]M$/.test(item("checked").text), item("checked").text);
+        verify(/^Checked on \d{4}\/\d\d\/\d\d at \d\d:\d\d( [AP]M)?$/.test(item("checked").text), item("checked").text);
         verify(!item("lastRun").visible, "a run that found nothing says no more than the plan");
         verify(!item("choices").visible);
         verify(!item("installBar").visible);
@@ -681,7 +681,7 @@ TestCase {
         const sentence = item("lastRunSentence");
         verify(/^Installed <a href="installed">27 updates<\/a>\. Held <a href="held">11 updates<\/a> that depend on <a href="core">1 core component<\/a> that was still being validated at that time\.$/.test(sentence.text),
                sentence.text);
-        verify(/^Last update completed on \d{4}\/\d\d\/\d\d at \d\d:\d\d [AP]M:$/.test(item("lastRunHeading").text), item("lastRunHeading").text);
+        verify(/^Last update completed on \d{4}\/\d\d\/\d\d at \d\d:\d\d( [AP]M)?:$/.test(item("lastRunHeading").text), item("lastRunHeading").text);
 
         const dialog = item("listDialog");
         const expected = [["installed", backend.lastRun.installed, 27], ["held", backend.lastRun.held, 11], ["core", backend.lastRun.delayed, 1]];

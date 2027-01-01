@@ -743,6 +743,8 @@ impl Machine {
             .iter()
             .map(|&speed| Server::start(&path("mirror"), speed))
             .collect();
+        let gnupg = keyring(dir.path());
+        fs::create_dir_all(&gnupg).unwrap();
         let mut conf = format!(
             "[options]\nRootDir = {root}\nDBPath = {db}/\nCacheDir = {cache}/\n\
              LogFile = {log}\nGPGDir = {gnupg}/\nHookDir = {hooks}/\nArchitecture = x86_64\n\
@@ -751,7 +753,7 @@ impl Machine {
             db = path("db").display(),
             cache = path("cache").display(),
             log = path("pacman.log").display(),
-            gnupg = path("gnupg").display(),
+            gnupg = gnupg.display(),
             hooks = path("hooks").display(),
         );
         // Only root can download as another user: a test run as a person
@@ -778,6 +780,17 @@ impl Machine {
             target,
             servers,
         }
+    }
+}
+
+/// pacman's keyring for the sandbox in `dir`. In a container every sandbox has
+/// the same one: libalpm reads the first it is given for as long as the process
+/// runs.
+pub fn keyring(dir: &Path) -> PathBuf {
+    if rustix::process::geteuid().is_root() {
+        std::env::temp_dir().join("saferupdate-tests/gnupg")
+    } else {
+        dir.join("gnupg")
     }
 }
 

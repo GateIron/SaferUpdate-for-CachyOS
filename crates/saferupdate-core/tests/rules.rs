@@ -2559,6 +2559,296 @@ fn a_kernel_its_modules_and_their_driver_install_only_as_a_set_that_fits() {
     }
 }
 
+#[test]
+fn a_report_on_any_part_or_its_wait_holds_the_whole_set() {
+    let set = [
+        ("linux", "7.4.1-1", "", "7.4.1-1-linux"),
+        ("nvidia-utils", "621-1", "", ""),
+        (
+            "nvidia-open",
+            "621-1",
+            "linux nvidia-utils=621",
+            "7.4.1-1-linux",
+        ),
+        ("lib32-nvidia-utils", "621-1", "nvidia-utils=621", ""),
+        (
+            "nvidia-open-lts",
+            "621-1",
+            "linux-lts nvidia-utils=621",
+            "6.18.3-1-linux-lts",
+        ),
+    ];
+    let older = |mut found: Recorded, waiting: &str| {
+        let kept = set.map(|(name, version, needs, release)| {
+            let age = if name == waiting { 5 } else { 16 };
+            (name, version, age, needs, release)
+        });
+        let mut local = Local {
+            kept: kept_arch(&kept),
+            ..Local::default()
+        };
+        let plan = arch_machine(1).plan_settled(&Rules::default(), &mut found, &mut local);
+        archived_versions(&plan).len()
+    };
+
+    assert_eq!(older(Recorded::new(), ""), set.len());
+    for (name, version, ..) in set {
+        let reported = Recorded::new()
+            .reported(name, "black screen", "", days_ago(3))
+            .about_versions(&[version]);
+        assert_eq!(older(reported, ""), 0, "{name}");
+        assert_eq!(older(Recorded::new(), name), 0, "{name}");
+    }
+}
+
+/// What a repository offers need not match: a module follows its kernel by a
+/// day, or is for the kernel before.
+#[test]
+fn a_kernel_offered_installs_only_with_a_module_known_to_be_for_it() {
+    const NEEDS: &str = "linux nvidia-utils=620";
+    const BEFORE: &str = "7.4.1-1-linux";
+    const OFFERED: &str = "7.4.2-1-linux";
+    let linux = |age| ("linux", "7.4.2-1", age, "", OFFERED);
+    let module = |age, release| ("nvidia-open", "620-9", age, NEEDS, release);
+    let urgent = || Recorded::new().flaw("CVE-2026-1", true, "linux", "7.3.8-1", "7.4.2-1");
+    let reported = || {
+        let reported = urgent().reported("nvidia-open", "black screen", "", days_ago(0));
+        reported.about_versions(&["620-9"])
+    };
+
+    for (why, [kernel, age], found, kept, installs) in [
+        (
+            "both are for one another",
+            [20, 20],
+            Recorded::new(),
+            vec![linux(20), module(20, OFFERED)],
+            vec!["linux 7.4.2-1", "nvidia-open 620-9"],
+        ),
+        (
+            "neither file was read",
+            [20, 20],
+            Recorded::new(),
+            vec![],
+            vec![],
+        ),
+        (
+            "the module is for the kernel before",
+            [20, 20],
+            Recorded::new(),
+            vec![linux(20), module(20, BEFORE)],
+            vec![],
+        ),
+        (
+            "the module is for the kernel before, which has waited too",
+            [20, 20],
+            Recorded::new(),
+            vec![
+                linux(20),
+                module(20, BEFORE),
+                ("linux", "7.4.1-1", 24, "", BEFORE),
+            ],
+            vec!["linux 7.4.1-1", "nvidia-open 620-9"],
+        ),
+        (
+            "the module offered is for a later kernel, and the one before fits",
+            [20, 1],
+            Recorded::new(),
+            vec![
+                linux(20),
+                module(1, "7.4.3-1-linux"),
+                ("nvidia-open", "620-8.1", 20, NEEDS, OFFERED),
+            ],
+            vec!["linux 7.4.2-1", "nvidia-open 620-8.1"],
+        ),
+        (
+            "the module was built again for the same kernel a day ago",
+            [20, 1],
+            Recorded::new(),
+            vec![
+                linux(20),
+                module(1, OFFERED),
+                ("nvidia-open", "620-8.1", 20, NEEDS, OFFERED),
+            ],
+            vec![],
+        ),
+        (
+            "an urgent fix, before its module is built",
+            [0, 9],
+            urgent(),
+            vec![linux(0), module(9, BEFORE)],
+            vec![],
+        ),
+        (
+            "an urgent fix brings the module made for it",
+            [0, 0],
+            urgent(),
+            vec![linux(0), module(0, OFFERED)],
+            vec!["linux 7.4.2-1", "nvidia-open 620-9"],
+        ),
+        (
+            "an urgent fix, with a report on the module made for it",
+            [0, 0],
+            reported(),
+            vec![linux(0), module(0, OFFERED)],
+            vec![],
+        ),
+    ] {
+        let mut found = found;
+        let mut local = Local {
+            kept: kept_arch(&kept),
+            ..Local::default()
+        };
+        let machine = arch_graphics(kernel, ("620", age));
+        let plan = machine.plan_settled(&Rules::default(), &mut found, &mut local);
+        assert_eq!(versions_installed(&plan), installs, "{why}");
+    }
+}
+
+/// Nothing tells the package manager that the kernel goes with it.
+#[test]
+fn a_kernel_waits_with_a_module_whose_driver_is_no_longer_offered() {
+    let offered = |package: Pkg, age| package.without_files().built(days_ago(age));
+    let machine = Machine::new()
+        .installed([
+            pkg("linux", "7.3.8-1").kernel(),
+            pkg("nvidia-open", "620-7")
+                .depends("linux")
+                .depends("nvidia-utils=620")
+                .module("7.3.8-1-linux"),
+            pkg("nvidia-utils", "620-1"),
+        ])
+        .repo(
+            "extra",
+            [
+                offered(pkg("linux", "7.4.2-1"), 16),
+                offered(
+                    pkg("nvidia-open", "624-1")
+                        .depends("linux")
+                        .depends("nvidia-utils=624"),
+                    15,
+                ),
+                offered(pkg("nvidia-utils", "625-1"), 1),
+            ],
+        );
+    let needs = "linux nvidia-utils=624";
+    let kept = [
+        ("linux", "7.4.2-1", 16, "", "7.4.2-1-linux"),
+        ("nvidia-open", "624-1", 15, needs, "7.4.2-1-linux"),
+    ];
+
+    assert_eq!(installed_with(&machine, &kept), [""; 0]);
+}
+
+/// The name, source, installed, kept and offered versions of a package, and the
+/// kernel it has a module for, with the releases its installed and its kept build
+/// are for.
+type Part<'t> = (&'t str, &'t str, [&'t str; 3], Option<[&'t str; 3]>);
+
+/// What installs of `parts`, whose kept builds have waited and whose offered
+/// ones have not.
+fn installed_of(parts: &[Part<'_>]) -> Vec<String> {
+    let mut machine = Machine::new();
+    let mut offered = Vec::new();
+    let mut kept = Kept::default();
+    for &(name, base, [installed, waited, newest], made_for) in parts {
+        let is_kernel = made_for.is_none() && name.starts_with("linux");
+        let build = |version: &str| {
+            let package = pkg(name, version).base(base);
+            made_for.map_or(package.clone(), |[kernel, ..]| package.depends(kernel))
+        };
+        let now = build(installed);
+        machine = machine.installed([match made_for {
+            Some([_, release, _]) => now.module(release),
+            None if is_kernel => now.kernel(),
+            None => now,
+        }]);
+        offered.push(build(newest).without_files().built(days_ago(1)));
+        let own = |version: &str| is_kernel.then(|| format!("{version}-{name}"));
+        let needs = made_for.map_or("", |[kernel, ..]| kernel);
+        let modules = made_for.map(|[.., release]| release.to_owned());
+        let newest_modules = made_for.map(|_| "9-9-other".to_owned());
+        for (version, age, release) in [
+            (waited, 16, own(waited).or(modules)),
+            (newest, 1, own(newest).or(newest_modules)),
+        ] {
+            let release = release.unwrap_or_default();
+            let build = [(name, version, age, needs, &*release)];
+            for build in kept_arch(&build).of("extra", name) {
+                kept.add(KeptBuild {
+                    base: base.to_owned(),
+                    ..build.clone()
+                });
+            }
+        }
+    }
+    let machine = machine.repo("extra", offered);
+    let mut local = Local {
+        kept,
+        ..Local::default()
+    };
+    let plan = machine.plan_settled(&Rules::default(), &mut Recorded::new(), &mut local);
+    versions_installed(&plan)
+}
+
+/// As Arch builds `r8168` and `r8168-lts`, or a module with its driver or with
+/// its kernel.
+#[test]
+fn modules_from_a_shared_source_all_fit_and_install_once() {
+    const LINUX: Part<'_> = ("linux", "linux", ["7.3.8-1", "7.4.1-1", "7.4.2-1"], None);
+    const LTS: Part<'_> = (
+        "linux-lts",
+        "linux-lts",
+        ["6.18.3-1", "6.18.5-1", "6.18.9-1"],
+        None,
+    );
+    const NOW: &str = "7.3.8-1-linux";
+    const NEXT: &str = "7.4.1-1-linux";
+    const LTS_NEXT: &str = "6.18.5-1-linux-lts";
+    let network = |name, kernel, now, next| {
+        let versions = ["1-1", "1-5", "1-9"];
+        (name, "r8168", versions, Some([kernel, now, next]))
+    };
+    let r8168 = network("r8168", "linux", NOW, NEXT);
+    let for_lts = |next| network("r8168-lts", "linux-lts", "6.18.3-1-linux-lts", next);
+    let driver_versions = ["620-1", "621-1", "625-1"];
+    let driver = ("nvidia-utils", "nvidia-utils", driver_versions, None);
+    let with_driver = |next| {
+        let made_for = Some(["linux", NOW, next]);
+        ("nvidia-open", "nvidia-utils", driver_versions, made_for)
+    };
+    let with_kernel = ("linux-zfs", "linux", LINUX.2, Some(["linux", NOW, NEXT]));
+
+    let fits: [(&[Part<'_>], &[&str]); 3] = [
+        (
+            &[LINUX, LTS, r8168, for_lts(LTS_NEXT)],
+            &[
+                "linux 7.4.1-1",
+                "linux-lts 6.18.5-1",
+                "r8168 1-5",
+                "r8168-lts 1-5",
+            ],
+        ),
+        (
+            &[LINUX, driver, with_driver(NEXT)],
+            &["linux 7.4.1-1", "nvidia-open 621-1", "nvidia-utils 621-1"],
+        ),
+        (
+            &[LINUX, with_kernel],
+            &["linux 7.4.1-1", "linux-zfs 7.4.1-1"],
+        ),
+    ];
+    for (parts, installs) in fits {
+        assert_eq!(installed_of(parts), installs);
+    }
+    let one_is_for_another = [
+        installed_of(&[LINUX, LTS, r8168, for_lts("6.18.4-1-linux-lts")]),
+        installed_of(&[LINUX, driver, with_driver("7.4.0-1-linux")]),
+    ];
+    for installs in one_is_for_another {
+        assert_eq!(installs, [""; 0]);
+    }
+}
+
 /// The kernel offered has waited, and a newer module, for a newer driver, is a
 /// day old.
 #[test]
@@ -2723,6 +3013,20 @@ fn arch_graphics(kernel: i64, driver: (&str, i64)) -> Machine {
         )
 }
 
+/// What installs, from either place.
+fn versions_installed(plan: &Plan) -> Vec<String> {
+    let packages = plan.packages().iter();
+    let offered = packages
+        .filter(|entry| entry.status == Status::Install)
+        .map(|entry| (&*entry.package.name, &*entry.package.version));
+    let mut installed: Vec<String> = offered
+        .chain(archived_versions(plan))
+        .map(|(name, version)| format!("{name} {version}"))
+        .collect();
+    installed.sort();
+    installed
+}
+
 fn installed_by(plan: &Plan) -> Vec<&str> {
     let packages = plan.packages().iter();
     packages
@@ -2734,20 +3038,28 @@ fn installed_by(plan: &Plan) -> Vec<&str> {
 #[test]
 fn a_kernel_and_the_module_built_for_it_install_together() {
     let rules = Rules::default();
-    let plan = |machine: Machine| machine.plan_with(&rules, &mut Recorded::new());
-    let reported = || {
-        Recorded::new()
-            .reported("nvidia-open", "black screen", "", days_ago(3))
-            .about_versions(&["620-9"])
+    let plan_with = |machine: Machine, mut found: Recorded| {
+        let needs = "linux nvidia-utils=620";
+        let mut local = Local {
+            kept: kept_arch(&[
+                ("linux", "7.4.2-1", 20, "", "7.4.2-1-linux"),
+                ("nvidia-open", "620-9", 20, needs, "7.4.2-1-linux"),
+            ]),
+            ..Local::default()
+        };
+        machine.plan_settled(&rules, &mut found, &mut local)
     };
+    let plan = |machine| plan_with(machine, Recorded::new());
+    let reported = Recorded::new()
+        .reported("nvidia-open", "black screen", "", days_ago(3))
+        .about_versions(&["620-9"]);
 
     let ready = plan(arch_graphics(20, ("620", 20)));
     assert_eq!(installed_by(&ready), ["linux", "nvidia-open"]);
     let waiting = [
-        plan(arch_graphics(20, ("625", 1))),
         plan(arch_graphics(20, ("620", 20)).ignoring("linux")),
         plan(arch_graphics(20, ("620", 20)).ignoring("nvidia-open")),
-        arch_graphics(20, ("620", 20)).plan_with(&rules, &mut reported()),
+        plan_with(arch_graphics(20, ("620", 20)), reported),
     ];
     for plan in &waiting {
         assert_eq!(installed_by(plan), Vec::<&str>::new());
@@ -2827,7 +3139,7 @@ fn a_kernel_behind_its_module_catches_up() {
 
     for offered in [same_module, newer_module] {
         let machine = machine.clone().repo("extra", [linux(20), offered]);
-        let plan = machine.plan_with(&Rules::default(), &mut Recorded::new());
-        assert!(installed_by(&plan).contains(&"linux"));
+        let read = ("linux", "7.4.2-1", 20, "", "7.4.2-1-linux");
+        assert_eq!(installed_with(&machine, &[read]), ["linux"]);
     }
 }

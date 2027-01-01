@@ -656,7 +656,7 @@ impl Rules {
             if reason.waited_out().is_none() {
                 continue;
             }
-            if self.boot.starts_machine(node) {
+            if self.boot.waits(graph, node) {
                 if !matches!(reason, HoldReason::NewBootBuild { .. }) {
                     continue;
                 }

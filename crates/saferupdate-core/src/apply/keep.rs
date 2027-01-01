@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Keeping the builds of what starts the machine, and of the modules made for
-//! its kernels, while they wait: each is downloaded the night it is first offered, and deleted once it can install
-//! no more.
+//! its kernels, while they wait: each is downloaded the night it is first
+//! offered, and deleted once it can install no more.
 
 use super::handle::Handle;
 use super::preflight::Room;
@@ -12,6 +12,7 @@ use crate::Error;
 use crate::kept::{Kept, KeptBuild, Standing, file_of};
 use crate::offered::FirstOffered;
 use crate::pacman::{configured_alpm, kernel_files};
+use crate::plan::{ArchivedBuild, Status};
 use pacmanconf::Config;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -29,6 +30,12 @@ impl Run<'_> {
         let alpm = configured_alpm(config, &self.target.databases())?;
         let offered = FirstOffered::load(&self.target.first_offered());
         let now = i64::try_from(now()).unwrap_or(i64::MAX);
+        let files = alpm
+            .localdb()
+            .pkgs()
+            .iter()
+            .map(|package| kernel_files(package));
+        let kernels: Vec<_> = files.filter(|files| files.kernel.is_some()).collect();
         kept.prune(
             |name| {
                 let offering = |db: &alpm::Db| Some(db.pkg(name).ok()?.version().to_string());
@@ -38,9 +45,50 @@ impl Run<'_> {
                 })
             },
             |build| self.rules.boot_wait_is_over(build, &offered, now),
+            &kernels,
         );
         self.save_kept(&kept)?;
         Ok(kept)
+    }
+
+    /// Deletes each build kept that the plan installs and whose file libalpm
+    /// refuses, at the signature level it installs the build at, and says
+    /// whether there was one.
+    pub(super) fn drop_damaged(&self, config: &Config) -> Result<bool, Error> {
+        let Some(plan) = &self.plan else {
+            return Ok(false);
+        };
+        let handle = self.open_handle(config)?;
+        let alpm = handle.alpm();
+        let level = |build: &ArchivedBuild| {
+            let is_it = |name: &str, version: &str| build.name == name && build.version == version;
+            let mut older = plan.archived().iter().map(|entry| &entry.build);
+            if older.any(|older| is_it(&older.name, &older.version)) {
+                return Some(alpm.remote_file_siglevel());
+            }
+            let mut installs = plan.packages().iter();
+            installs.find(|entry| {
+                entry.status == Status::Install
+                    && is_it(&entry.package.name, &entry.package.version)
+            })?;
+            let mut dbs = alpm.syncdbs().iter();
+            Some(dbs.find(|db| db.name() == build.repository)?.siglevel())
+        };
+        let kept = Kept::without_damaged(&self.target.kept(), |KeptBuild { build, .. }, path| {
+            let Some(level) = level(build) else {
+                return true;
+            };
+            let loaded = alpm.pkg_load(path.to_string_lossy().as_ref(), true, level);
+            loaded
+                .inspect_err(|error| {
+                    eprintln!("{} {} is kept no more: {error}", build.name, build.version);
+                })
+                .is_ok()
+        });
+        if let Some(kept) = &kept {
+            self.save_kept(kept)?;
+        }
+        Ok(kept.is_some())
     }
 
     /// Downloads the builds the plan found worth keeping that are not kept

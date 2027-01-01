@@ -128,9 +128,12 @@ again, `7.4.0-2` after `7.4.0-1`, takes over the wait of the build before it, an
 is itself out for 7 days at least; the build before it no longer installs, unless
 the new one was made for another version of the graphics driver or the kernel.
 
-An earlier kernel installs only with the builds of `nvidia-open`, `r8168` and the
-like whose modules are for it, once those have waited too. A kernel that an AUR
-package has a module for installs in its newest version only.
+A kernel installs only with the builds of `nvidia-open`, `r8168` and the like
+whose modules are for it, once those, the driver they need and its 32-bit
+libraries have waited too. One that installs at once for a flaw used in attacks
+brings the builds made for it. A downloaded file that is damaged is deleted, and
+what installs only with it stays. A kernel that an AUR package has a module for
+installs in its newest version only.
 
 Arch's and CachyOS's trackers are read for every package. A report counts for
 60 days.

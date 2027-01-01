@@ -63,18 +63,28 @@ impl BootRules {
         self.packages.iter().any(|named| named == package)
     }
 
-    /// The releases of what starts the machine, and of the modules made for its
-    /// kernels: a build of either that is kept counts its days from when it was
-    /// offered.
+    /// Whether a new build of a package waits as what starts the machine does:
+    /// that itself, and what goes with the modules made for an installed kernel.
+    pub(super) fn waits(&self, graph: &Graph<'_>, node: &Node<'_>) -> bool {
+        self.starts_machine(node) || graph.is_part(node.name())
+    }
+
+    /// The releases of what waits, and of what requires one of them at its
+    /// exact version: a build of either that is kept counts its days from when
+    /// it was offered.
     pub(super) fn offered(&self, graph: &Graph<'_>) -> impl Iterator<Item = Release> {
-        let ready_built: Vec<&str> = graph.ready_built().iter().map(|built| built.name).collect();
+        let waiting = graph.nodes().filter(|node| self.waits(graph, node));
+        let waiting: Vec<&str> = waiting.map(Node::name).collect();
         graph
             .nodes()
-            .filter(move |node| self.starts_machine(node) || ready_built.contains(&node.name()))
+            .filter(move |node| {
+                waiting.contains(&node.name())
+                    || waiting.iter().any(|other| node.offered().pins(other))
+            })
             .map(Node::release)
     }
 
-    /// None when no boot package is offered.
+    /// None when nothing offered waits as what starts the machine does.
     pub(super) fn read_tracker(
         &self,
         graph: &Graph<'_>,
@@ -82,12 +92,13 @@ impl BootRules {
     ) -> Option<TrackerAnswer> {
         graph
             .nodes()
-            .any(|node| self.starts_machine(node))
+            .any(|node| self.waits(graph, node))
             .then(|| tracker.open_issues())
     }
 
-    /// Holds each boot package whose build is reported, too new, or, with
-    /// the tracker unreadable, could not be checked.
+    /// Holds each boot package, and what goes with the modules made for a
+    /// kernel, whose build is reported, too new, or, with the tracker
+    /// unreadable, could not be checked.
     pub(super) fn nominate(
         &self,
         graph: &Graph<'_>,
@@ -99,7 +110,7 @@ impl BootRules {
         let Some(tracker) = tracker else {
             return;
         };
-        for node in graph.nodes().filter(|node| self.starts_machine(node)) {
+        for node in graph.nodes().filter(|node| self.waits(graph, node)) {
             let package = &node.offer().package;
             let since = offered
                 .since(&package.name, &package.version)
@@ -107,9 +118,7 @@ impl BootRules {
             let qualifies = self.qualifies(&package.name, &package.version, since, offered);
             let reason = match tracker {
                 Ok(issues) => {
-                    let reports =
-                        self.tracker
-                            .reports(issues, &package.version, package.build_date);
+                    let reports = self.reports(node, issues, &package.version, package.build_date);
                     if !reports.is_empty() {
                         HoldReason::ReportedBootBuild { reports }
                     } else if now < qualifies {
@@ -124,6 +133,23 @@ impl BootRules {
                 },
             };
             holds.entry(package.name.clone()).or_insert(reason);
+        }
+    }
+
+    /// The tracker's numbers for the reports that `version` of the package
+    /// `node` offers, built at `built`, does not boot. It is about kernels and
+    /// the packages named, and a module's version can be that of a kernel.
+    pub(super) fn reports(
+        &self,
+        node: &Node<'_>,
+        issues: &[Issue],
+        version: &str,
+        built: i64,
+    ) -> Vec<u64> {
+        if self.starts_machine(node) {
+            self.tracker.reports(issues, version, built)
+        } else {
+            Vec::new()
         }
     }
 

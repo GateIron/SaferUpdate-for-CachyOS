@@ -18,6 +18,7 @@ mod support;
 
 use saferupdate_core::apply::{Progress, Step, Update};
 use saferupdate_core::conflicts::{FileConflict, FileConflicts};
+use saferupdate_core::kept::Kept;
 use saferupdate_core::offered::FirstOffered;
 use saferupdate_core::plan::{HoldReason, InTheWay, Need, Unsigned};
 use saferupdate_core::planner::Pick;
@@ -26,14 +27,16 @@ use saferupdate_core::rules::Rules;
 use saferupdate_core::sources::{Issue, Maintainers, Sources, Tracker, Unavailable};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::Ordering;
 use std::sync::{Mutex, MutexGuard, PoisonError, mpsc};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use support::shown::{chosen_from, pick_from};
-use support::{MAINTAINER, Machine, Pkg, Recorded, Sandbox, Signer, pass_signals, pkg, write_repo};
+use support::{
+    MAINTAINER, Machine, Pkg, Recorded, Sandbox, Signer, keyring, pass_signals, pkg, write_repo,
+};
 
 const LAST_RUN_SCHEMA: &str = include_str!("../../../schema/last-run.schema.json");
 
@@ -904,6 +907,216 @@ fn a_build_kept_while_it_waited_installs_once_the_mirror_has_moved_on() {
     assert_eq!(keep(), files(&["3-1"]));
 }
 
+/// What goes wrong with a file kept.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Damage {
+    Bytes,
+    Signature,
+    /// Its bytes, once all is planned and downloaded.
+    BytesLate,
+}
+
+impl Damage {
+    fn of(self, file: &Path) {
+        if self == Self::Signature {
+            fs::remove_file(format!("{}.sig", file.display())).unwrap();
+        } else {
+            let size = file.metadata().unwrap().len();
+            fs::write(file, vec![0; size.try_into().unwrap()]).unwrap();
+        }
+    }
+}
+
+/// A set whose second version has waited while the third is offered, beside an
+/// update of `tool`. The file of each of `parts` is damaged in turn: the set
+/// stays, `tool` installs, and the file is kept no more. At the end, with
+/// nothing damaged, `installs` do.
+fn damage_each(
+    set: impl Fn(u32) -> Vec<Pkg>,
+    parts: &[&str],
+    installs: &[(&str, &str)],
+    damage: Damage,
+) {
+    let offer = |sandbox: &Sandbox, version: u32, age, tool: u32| {
+        let dir = sandbox.path("mirror/core");
+        let _ = fs::remove_dir_all(&dir);
+        let set = set(version)
+            .into_iter()
+            .map(|part| part.built(days_ago(age)));
+        let builds: Vec<Pkg> = set.chain([pkg("tool", &format!("{tool}-1"))]).collect();
+        write_repo(&dir, "core", &builds);
+        if damage == Damage::Signature {
+            let files: Vec<PathBuf> = builds.iter().map(|pkg| dir.join(pkg.file_name())).collect();
+            sign(&files);
+        }
+    };
+    let options: &[&str] = match damage {
+        Damage::Signature => &["SigLevel = PackageRequired"],
+        _ => &[],
+    };
+    let sandbox = Machine::new()
+        .installed(set(1).into_iter().chain([pkg("tool", "1-1")]))
+        .mirror("core", [pkg("tool", "1-1")])
+        .sandbox(&[None], options);
+    let waiting = |days: u32| {
+        let conf = sandbox.path("saferupdate.conf");
+        let packages = r#"packages = ["nvidia-utils", "library"]"#;
+        fs::write(&conf, format!("[boot]\nwait_days = {days}\n{packages}\n")).unwrap();
+        Rules::with_overrides(&conf).unwrap()
+    };
+    let rules = waiting(14);
+    for (version, age) in [(2, 10), (3, 1)] {
+        offer(&sandbox, version, age, 1);
+        update(&sandbox, &rules)
+            .keep_waiting(Recorded::new().sources())
+            .unwrap();
+    }
+    let rules = waiting(9);
+    let kept = sandbox.target.kept();
+    let whole: Vec<(PathBuf, Vec<u8>)> = fs::read_dir(&kept)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .map(|path| (path.clone(), fs::read(path).unwrap()))
+        .collect();
+    let restore = || {
+        for (path, contents) in &whole {
+            fs::write(path, contents).unwrap();
+        }
+    };
+
+    for (tool, part) in (2..).zip(parts) {
+        restore();
+        offer(&sandbox, 3, 1, tool);
+        let file = kept.join(format!("{part}-2-1-any.pkg.tar.zst"));
+        let (sender, progress) = mpsc::channel();
+        let late = (damage == Damage::BytesLate).then(|| file.clone());
+        if late.is_none() {
+            damage.of(&file);
+        }
+        let watcher = thread::spawn(move || {
+            let mut late = late;
+            for event in progress {
+                if matches!(event, Progress::Step(Step::Checking))
+                    && let Some(file) = late.take()
+                {
+                    damage.of(&file);
+                }
+            }
+        });
+        let record = update(&sandbox, &rules)
+            .with_progress(sender)
+            .run(Recorded::new().sources());
+        watcher.join().unwrap();
+
+        let case = format!("{part}, {damage:?}: {record:#?}");
+        assert_eq!(record.outcome, Outcome::Installed, "{case}");
+        let (before, now) = (format!("{}-1", tool - 1), format!("{tool}-1"));
+        assert_eq!(
+            record.installed,
+            [installed("tool", Some(&before), &now)],
+            "{case}"
+        );
+        assert!(!Kept::load(&kept).has(part, "2-1"), "{case}");
+        assert!(!file.exists(), "{case}");
+    }
+    restore();
+    let record = update(&sandbox, &rules).run(Recorded::new().sources());
+    let all: Vec<_> = installs
+        .iter()
+        .map(|(name, version)| installed(name, Some("1-1"), version))
+        .collect();
+    assert_eq!(record.installed, all, "{record:#?}");
+}
+
+#[test]
+#[ignore = "installs packages: root in a throwaway container only"]
+fn a_damaged_file_of_any_part_holds_its_set_and_nothing_else() {
+    let _serial = installing();
+    let graphics = |version: u32| {
+        let full = format!("{version}-1");
+        let pin = format!("nvidia-utils={version}");
+        vec![
+            pkg("lib32-nvidia-utils", &full).depends(&pin),
+            pkg("linux-test", &full).kernel(),
+            pkg("nvidia-open", &full)
+                .depends("linux-test")
+                .depends(&pin)
+                .module(&format!("{full}-linux-test")),
+            pkg("nvidia-utils", &full),
+        ]
+    };
+    let parts = [
+        "lib32-nvidia-utils",
+        "linux-test",
+        "nvidia-open",
+        "nvidia-utils",
+    ];
+    // The program's new build needs the library's second.
+    let library = |version: u32| {
+        let program = pkg("program", &format!("{}-1", version.min(2)));
+        vec![
+            pkg("library", &format!("{version}-1")),
+            program.depends(&format!("library={}", version.min(2))),
+        ]
+    };
+    for damage in [Damage::Bytes, Damage::Signature, Damage::BytesLate] {
+        damage_each(graphics, &parts, &parts.map(|part| (part, "2-1")), damage);
+        let both = [("library", "2-1"), ("program", "2-1")];
+        damage_each(library, &["library"], &both, damage);
+    }
+}
+
+/// The build offered is damaged while it waits: it downloads again.
+#[test]
+#[ignore = "installs packages: root in a throwaway container only"]
+fn a_damaged_file_still_offered_downloads_again() {
+    let _serial = installing();
+    let builds = |version: &str| {
+        [
+            pkg("linux-test", version).kernel().built(days_ago(1)),
+            pkg("network-module", version)
+                .depends("linux-test")
+                .module(&format!("{version}-linux-test"))
+                .built(days_ago(1)),
+            pkg("tool", version),
+        ]
+    };
+    for (part, other) in [
+        ("linux-test", "network-module"),
+        ("network-module", "linux-test"),
+    ] {
+        let sandbox = Machine::new()
+            .installed(builds("1-1"))
+            .mirror("core", builds("2-1"))
+            .sandbox(&[None], &[]);
+        let conf = sandbox.path("saferupdate.conf");
+        fs::write(&conf, "[boot]\nwait_days = 0\n").unwrap();
+        let rules = Rules::with_overrides(&conf).unwrap();
+        let keep = || {
+            update(&sandbox, &rules)
+                .keep_waiting(Recorded::new().sources())
+                .unwrap();
+            Kept::load(&sandbox.target.kept())
+        };
+        keep();
+        let file = format!("{part}-2-1-any.pkg.tar.zst");
+        Damage::Bytes.of(&sandbox.target.kept().join(file));
+
+        let run = || update(&sandbox, &rules).run(Recorded::new().sources());
+        let record = run();
+        assert_eq!(
+            record.installed,
+            [installed("tool", Some("1-1"), "2-1")],
+            "{record:#?}"
+        );
+        assert!(!Kept::load(&sandbox.target.kept()).has(part, "2-1"));
+        let kept = keep();
+        assert!(kept.has(part, "2-1") && kept.has(other, "2-1"));
+        let names: Vec<String> = run().installed.into_iter().map(|one| one.name).collect();
+        assert_eq!(names, ["linux-test", "network-module"]);
+    }
+}
+
 #[test]
 #[ignore = "installs packages: root in a throwaway container only"]
 fn a_build_no_trusted_key_signed_is_not_kept() {
@@ -971,7 +1184,7 @@ fn an_archived_build_signed_by_a_trusted_key_installs() {
     let _serial = installing();
     let (sandbox, mut recorded) = walkback(&["SigLevel = PackageRequired"]);
     let archived = sandbox.path("mirror/archive/linux-test-2-1-any.pkg.tar.zst");
-    sign(&sandbox, &archived);
+    sign(&[archived]);
 
     let record = run(&sandbox, &mut recorded);
 
@@ -1359,13 +1572,14 @@ fn a_gateiron_release_waits_where_pacman_requires_signed_files() {
     );
 }
 
-/// Signs `file` with a key made here, which pacman's keyring in the sandbox
-/// trusts.
-fn sign(sandbox: &Sandbox, file: &Path) {
-    let keyring = sandbox.path("gnupg");
-    let home = sandbox.path("signer");
-    fs::create_dir_all(&home).unwrap();
-    fs::set_permissions(&home, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+/// Signs `files` with a key made here, which the sandboxes' keyring trusts.
+fn sign(files: &[PathBuf]) {
+    let keyring = keyring(Path::new(""));
+    let home = keyring.with_file_name("signer");
+    for dir in [&keyring, &home] {
+        fs::create_dir_all(dir).unwrap();
+        fs::set_permissions(dir, PermissionsExt::from_mode(0o700)).unwrap();
+    }
     let uid = "SaferUpdate Tests <tests@saferupdate.invalid>";
     let gpg = |args: &[&str]| {
         let status = Command::new("gpg")
@@ -1386,25 +1600,29 @@ fn sign(sandbox: &Sandbox, file: &Path) {
             .unwrap();
         assert!(status.success(), "pacman-key {args:?}");
     };
-    gpg(&["--quick-gen-key", uid, "ed25519", "sign", "never"]);
-    let key = sandbox.path("signer.asc");
-    gpg(&[
-        "--armor",
-        "--output",
-        key.to_str().unwrap(),
-        "--export",
-        uid,
-    ]);
-    let signature = format!("{}.sig", file.display());
-    gpg(&[
-        "--detach-sign",
-        "--output",
-        &signature,
-        file.to_str().unwrap(),
-    ]);
-    pacman_key(&["--init"]);
-    pacman_key(&["--add", key.to_str().unwrap()]);
-    pacman_key(&["--lsign-key", "tests@saferupdate.invalid"]);
+    let key = home.join("signer.asc");
+    if !key.exists() {
+        gpg(&["--quick-gen-key", uid, "ed25519", "sign", "never"]);
+        gpg(&[
+            "--armor",
+            "--output",
+            key.to_str().unwrap(),
+            "--export",
+            uid,
+        ]);
+        pacman_key(&["--init"]);
+        pacman_key(&["--add", key.to_str().unwrap()]);
+        pacman_key(&["--lsign-key", "tests@saferupdate.invalid"]);
+    }
+    for file in files {
+        let signature = format!("{}.sig", file.display());
+        gpg(&[
+            "--detach-sign",
+            "--output",
+            &signature,
+            file.to_str().unwrap(),
+        ]);
+    }
     for home in [&home, &keyring] {
         let _ = Command::new("gpgconf")
             .arg("--homedir")

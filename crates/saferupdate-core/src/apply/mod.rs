@@ -957,29 +957,28 @@ impl<'u> Run<'u> {
     }
 
     /// Finishes a run cut short first, and ends there, so that what was
-    /// finished is told before anything else installs.
+    /// finished is told before anything else installs. A build kept whose file
+    /// was damaged since would stop all of it, so it plans again without that.
     fn apply(&mut self, mut sources: Sources<'_>) -> Result<Outcome, Error> {
         let (_lock, config) = self.begin()?;
         if let Some(outcome) = self.finish_interrupted(&config)? {
             return Ok(outcome);
         }
         self.preflight(&config).map_err(Error::Refused)?;
-        let (plan, parts) = self.plan_what_starts(&config, &mut sources)?;
-        for why in &self.left_out {
-            self.report(Progress::Warning(why.clone()));
-        }
-        lock(&self.shared).errors.append(&mut self.left_out);
-        let builds = plan.builds().next().is_some();
-        let first = parts.as_ref().map_or(&plan, |parts| &parts.first);
-        let expected = Expected::of(first);
-        if expected.is_empty() && !builds {
-            return Ok(Outcome::NothingToInstall);
-        }
-        if !expected.is_empty() {
-            self.install(&config, first, expected, (&[], &[]))?;
-            if let Err(error) = self.prune_kept(&config) {
-                self.report(Progress::Warning(chain(&error)));
+        let (plan, parts) = loop {
+            match self.install_what_starts(&config, &mut sources) {
+                Ok(installed) => break installed,
+                Err(error) => {
+                    let is_untouched = !lock(&self.shared).installing;
+                    if !is_untouched || !self.drop_damaged(&config)? {
+                        return Err(error);
+                    }
+                }
             }
+        };
+        let builds = plan.builds().next().is_some();
+        if Expected::of(&plan).is_empty() && !builds {
+            return Ok(Outcome::NothingToInstall);
         }
         // A cancel is not checked for here: `build_all` heeds it before each
         // build. A rebuild left undone is found again at the next check.
@@ -987,6 +986,28 @@ impl<'u> Run<'u> {
             self.build_all(&config, &plan, parts.as_deref(), sources.aur)?;
         }
         Ok(Outcome::Installed)
+    }
+
+    /// Plans, and installs what does not install after a build from the AUR.
+    fn install_what_starts(
+        &mut self,
+        config: &Config,
+        sources: &mut Sources<'_>,
+    ) -> Result<(Plan, Option<Box<Parts>>), Error> {
+        let (plan, parts) = self.plan_what_starts(config, sources)?;
+        for why in &self.left_out {
+            self.report(Progress::Warning(why.clone()));
+        }
+        lock(&self.shared).errors.append(&mut self.left_out);
+        let first = parts.as_ref().map_or(&plan, |parts| &parts.first);
+        let expected = Expected::of(first);
+        if !expected.is_empty() {
+            self.install(config, first, expected, (&[], &[]))?;
+            if let Err(error) = self.prune_kept(config) {
+                self.report(Progress::Warning(chain(&error)));
+            }
+        }
+        Ok((plan, parts))
     }
 
     /// Plans, and downloads what the plan installs, until all of it, and

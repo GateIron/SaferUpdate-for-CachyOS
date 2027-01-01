@@ -122,6 +122,7 @@ pub fn replay(corpus: &Corpus, rules: &Rules, nights: &[Timestamp]) -> Vec<Night
                     })
                 },
                 |build| rules.boot_wait_is_over(build, &local.first_offered, at.as_second()),
+                &[],
             );
             Night {
                 at,

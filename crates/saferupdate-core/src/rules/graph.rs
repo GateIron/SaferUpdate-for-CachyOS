@@ -21,6 +21,11 @@ pub(crate) struct Graph<'a> {
     kept: Vec<(&'a str, Build)>,
     /// Those of `kept` with modules of an installed kernel.
     kept_modules: Vec<(&'a Kept, Build)>,
+    /// Those that a repository has.
+    ready_built: Vec<ReadyBuilt<'a>>,
+    /// What is offered that goes with those: they, and what requires them, or
+    /// what they require, at an exact version.
+    parts: BTreeSet<&'a str>,
     /// Who answers to each name, by its own or by one it provides.
     providers: HashMap<String, Vec<Provider>>,
 }
@@ -62,14 +67,19 @@ pub(super) struct Build {
 
 /// An installed package with ready-built modules of installed kernels that it
 /// needs at no version, as Arch's `nvidia-open` needs `linux`, though each
-/// build of it is made for one build of its kernel.
-pub(super) struct ReadyBuilt<'g, 'a> {
+/// build of it is made for one build of its kernel: only its files tell which.
+pub(super) struct ReadyBuilt<'a> {
     pub(super) name: &'a str,
-    pub(super) installed: &'g Build,
-    /// None when it has no new build.
-    pub(super) node: Option<&'g Node<'a>>,
-    /// The packages of those kernels.
+    /// The packages of those kernels, but for one offered in the same version
+    /// from the same source, which is made with it.
     pub(super) kernels: Vec<&'a str>,
+}
+
+impl ReadyBuilt<'_> {
+    /// Whether it is `module`, with modules for `kernel`.
+    fn ties(&self, module: &str, kernel: &str) -> bool {
+        self.name == module && self.kernels.contains(&kernel)
+    }
 }
 
 impl<'a> Graph<'a> {
@@ -107,16 +117,57 @@ impl<'a> Graph<'a> {
                     .push(provider);
             }
         }
-        Self {
+        let mut graph = Self {
             nodes,
             kept,
             kept_modules,
+            ready_built: Vec::new(),
+            parts: BTreeSet::new(),
             providers,
-        }
+        };
+        graph.ready_built = graph.find_ready_built();
+        graph.parts = graph.find_parts();
+        graph
     }
 
     pub(super) fn nodes(&self) -> impl Iterator<Item = &Node<'a>> {
         self.nodes.iter()
+    }
+
+    pub(super) fn node(&self, package: &str) -> Option<&Node<'a>> {
+        let found = self
+            .nodes
+            .binary_search_by(|node| node.name().cmp(package))
+            .ok()?;
+        Some(&self.nodes[found])
+    }
+
+    /// The installed build of `package`.
+    fn installed(&self, package: &str) -> Option<&Build> {
+        if let Some(node) = self.node(package) {
+            return node.installed();
+        }
+        let mut kept = self.kept();
+        kept.find(|(name, _)| *name == package)
+            .map(|(_, build)| build)
+    }
+
+    /// The build of `package` there is once the upgrade is done, with `holds`
+    /// waiting: the one it keeps, from `keeps` or else the installed one, if
+    /// it waits.
+    pub(super) fn after<'b>(
+        &'b self,
+        package: &str,
+        holds: &BTreeMap<String, HoldReason>,
+        keeps: &Keeps<'b>,
+    ) -> Option<&'b Build> {
+        if let Some(kept) = keeps.get(package) {
+            return Some(kept);
+        }
+        match self.node(package) {
+            Some(node) if !holds.contains_key(package) => Some(node.offered()),
+            _ => self.installed(package),
+        }
     }
 
     /// `node`, then the other packages offered from its source.
@@ -152,16 +203,22 @@ impl<'a> Graph<'a> {
     }
 
     /// Holds each kernel with an installed module built for the build of it
-    /// installed now, until the module has a new build too. One no repository
-    /// has holds none here: what is to be built again is found with the
-    /// updates from the AUR.
-    fn hold_for_modules(&self, holds: &mut BTreeMap<String, HoldReason>) {
+    /// installed now, until the module has a new build too, and what would
+    /// leave a ready-built module that does not load. One no repository has
+    /// holds none here: what is to be built again is found with the updates
+    /// from the AUR.
+    fn hold_for_modules(&self, holds: &mut BTreeMap<String, HoldReason>, keeps: &Keeps<'_>) {
+        for module in &self.ready_built {
+            let parted = self.parted(module, holds, keeps);
+            holds.extend(parted.map(|(node, reason)| (node.name().to_owned(), reason)));
+        }
         for (module, build) in &self.kept_modules {
             if module.foreign {
                 continue;
             }
             for kernel in self.nodes().filter(|node| node.offer.kernel) {
-                if build.needs_any(kernel.name()) {
+                let is_ready_built = self.is_ready_built_for(&module.name, kernel.name());
+                if build.needs_any(kernel.name()) && !is_ready_built {
                     holds.entry(kernel.name().to_owned()).or_insert_with(|| {
                         HoldReason::NeededByHeld {
                             waits_for: module.name.clone(),
@@ -182,40 +239,160 @@ impl<'a> Graph<'a> {
     }
 
     /// The installed packages of ready-built modules that a repository has.
-    pub(super) fn ready_built(&self) -> Vec<ReadyBuilt<'_, 'a>> {
+    pub(super) fn ready_built(&self) -> &[ReadyBuilt<'a>] {
+        &self.ready_built
+    }
+
+    pub(super) fn is_ready_built(&self, package: &str) -> bool {
+        self.ready_built.iter().any(|module| module.name == package)
+    }
+
+    /// Whether `package` is offered and installs only as one of a set with
+    /// ready-built modules. What is built with a kernel goes by that.
+    pub(super) fn is_part(&self, package: &str) -> bool {
+        self.parts.contains(package)
+    }
+
+    fn find_parts(&self) -> BTreeSet<&'a str> {
+        let modules = self.ready_built.iter().map(|module| module.name);
+        let mut tied: BTreeSet<&str> = modules.clone().collect();
+        for module in modules {
+            let builds = [self.installed(module), self.node(module).map(Node::offered)];
+            tied.extend(builds.into_iter().flatten().flat_map(Build::pinned));
+        }
+        let parts = self.nodes().filter(|node| {
+            self.is_ready_built(node.name())
+                || node.offered().pinned().any(|name| tied.contains(name))
+                    && !self
+                        .built_together(node)
+                        .iter()
+                        .any(|other| other.offer.kernel)
+        });
+        parts.map(Node::name).collect()
+    }
+
+    fn is_ready_built_for(&self, module: &str, kernel: &str) -> bool {
+        self.ready_built
+            .iter()
+            .any(|ready| ready.ties(module, kernel))
+    }
+
+    fn find_ready_built(&self) -> Vec<ReadyBuilt<'a>> {
         let foreign = self.kept_modules.iter().filter(|(kept, _)| kept.foreign);
         let foreign: BTreeSet<&str> = foreign.map(|(kept, _)| kept.name.as_str()).collect();
-        let installed: Vec<(&'a str, &Build, Option<&Node<'a>>)> = self
+        let installed: Vec<(&'a str, &Build)> = self
             .nodes()
-            .filter_map(|node| Some((node.name(), node.installed()?, Some(node))))
-            .chain(self.kept().map(|(name, build)| (name, build, None)))
-            .filter(|(name, ..)| !foreign.contains(name))
+            .filter_map(|node| Some((node.name(), node.installed()?)))
+            .chain(self.kept())
+            .filter(|(name, _)| !foreign.contains(name))
             .collect();
-        let kernels: Vec<(&'a str, &Build)> = installed
-            .iter()
-            .filter(|(_, build, _)| build.kernels.kernel.is_some())
-            .map(|&(name, build, _)| (name, build))
-            .collect();
+        let made_together = |module: &str, kernel: &str| {
+            let offers = self.node(module).zip(self.node(kernel));
+            offers.is_some_and(|(module, kernel)| {
+                let version = |node: &Node<'a>| &node.offer().package.version;
+                module.base() == kernel.base() && version(module) == version(kernel)
+            })
+        };
+        let is_made_for = |(module, build): (&str, &Build), (kernel, of_kernel): (&str, &Build)| {
+            of_kernel.kernels.kernel.is_some()
+                && !build.pins(kernel)
+                && (build.needs_any(kernel) || build.kernels.fit(&of_kernel.kernels))
+                && !made_together(module, kernel)
+        };
         installed
             .iter()
-            .filter(|(_, build, _)| !build.kernels.modules.is_empty())
-            .filter_map(|&(name, build, node)| {
-                let kernels: Vec<&'a str> = kernels
+            .filter(|(_, build)| !build.kernels.modules.is_empty())
+            .filter_map(|&module| {
+                let kernels = installed
                     .iter()
-                    .filter(|(kernel, kernel_build)| {
-                        !build.pins(kernel)
-                            && (build.needs_any(kernel) || build.kernels.fit(&kernel_build.kernels))
-                    })
-                    .map(|&(kernel, _)| kernel)
-                    .collect();
-                (!kernels.is_empty()).then_some(ReadyBuilt {
-                    name,
-                    installed: build,
-                    node,
-                    kernels,
-                })
+                    .filter(|&&kernel| is_made_for(module, kernel));
+                let kernels: Vec<&'a str> = kernels.map(|&(kernel, _)| kernel).collect();
+                let name = module.0;
+                (!kernels.is_empty()).then_some(ReadyBuilt { name, kernels })
             })
             .collect()
+    }
+
+    /// Whether `module` loads with each of its kernels once the upgrade is
+    /// done, with `holds` waiting and the older builds in `keeps`. Where
+    /// neither it nor they change, the upgrade has no part in it. A build whose
+    /// file was not read fits none.
+    pub(super) fn loads(
+        &self,
+        module: &ReadyBuilt<'a>,
+        holds: &BTreeMap<String, HoldReason>,
+        keeps: &Keeps<'_>,
+    ) -> bool {
+        let changes = |name: &&str| {
+            keeps.contains_key(name) || self.offers(name) && !holds.contains_key(*name)
+        };
+        if !std::iter::once(&module.name)
+            .chain(&module.kernels)
+            .any(changes)
+        {
+            return true;
+        }
+        let build = self.after(module.name, holds, keeps);
+        build.is_some_and(|build| self.has_modules_for(build, module, holds, keeps))
+    }
+
+    /// Whether `build`, of `module`, loads with each of its kernels once the
+    /// upgrade is done.
+    pub(super) fn has_modules_for(
+        &self,
+        build: &Build,
+        module: &ReadyBuilt<'a>,
+        holds: &BTreeMap<String, HoldReason>,
+        keeps: &Keeps<'_>,
+    ) -> bool {
+        module.kernels.iter().all(|kernel| {
+            let kernel = self.after(kernel, holds, keeps);
+            kernel.is_some_and(|kernel| build.kernels.fit(&kernel.kernels))
+        })
+    }
+
+    /// What has to wait, with why, for `module` to load: it or its kernels,
+    /// where the one offered loads with what the other has now, or else all of
+    /// them.
+    fn parted(
+        &self,
+        module: &ReadyBuilt<'a>,
+        holds: &BTreeMap<String, HoldReason>,
+        keeps: &Keeps<'_>,
+    ) -> impl Iterator<Item = (&Node<'a>, HoldReason)> + use<'_, 'a> {
+        let installing = |name: &str| self.node(name).filter(|_| !holds.contains_key(name));
+        let itself = installing(module.name).map(|node| {
+            let held = module
+                .kernels
+                .iter()
+                .find(|name| holds.contains_key(**name));
+            let kernel = held.unwrap_or(&module.kernels[0]);
+            let reason = HoldReason::DependsOnHeld {
+                waits_for: (*kernel).to_owned(),
+                dependency: (*kernel).to_owned(),
+            };
+            (node, reason)
+        });
+        let kernels = module.kernels.iter().filter_map(|name| installing(name));
+        let kernels = kernels.map(|node| {
+            let reason = HoldReason::NeededByHeld {
+                waits_for: module.name.to_owned(),
+                dependency: node.name().to_owned(),
+            };
+            (node, reason)
+        });
+        let itself: Vec<_> = itself.into_iter().collect();
+        let kernels: Vec<_> = kernels.collect();
+        let all: Vec<_> = itself.iter().chain(&kernels).cloned().collect();
+        let loads_without = |waiting: &[(&Node<'a>, HoldReason)]| {
+            let mut holds = holds.clone();
+            let waiting = waiting.iter();
+            holds.extend(waiting.map(|(node, reason)| (node.name().to_owned(), reason.clone())));
+            self.loads(module, &holds, keeps)
+        };
+        let enough = [Vec::new(), itself, kernels].into_iter();
+        let mut enough = enough.filter(|waiting| loads_without(waiting));
+        enough.next().unwrap_or(all).into_iter()
     }
 
     /// Each package offered with modules for a kernel that is offered too,
@@ -228,6 +405,14 @@ impl<'a> Graph<'a> {
                 .filter(|kernel| module.is_built_for(kernel))
                 .map(move |kernel| (module, kernel))
         })
+    }
+
+    /// Those of [`Self::modules`] whose files do not tell which build of the
+    /// kernel they are for.
+    fn untold_modules(&self) -> Vec<(&Node<'a>, &Node<'a>)> {
+        self.modules()
+            .filter(|(module, kernel)| !self.is_ready_built_for(module.name(), kernel.name()))
+            .collect()
     }
 
     /// Holds every package that does not wait yet, for `reason`.
@@ -261,7 +446,7 @@ impl<'a> Graph<'a> {
         deciding: Deciding<'_>,
         is_release_group: impl Fn(&str) -> bool,
     ) {
-        self.hold_for_modules(holds);
+        self.hold_for_modules(holds, keeps);
         let mut by_base: HashMap<&str, Vec<&Node<'a>>> = HashMap::new();
         let mut by_group: HashMap<&str, Vec<&Node<'a>>> = HashMap::new();
         let mut by_name: HashMap<&str, &Node<'a>> = HashMap::new();
@@ -279,7 +464,7 @@ impl<'a> Graph<'a> {
                     .push((node, dependency));
             }
         }
-        let modules: Vec<_> = self.modules().collect();
+        let modules = self.untold_modules();
         let reason = |name: &str| holds.get(name);
         let (mut refused, mut queue): (VecDeque<_>, VecDeque<_>) = self
             .nodes
@@ -320,6 +505,8 @@ impl<'a> Graph<'a> {
                 .names(held.name())
                 .filter_map(|name| dependents.get(name))
                 .flatten()
+                // A module waits with its kernel where it would not load.
+                .filter(|(node, _)| !self.is_ready_built_for(node.name(), held.name()))
                 .filter(|(_, dependency)| match deciding.ties() {
                     Ties::BuiltOn if !is_ignored => self.ties(held, dependency, holds, keeps),
                     _ => self.needs_new_build(held, dependency, holds, keeps),
@@ -331,13 +518,21 @@ impl<'a> Graph<'a> {
                     };
                     (node, reason)
                 });
+            let with_ready_built = self
+                .ready_built
+                .iter()
+                .filter(|module| {
+                    module.name == held.name() || module.kernels.contains(&held.name())
+                })
+                .flat_map(|module| self.parted(module, holds, keeps));
             let kept = keeps.get(held.name()).copied().or(held.installed());
             let kept_needs = needed_by_kept(held, kept, &by_name);
             let released_with_it = same_source
                 .chain(same_group)
                 .filter(|(node, _)| !deciding.leaves(node.name(), held.name()));
             let links: Vec<_> = released_with_it
-                .chain(with_modules(held, &modules, keeps))
+                .chain(with_modules(held, &modules))
+                .chain(with_ready_built)
                 .chain(built_on_it)
                 .chain(kept_needs)
                 .collect();
@@ -444,9 +639,7 @@ impl<'a> Graph<'a> {
     }
 
     pub(super) fn offers(&self, package: &str) -> bool {
-        self.nodes
-            .binary_search_by(|node| node.name().cmp(package))
-            .is_ok()
+        self.node(package).is_some()
     }
 
     /// The package offered whose new build satisfies `dependency`: the one
@@ -521,14 +714,11 @@ fn needed_by_kept<'g, 'a>(
         .collect()
 }
 
-/// What waits with `held` among `modules` and the kernels they are for. A
-/// kernel does not wait with a module that has, in `keeps`, a build for it.
+/// What waits with `held` among `modules` and the kernels they are for.
 fn with_modules<'g, 'a>(
     held: &Node<'a>,
     modules: &[(&'g Node<'a>, &'g Node<'a>)],
-    keeps: &Keeps<'_>,
 ) -> impl Iterator<Item = (&'g Node<'a>, HoldReason)> {
-    let kept = keeps.get(held.name()).copied();
     modules.iter().filter_map(move |&(module, kernel)| {
         let waits_for = held.name().to_owned();
         let dependency = kernel.name().to_owned();
@@ -539,8 +729,7 @@ fn with_modules<'g, 'a>(
             };
             return Some((module, reason));
         }
-        let fits = kept.is_some_and(|kept| kept.kernels.fit(&kernel.offered.kernels));
-        (module.name() == held.name() && !fits).then(|| {
+        (module.name() == held.name()).then(|| {
             let reason = HoldReason::NeededByHeld {
                 waits_for,
                 dependency,
@@ -724,11 +913,16 @@ impl Build {
         })
     }
 
+    /// What this build requires an exact version of, by name.
+    pub(super) fn pinned(&self) -> impl Iterator<Item = &str> {
+        let pins = self.depends.iter();
+        let pins = pins.filter(|need| matches!(need.depmodver(), DepModVer::Eq(_)));
+        pins.map(|need| need.name())
+    }
+
     /// Whether this build requires an exact version of `name`.
     pub(super) fn pins(&self, name: &str) -> bool {
-        self.depends.iter().any(|dependency| {
-            dependency.name() == name && matches!(dependency.depmodver(), DepModVer::Eq(_))
-        })
+        self.pinned().any(|pinned| pinned == name)
     }
 
     pub(super) fn satisfies(&self, name: &str, dependency: &Dep) -> bool {

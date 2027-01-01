@@ -86,23 +86,43 @@ impl Kept {
     /// The builds kept in `dir` whose files are there whole.
     #[must_use]
     pub fn load(dir: &Path) -> Self {
+        let mut kept = Self::listed(dir);
+        kept.builds.retain(|build| {
+            fs::metadata(dir.join(build.file()))
+                .is_ok_and(|file| Some(file.len()) == build.build.size)
+        });
+        kept
+    }
+
+    /// The builds that the list in `dir` has.
+    fn listed(dir: &Path) -> Self {
         let read = match fs::read(dir.join(INDEX)) {
             Ok(bytes) => serde_json::from_slice(&bytes).map_err(io::Error::other),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
             Err(error) => Err(error),
         };
-        let mut builds: Vec<KeptBuild> = read.unwrap_or_else(|error| {
+        let builds = read.unwrap_or_else(|error| {
             eprintln!("{}: {error}", dir.join(INDEX).display());
             Vec::new()
-        });
-        builds.retain(|kept| {
-            fs::metadata(dir.join(kept.file()))
-                .is_ok_and(|file| Some(file.len()) == kept.build.size)
         });
         Self {
             dir: dir.to_owned(),
             builds,
         }
+    }
+
+    /// The builds listed in `dir` but for those for which `is_whole`, asked
+    /// with the file of each, says no, if there are any: libalpm deletes a
+    /// file it refuses, so one may be gone.
+    pub(crate) fn without_damaged(
+        dir: &Path,
+        mut is_whole: impl FnMut(&KeptBuild, &Path) -> bool,
+    ) -> Option<Self> {
+        let mut kept = Self::listed(dir);
+        let before = kept.builds.len();
+        kept.builds
+            .retain(|build| is_whole(build, &dir.join(build.file())));
+        (kept.builds.len() < before).then_some(kept)
     }
 
     /// The builds kept of `package` as `repository` offered it.
@@ -159,11 +179,12 @@ impl Kept {
     /// versions of what it needs and the same kernels. Of the versions of a
     /// source whose waits `is_over` says are over for all that is built from
     /// it, the newest [`PAST_THEIR_WAIT`] stay, and so does each with modules
-    /// for a kernel that stays.
+    /// for a kernel that stays, or for one of the kernels `installed`.
     pub fn prune(
         &mut self,
         standing: impl Fn(&str) -> Option<Standing>,
         is_over: impl Fn(&ArchivedBuild) -> bool,
+        installed: &[KernelFiles],
     ) {
         let sources = self.sources();
         self.builds.retain(|KeptBuild { build, base, .. }| {
@@ -197,7 +218,8 @@ impl Kept {
                 .all(|(_, version)| *version != kept.build.version)
         };
         let stays = self.builds.iter().filter(|kept| is_among_newest(kept));
-        let kernels: Vec<KernelFiles> = stays.map(|kept| kept.kernels.clone()).collect();
+        let stays = stays.map(|kept| &kept.kernels);
+        let kernels: Vec<KernelFiles> = stays.chain(installed).cloned().collect();
         self.builds.retain(|kept| {
             is_among_newest(kept) || kernels.iter().any(|kernel| kept.kernels.fit(kernel))
         });
@@ -315,6 +337,7 @@ mod tests {
                 })
             },
             |build| over.contains(&build.version.as_str()),
+            &[],
         );
         kept.of("cachyos", "linux-a")
             .map(|kept| kept.build.version.clone())
@@ -405,7 +428,7 @@ mod tests {
                 offered: "7.4.0-2".to_owned(),
             })
         };
-        kept.prune(standing, |_| false);
+        kept.prune(standing, |_| false, &[]);
         assert!(kept.has("linux-a", "7.4.0-2") && kept.has("linux-a-nvidia", "7.4.0-2"));
         assert_eq!(
             kept.has("linux-a", "7.4.0-1"),
@@ -435,7 +458,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut kept = keeping(dir.path(), &["7.4.0-1"]);
 
-        kept.prune(|_| None, |_| false);
+        kept.prune(|_| None, |_| false, &[]);
 
         assert_eq!(kept.builds, []);
     }
@@ -450,7 +473,12 @@ mod tests {
         let mut kernel = build("7.4.0-1");
         kernel.kernels.kernel = Some(release("7.4.0"));
         kept.add(kernel);
+        let installed = KernelFiles {
+            kernel: Some(release("7.3.0")),
+            ..KernelFiles::default()
+        };
         for (version, kernel) in [
+            ("620-0", "7.3.0"),
             ("620-1", "7.3.9"),
             ("620-2", "7.4.0"),
             ("620-3", "7.4.1"),
@@ -475,10 +503,11 @@ mod tests {
                 })
             },
             |_| true,
+            &[installed],
         );
 
         let left = kept.of("cachyos", "nvidia-open");
         let left: Vec<&str> = left.map(|kept| kept.build.version.as_str()).collect();
-        assert_eq!(left, ["620-4", "620-3", "620-2"]);
+        assert_eq!(left, ["620-4", "620-3", "620-2", "620-0"]);
     }
 }

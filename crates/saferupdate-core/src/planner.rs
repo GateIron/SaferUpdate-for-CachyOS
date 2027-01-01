@@ -718,7 +718,7 @@ impl<M: PackageManager> Planning<'_, '_, M> {
                         choice.deciding().ties(),
                     );
                     let unbuilt = unbuilt(&foreign, &resolution.holds, choice);
-                    let unfit = resolution.may_unfit(&decisions)
+                    let unfit = resolution.may_unfit(&decisions, self.offers)
                         || choice.is_a_persons()
                             && self
                                 .graph
@@ -753,7 +753,7 @@ impl<M: PackageManager> Planning<'_, '_, M> {
                     if changed {
                         continue;
                     }
-                    if !resolution.may_unfit(&decisions) {
+                    if !resolution.may_unfit(&decisions, self.offers) {
                         break;
                     }
                     held.clone_from(&resolution.holds);
@@ -2061,12 +2061,21 @@ impl Resolution {
             .extend(updates.iter().map(|update| update.name.clone()));
     }
 
-    /// Whether the package manager has held more than the rules `decided`,
-    /// with archived builds to install. Those fit what the rules held: one may
-    /// need what waits now, or something that waits now may need the build it
-    /// replaces.
-    fn may_unfit(&self, decided: &Decisions) -> bool {
-        !decided.archived.is_empty() && self.holds.len() > decided.holds.len()
+    /// Whether what the package manager has held besides what the rules
+    /// `decided` may leave something that does not fit. Archived builds fit what
+    /// the rules held: one may need what waits now, or something that waits now
+    /// may need the build it replaces. And nothing tells the package manager
+    /// that a module and its kernel go together.
+    fn may_unfit(&self, decided: &Decisions, offers: &[Offer]) -> bool {
+        let is_new = |name: &String| !decided.holds.contains_key(name);
+        let mut held = self.holds.keys().filter(|name| is_new(name));
+        if !decided.archived.is_empty() {
+            return held.next().is_some();
+        }
+        held.any(|name| {
+            let mut offers = offers.iter().filter(|offer| offer.package.name == *name);
+            offers.any(|offer| offer.kernel || offer.modules)
+        })
     }
 
     fn held(&self) -> BTreeSet<String> {

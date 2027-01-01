@@ -98,11 +98,13 @@ to be safe.*</ins>
 - **An AUR package that is new here, has a new maintainer, or has none:** 14
   days. Each new build of any AUR package waits as long, for 90 days
   after SaferUpdate first sees the package.
-- **An update with an open report of a serious problem:** until the report
-  closes or Arch builds the package again with a fix. The version after a
-  reported one waits until it has been out for 7 days. A build CachyOS made
+- **An update with an open report of a serious problem:** until Arch builds the
+  package again with a fix, or 7 days after the report closes. The version after
+  a reported one waits until it has been out for 7 days. A build CachyOS made
   itself before Arch closed the report waits 7 days more. A report about
   firmware counts on computers that may load it.
+- **A package that replaces an installed one:** as long as the one it replaces
+  would.
 - **What Arch's news asks for manual steps with, and everything while CachyOS's
   asks for some:** until `saferupdate acknowledge`.
 - **Any other update:** no wait.
@@ -153,7 +155,8 @@ link to it, pacman's configuration does not keep it (`HoldPkg`, `IgnorePkg`,
 documentation and translations.
 
 Otherwise the upgrade waits, and the window says why. Checking it there
-installs it and removes the package, unless something still needs the package.
+installs it and removes the package, unless something still needs the package or
+the computer runs on it.
 
 Two packages can also have the same file when neither says it conflicts with
 the other. Both then wait, and the window asks which to remove. It does not

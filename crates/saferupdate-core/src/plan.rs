@@ -361,6 +361,12 @@ impl Plan {
         serde_json::from_slice(&std::fs::read(path)?).map_err(io::Error::other)
     }
 
+    /// When it was made, in seconds since the Unix epoch.
+    #[must_use]
+    pub const fn created(&self) -> u64 {
+        self.created
+    }
+
     /// Everything that waits, and why: the packages, then the foreign
     /// updates.
     pub fn held(&self) -> impl Iterator<Item = Held> {

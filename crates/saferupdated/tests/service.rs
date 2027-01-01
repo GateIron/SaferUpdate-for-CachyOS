@@ -854,6 +854,32 @@ fn a_countdown_cancelled_stops_the_scheduled_update() {
 }
 
 #[test]
+fn the_third_night_without_a_plan_is_recorded_as_a_failure() {
+    let sandbox = editor_sandbox();
+    let running = Running::updating(&sandbox, 0, &[]);
+    let service = running.service();
+    service.check().unwrap();
+    let conf = &sandbox.target.pacman_conf;
+    let gone = "\n[gone]\nSigLevel = Never\nServer = file:///nowhere\n";
+    fs::write(conf, fs::read_to_string(conf).unwrap() + gone).unwrap();
+    let path = sandbox.target.plan();
+    let mut plan: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let checked = plan["created"].as_u64().unwrap();
+
+    for (nights, is_told) in [(2, false), (3, true)] {
+        plan["created"] = (checked - nights * 86_400).into();
+        fs::write(&path, plan.to_string()).unwrap();
+        service.run_schedule().unwrap_err();
+
+        let run = service.last_run().unwrap();
+        assert_eq!(!run.is_empty(), is_told, "{nights} nights: {run}");
+    }
+    let run: LastRun = serde_json::from_str(&service.last_run().unwrap()).unwrap();
+    assert_eq!(run.outcome, Outcome::Failed);
+    assert!(run.errors[0].contains("for 3 days"), "{:?}", run.errors);
+}
+
+#[test]
 fn with_nobody_signed_in_the_scheduled_update_starts_at_once() {
     let sandbox = editor_sandbox();
     // A battery too low refuses the update before it downloads, which

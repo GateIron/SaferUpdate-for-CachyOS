@@ -132,11 +132,22 @@ impl LastRun {
     /// before it planned or changed anything.
     #[must_use]
     pub fn refused(at: u64, why: String) -> Self {
+        Self::stopped(at, Outcome::Refused, why)
+    }
+
+    /// The record of a run at `at`, in seconds since the Unix epoch, that
+    /// could make no plan.
+    #[must_use]
+    pub fn unplanned(at: u64, why: String) -> Self {
+        Self::stopped(at, Outcome::Failed, why)
+    }
+
+    fn stopped(at: u64, outcome: Outcome, why: String) -> Self {
         Self {
             format_version: FORMAT_VERSION,
             started: at,
             finished: at,
-            outcome: Outcome::Refused,
+            outcome,
             installed: Vec::new(),
             removed: Vec::new(),
             held: Vec::new(),

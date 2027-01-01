@@ -35,6 +35,8 @@ use zbus::object_server::SignalEmitter;
 use zbus::{Connection, interface};
 
 /// The longest the scheduled update waits for a check to end.
+/// How old the plan kept is once three nights in a row could make none.
+const NO_PLAN_FOR: Duration = Duration::from_secs(60 * 60 * 60);
 const CHECK_ENDS_WITHIN: Duration = Duration::from_secs(30 * 60);
 
 pub struct Settings {
@@ -643,6 +645,29 @@ impl Service {
     /// anything, and gives the refusal.
     async fn refused_run(&self, why: String, emitter: &SignalEmitter<'_>) -> Error {
         let record = LastRun::refused(now(), why.clone());
+        self.keep_record(record, emitter).await;
+        Error::Refused(why)
+    }
+
+    /// Records that no plan could be made, for `error`, once none could for
+    /// so long that it is no passing trouble.
+    async fn note_no_plan(&self, error: &Error, emitter: &SignalEmitter<'_>) {
+        let now = now();
+        let since = Plan::read(&self.settings.target.plan()).map(|plan| plan.created());
+        let lasted = since.map(|since| Duration::from_secs(now.saturating_sub(since)));
+        let why = match lasted {
+            Ok(lasted) if lasted < NO_PLAN_FOR => return,
+            Ok(lasted) => {
+                let days = (lasted.as_secs() + 43_200) / 86_400;
+                format!("Checking for updates has failed for {days} days: {error}")
+            }
+            Err(_) => format!("Checking for updates failed: {error}"),
+        };
+        self.keep_record(LastRun::unplanned(now, why), emitter)
+            .await;
+    }
+
+    async fn keep_record(&self, record: LastRun, emitter: &SignalEmitter<'_>) {
         let path = self.settings.target.last_run();
         match blocking::unblock(move || record.write(&path)).await {
             Ok(()) => {
@@ -656,7 +681,6 @@ impl Service {
                 .await;
             }
         }
-        Error::Refused(why)
     }
 
     /// Counts the call as running, and asks polkit whether its caller may
@@ -722,7 +746,7 @@ impl Service {
         emitter: &SignalEmitter<'_>,
         rules: Rules,
     ) -> Result<Plan, Error> {
-        let plan = self
+        let planned: Result<Plan, Error> = self
             .work(operation, emitter, rules.clone(), |update, web| {
                 let mut plan = update.plan(web.sources())?;
                 // What the rules already warned of, with what came of it,
@@ -743,7 +767,14 @@ impl Service {
                 }
                 Ok::<_, saferupdate_core::Error>(plan)
             })
-            .await?;
+            .await
+            .map_err(Error::from);
+        if let Err(error) = &planned
+            && !matches!(error, Error::Cancelled)
+        {
+            self.note_no_plan(error, emitter).await;
+        }
+        let plan = planned?;
         let path = self.settings.target.plan();
         plan.write(&path).map_err(|error| {
             Error::failed(

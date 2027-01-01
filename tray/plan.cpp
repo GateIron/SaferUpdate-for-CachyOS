@@ -260,11 +260,17 @@ void Plan::load(const QString &json)
     m_created = m_valid ? QDateTime::fromSecsSinceEpoch(plan.value(u"created").toInteger()) : QDateTime();
     m_warnings = m_valid ? plan.value(u"warnings").toVariant().toStringList() : QStringList();
     m_news = m_valid ? newsIn(plan) : QVariantList();
-    m_conflicts = m_valid ? conflictsIn(plan) : QVariantList();
+    // Unchanged, they stay as they are under the pointer: a change makes their
+    // buttons again.
+    const QVariantList conflicts = m_valid ? conflictsIn(plan) : QVariantList();
+    const bool conflictsDiffer = conflicts != m_conflicts;
+    m_conflicts = conflicts;
     m_updates->setUpdates(updates, combinations, plan.value(u"sets").toArray());
     m_removals->setPackages(removals);
     Q_EMIT changed();
-    Q_EMIT conflictsChanged();
+    if (conflictsDiffer) {
+        Q_EMIT conflictsChanged();
+    }
 }
 
 #include "moc_plan.cpp"

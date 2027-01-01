@@ -59,6 +59,18 @@ TestCase {
         tryCompare(backend.lastRun, "valid", true);
     }
 
+    // Clicks what find gives, once it no longer moves: a message slides in.
+    function clickOnceStill(find) {
+        let before = null;
+        tryVerify(() => {
+            const at = find()?.mapToItem(null, 0, 0);
+            const still = at !== undefined && at.x === before?.x && at.y === before?.y;
+            before = at;
+            return still;
+        });
+        mouseClick(find());
+    }
+
     // Whether a visible item under root shows text, at its start.
     function shows(root, text) {
         if (!root || !root.visible) {
@@ -577,10 +589,14 @@ TestCase {
         verify(conflict(2).text.endsWith("<br/>(2) cannot be removed, because the computer needs it."), conflict(2).text);
         verify(!button(2, "removeFirst").visible && !button(2, "removeSecond").visible);
         verify(!button(1, "removeSecond").visible, "example-player needs it");
-        mouseClick(button(0, "removeSecond"));
+        clickOnceStill(() => button(0, "removeSecond"));
         tryCompare(mock, "calls", ["Install(mesa 1:26.4.0-1, mesa-git 26.5.0_devel.r1100-1)"]);
+        tryCompare(item("conflicts"), "count", 0);
 
-        mouseClick(button(0, "skipConflict"));
+        mock.reset();
+        waitForPlan("conflicts.plan.json");
+        tryCompare(item("conflicts"), "count", 3);
+        clickOnceStill(() => button(0, "skipConflict"));
         tryCompare(item("conflicts"), "count", 2);
         waitForPlan("ready.plan.json");
         waitForPlan("conflicts.plan.json");

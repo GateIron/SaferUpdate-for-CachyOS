@@ -1072,6 +1072,35 @@ fn a_build_made_again_since_does_not_install_however_long_it_was_out() {
     assert_eq!(archived_versions(&built_again(20, 3)), []);
 }
 
+/// No build of the second is to be had.
+#[test]
+fn a_build_made_again_does_not_install_once_the_second_is_replaced_too() {
+    for (seen, installs) in [(&["7.4.0-1"][..], true), (&["7.4.0-1", "7.4.0-2"], false)] {
+        let machine = |version, age| {
+            Machine::new()
+                .installed(kernel("linux-a", "7.3.8-1", None))
+                .repo(
+                    KERNEL_REPO,
+                    offered(kernel("linux-a", version, None), days_ago(age)),
+                )
+        };
+        let (rules, mut local) = (Rules::default(), Local::default());
+        for (version, age) in seen.iter().zip([20, 5]) {
+            let (sources, at) = (&mut Recorded::new(), days_ago(age - 1));
+            machine(version, age).plan_at(&rules, sources, &mut local, at);
+        }
+        let mut recorded = ["linux-a", "linux-a-headers"]
+            .into_iter()
+            .fold(Recorded::new(), |recorded, name| {
+                recorded.archived(KERNEL_REPO, name, "7.4.0-1", days_ago(20), &[])
+            });
+
+        let plan = machine("7.4.1-1", 1).plan_settled(&rules, &mut recorded, &mut local);
+
+        assert_eq!(!archived_versions(&plan).is_empty(), installs, "{seen:?}");
+    }
+}
+
 /// 7.4.0-1, out 20 days, was built for the driver installed, and 7.4.0-2, out
 /// 3, for `new_driver`.
 fn module_built_again_for(new_driver: &str) -> Plan {

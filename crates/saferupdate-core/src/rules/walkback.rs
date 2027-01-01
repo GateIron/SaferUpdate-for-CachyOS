@@ -310,7 +310,7 @@ impl BootRules {
             out_since,
         );
         let older = self
-            .archived(graph, &members, builds)
+            .archived(graph, &members, builds, known.offered)
             .into_iter()
             .filter_map(|archived| {
                 let version = archived[0].version.clone();
@@ -336,6 +336,7 @@ impl BootRules {
         graph: &Graph<'_>,
         members: &[&Node<'_>],
         builds: &mut ArchivedBuilds<'_>,
+        first_offered: &FirstOffered,
     ) -> Vec<Vec<ArchivedBuild>> {
         let leader = members[0].offer();
         let Some(installed) = members[0].installed_version() else {
@@ -387,23 +388,33 @@ impl BootRules {
                     .map(|other| other.version.as_str())
                     .chain([offered.as_str()])
                     .filter(|other| replaces(other, version));
-                let is_replaced = again.any(|other| {
-                    let needs = builds.exact_needs(&candidate, &own);
-                    let since = of_every_member(other);
-                    let needs_since = if other == offered {
-                        let depends = members.iter().flat_map(|member| member.offered().depends());
-                        Some(exact_needs(depends.map(ToString::to_string), &own).collect())
-                    } else {
-                        let since = since.as_deref();
-                        since.and_then(|since| builds.exact_needs(since, &own))
-                    };
-                    let kernels_since = since.as_deref().map(made_for).unwrap_or_default();
-                    let is_for_others =
-                        !kernels_since.is_empty() && kernels_since != made_for(&candidate);
-                    let fits_others =
-                        needs.is_some() && needs_since.is_some() && needs != needs_since;
-                    !is_for_others && !fits_others
-                });
+                // One that could not be downloaded, so what it was built again for
+                // is not known. A module's is for a new kernel, mostly.
+                let is_missed = self.starts_machine(members[0])
+                    && first_offered
+                        .built_again(members[0].name(), version)
+                        .any(|other| {
+                            other != offered && !had[0].iter().any(|had| had.version == other)
+                        });
+                let is_replaced = is_missed
+                    || again.any(|other| {
+                        let needs = builds.exact_needs(&candidate, &own);
+                        let since = of_every_member(other);
+                        let needs_since = if other == offered {
+                            let depends =
+                                members.iter().flat_map(|member| member.offered().depends());
+                            Some(exact_needs(depends.map(ToString::to_string), &own).collect())
+                        } else {
+                            let since = since.as_deref();
+                            since.and_then(|since| builds.exact_needs(since, &own))
+                        };
+                        let kernels_since = since.as_deref().map(made_for).unwrap_or_default();
+                        let is_for_others =
+                            !kernels_since.is_empty() && kernels_since != made_for(&candidate);
+                        let fits_others =
+                            needs.is_some() && needs_since.is_some() && needs != needs_since;
+                        !is_for_others && !fits_others
+                    });
                 (!is_replaced && !builds.lacks_any(&candidate)).then_some(candidate)
             })
             .collect()

@@ -137,6 +137,19 @@ impl FirstOffered {
         Some(offered.since)
     }
 
+    /// The builds of `package` offered here that build the version of `build`
+    /// again.
+    pub fn built_again(&self, package: &str, build: &str) -> impl Iterator<Item = &str> {
+        let offered = self
+            .packages
+            .get(package)
+            .into_iter()
+            .flat_map(BTreeMap::keys);
+        offered
+            .map(String::as_str)
+            .filter(move |name| replaces(name, build))
+    }
+
     /// Since when the version of `package` that `build` builds again has
     /// been out: its first build offered here, of a lower pkgrel.
     #[must_use]

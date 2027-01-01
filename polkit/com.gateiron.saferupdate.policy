@@ -5,8 +5,8 @@ SPDX-License-Identifier: GPL-3.0-or-later
 -->
 <!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
  "https://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
-<!-- One action for each method of com.gateiron.SaferUpdate1, but for Install,
-     which asks for update or install-set-aside. Root is always allowed, which
+<!-- One action for each method of com.gateiron.SaferUpdate1, but for Install
+     and Update, which ask for update or install-set-aside. Root is always allowed, which
      is how the timers run them. Whoever may start an operation may cancel it
      without being asked again. -->
 <policyconfig>
@@ -23,13 +23,15 @@ SPDX-License-Identifier: GPL-3.0-or-later
     </defaults>
   </action>
 
+  <!-- With no password at the computer: it installs only what the nightly
+       update would. -->
   <action id="com.gateiron.saferupdate.update">
     <description>Install updates</description>
     <message>Authentication is required for this action.</message>
     <defaults>
       <allow_any>auth_admin_keep</allow_any>
       <allow_inactive>auth_admin_keep</allow_inactive>
-      <allow_active>auth_admin_keep</allow_active>
+      <allow_active>yes</allow_active>
     </defaults>
     <annotate key="org.freedesktop.policykit.imply">com.gateiron.saferupdate.cancel</annotate>
   </action>

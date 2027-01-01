@@ -13,7 +13,7 @@ One operation runs at a time: a method that starts one while another runs
 fails with Error.Busy. An operation's method replies when it ends, so a
 client calls it with no timeout, and follows it meanwhile by the signals.
 Each method is a polkit action, com.gateiron.saferupdate.<method in
-kebab-case>, but for Install, which names its own. A call that would need a
+kebab-case>, but for Install and Update, which name their own. A call that would need a
 password and does not allow interactive authorization fails with
 org.freedesktop.DBus.Error.InteractiveAuthorizationRequired, and a refused
 one with org.freedesktop.DBus.Error.AccessDenied.
@@ -42,7 +42,8 @@ Cancel. Both changes come with PropertiesChanged.
     <!-- Plans and installs the plan, and keeps the record in LastRun; or
          finishes an update cut short instead, as Finish does. With
          skip_wait, packages wait for no time: a build reported not to start
-         the machine, or one that could not be checked, still waits. -->
+         the machine, or one that could not be checked, still waits; and it asks for the
+         action install-set-aside. -->
     <method name="Update">
       <arg name="skip_wait" type="b" direction="in"/>
     </method>
@@ -126,8 +127,8 @@ Cancel. Both changes come with PropertiesChanged.
          built on that, or on an update that is ready and was not given; one
          that the plan locks (may_be_picked false); and one that does not fit
          the rest. The record's errors say why. Asks for the action
-         install-set-aside when any reason needs a person's approval, any
-         provider is named, or anything is removed, or else update. Fails with
+         install-set-aside when any reason is given, any provider is named, or
+         anything is removed, or else update. Fails with
          org.freedesktop.DBus.Error.InvalidArgs, installing nothing, when the
          list is empty, or when one approved, a provider named, or what is to
          be removed is no longer as shown. -->

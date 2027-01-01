@@ -117,7 +117,12 @@ impl Service {
         #[zbus(connection)] connection: &Connection,
         #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
     ) -> Result<(), Error> {
-        let _call = self.admit(connection, &header, Action::Update).await?;
+        let action = if skip_wait {
+            Action::InstallSetAside
+        } else {
+            Action::Update
+        };
+        let _call = self.admit(connection, &header, action).await?;
         let rules = self.rules(&emitter).await?;
         let rules = if skip_wait {
             rules.without_time_waits()
@@ -364,12 +369,12 @@ impl Service {
             ));
         }
         let approved: Vec<Held> = picked.iter().flat_map(Picked::approved).collect();
-        // What waits for approval installs only for the reasons named here,
-        // and what waits for a provider only with the one named, so a caller
-        // that leaves one out gains nothing by it.
-        let is_plain = |pick: &Picked| pick.provider.is_none() && !pick.remove;
-        let ordinary = approved.is_empty() && picked.iter().all(is_plain);
-        let action = if ordinary {
+        // What waits installs only for the reasons named here, and what waits
+        // for a provider only with the one named, so a caller that leaves one
+        // out gains nothing by it.
+        let is_validated =
+            |pick: &Picked| pick.reasons.is_empty() && pick.provider.is_none() && !pick.remove;
+        let action = if picked.iter().all(is_validated) {
             Action::Update
         } else {
             Action::InstallSetAside

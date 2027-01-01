@@ -348,6 +348,7 @@ fn every_method_asks_polkit_for_its_own_action_about_the_caller() {
 
     assert_eq!(error_name(service.check()), denied);
     assert_eq!(error_name(service.update(false)), denied);
+    assert_eq!(error_name(service.update(true)), denied);
     assert_eq!(error_name(service.cancel()), denied);
     assert_eq!(error_name(service.set_schedule(true, "03:00")), denied);
     assert_eq!(error_name(service.postpone()), denied);
@@ -368,6 +369,7 @@ fn every_method_asks_polkit_for_its_own_action_about_the_caller() {
         [
             "com.gateiron.saferupdate.check",
             "com.gateiron.saferupdate.update",
+            "com.gateiron.saferupdate.install-set-aside",
             "com.gateiron.saferupdate.cancel",
             "com.gateiron.saferupdate.set-schedule",
             "com.gateiron.saferupdate.postpone",
@@ -1382,17 +1384,23 @@ fn picked(sandbox: &Sandbox, name: &str) -> serde_json::Value {
 }
 
 #[test]
-fn picking_asks_for_approval_only_when_something_needs_it() {
+fn only_picks_that_are_all_validated_install_as_the_night_does() {
     let sandbox = editor_sandbox();
     keep_plan(&sandbox, "held.plan.json", now());
     let running = Running::idle(Policy::Deny);
     let ordinary = serde_json::json!({"name": "editor", "version": "2-1"});
     let waits = picked(&sandbox, "example-helper");
     let provided = serde_json::json!({"name": "synth", "version": "2-1", "provider": "jack2"});
+    let too_new = serde_json::json!({
+        "name": "linux-cachyos",
+        "version": "7.3.9-1",
+        "reasons": [{"kind": "new_boot_build", "qualifies": 1_798_968_600}],
+    });
 
     for picks in [
         vec![ordinary.clone()],
         vec![ordinary, waits],
+        vec![too_new],
         vec![provided],
     ] {
         let picks = serde_json::Value::from(picks).to_string();
@@ -1406,6 +1414,7 @@ fn picking_asks_for_approval_only_when_something_needs_it() {
         asked,
         [
             "com.gateiron.saferupdate.update",
+            "com.gateiron.saferupdate.install-set-aside",
             "com.gateiron.saferupdate.install-set-aside",
             "com.gateiron.saferupdate.install-set-aside",
         ]

@@ -13,7 +13,7 @@ use zbus::zvariant::{Type, Value};
 use zbus::{Connection, proxy};
 
 /// What a caller asks to do: a polkit action for each method, but for
-/// `Install`, which asks for `Update` or `InstallSetAside`.
+/// `Install` and `Update`, which ask for `Update` or `InstallSetAside`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     Check,

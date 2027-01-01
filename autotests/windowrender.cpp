@@ -543,6 +543,7 @@ int main(int argc, char *argv[])
     qputenv("QT_QPA_PLATFORM", "offscreen");
     qputenv("QT_SCALE_FACTOR", QByteArray::number(look.scale));
     qputenv("XDG_CONFIG_HOME", QFile::encodeName(config.path()));
+    qputenv("XDG_STATE_HOME", QFile::encodeName(config.path()));
     // Plasma's platform theme and style, as the window has in a Plasma session.
     qputenv("QT_QPA_PLATFORMTHEME", "kde");
     qputenv("QT_QUICK_CONTROLS_STYLE", "org.kde.desktop");

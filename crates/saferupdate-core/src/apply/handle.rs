@@ -13,8 +13,8 @@ use crate::Error;
 use crate::pacman::{configured_alpm, installs_kernel, requires_signed_files};
 use crate::plan::{self, Change, Plan, Status};
 use alpm::{
-    Alpm, Depend, LogLevel, Package, PackageFrom, PackageReason, Pkg, PrepareData,
-    Progress as AlpmProgress, SigLevel, TransFlag,
+    Alpm, Depend, Event, LogLevel, Package, PackageFrom, PackageOperation, PackageReason, Pkg,
+    PrepareData, Progress as AlpmProgress, SigLevel, TransFlag,
 };
 use pacmanconf::Config;
 use std::collections::BTreeSet;
@@ -34,6 +34,8 @@ pub(super) struct Shared {
     /// How many packages libalpm has started changing, in every commit.
     pub(super) begun: usize,
     changing: Option<String>,
+    /// The package or hook whose work libalpm is doing, scriptlets included.
+    subject: Option<String>,
     /// What the run's record gives as errors: those libalpm logged, and what
     /// else a person is told.
     pub(super) errors: Vec<String>,
@@ -47,9 +49,19 @@ impl Shared {
             installing: false,
             begun: 0,
             changing: None,
+            subject: None,
             errors: Vec::new(),
         }))
     }
+}
+
+fn subject_of(operation: &PackageOperation<'_>) -> String {
+    let (PackageOperation::Install(package)
+    | PackageOperation::Upgrade(package, _)
+    | PackageOperation::Reinstall(package, _)
+    | PackageOperation::Downgrade(package, _)
+    | PackageOperation::Remove(package)) = operation;
+    package.name().to_owned()
 }
 
 /// Locks what the callbacks share. A callback that panicked leaves nothing
@@ -109,12 +121,27 @@ impl Handle {
                 });
             }
         });
+        let subjects = Arc::clone(shared);
+        alpm.set_event_cb((), move |event, ()| {
+            let subject = match event.event() {
+                Event::PackageOperationStart(event) => Some(subject_of(&event.operation())),
+                Event::HookRunStart(hook) => Some(hook.name().to_owned()),
+                Event::PackageOperationDone(_) | Event::HookRunDone(_) => None,
+                _ => return,
+            };
+            lock(&subjects).subject = subject;
+        });
         let log = Arc::clone(shared);
         alpm.set_log_cb((), move |level, message, ()| {
             let message = message.trim_end().to_owned();
             let mut shared = lock(&log);
             if level.contains(LogLevel::ERROR) {
-                shared.errors.push(message);
+                let about = shared.subject.as_ref().filter(|it| !message.contains(*it));
+                let error = match about {
+                    Some(subject) => format!("{subject}: {message}"),
+                    None => message,
+                };
+                shared.errors.push(error);
             } else if level.contains(LogLevel::WARNING) {
                 shared.reporter.send(Progress::Warning(message));
             }

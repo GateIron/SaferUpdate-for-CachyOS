@@ -151,5 +151,11 @@ ColumnLayout {
             }
         }
         text: section.lastRun.errors.join("\n")
+        // The message's own close button would leave it hidden for the next run.
+        actions: Kirigami.Action {
+            text: KI18n.i18nc("@action:button", "Dismiss")
+            icon.name: "dialog-close"
+            onTriggered: section.lastRun.dismissErrors()
+        }
     }
 }

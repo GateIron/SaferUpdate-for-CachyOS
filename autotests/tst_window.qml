@@ -804,7 +804,20 @@ TestCase {
         compare(backend.status.kind, Status.Problem, "the check that follows the failed update does not clear it");
         mock.setPlan("after-failure.plan.json");
         tryCompare(backend.status, "kind", Status.UpdatesReady);
-        verify(item("runErrors").visible, "the window still shows what failed");
+        const errors = item("runErrors");
+        verify(errors.visible, "the window still shows what failed");
+
+        errors.actions[0].trigger();
+        verify(!errors.visible);
+        mock.setLastRun("refused.last-run.json");
+        tryCompare(errors, "visible", true);
+        mock.setLastRun("failed.last-run.json");
+        tryCompare(errors, "visible", false);
+
+        // Dismissing another leaves both shown to the other tests.
+        mock.setLastRun("nothing.last-run.json");
+        tryCompare(backend.lastRun, "outcome", LastRun.NothingToInstall);
+        backend.lastRun.dismissErrors();
     }
 
     function test_updatingItselfIsSaidOverTheWindow() {

@@ -297,6 +297,29 @@ fn a_repository_pacman_never_downloaded_installs() {
     assert!(sandbox.db().join("sync/core.db").exists());
 }
 
+#[test]
+#[ignore = "installs packages: root in a throwaway container only"]
+fn an_error_in_a_packages_script_names_the_package() {
+    let _serial = installing();
+    let editor = pkg("editor", "2-1").scriptlet("post_upgrade() { kill -SYS $$; }");
+    let sandbox = Machine::new()
+        .installed([pkg("editor", "1-1")])
+        .mirror("core", [editor])
+        .sandbox(&[None], &[]);
+    sandbox.with_shell();
+
+    let record = run(&sandbox, &mut Recorded::new());
+
+    assert_eq!(record.outcome, Outcome::Installed, "{record:#?}");
+    assert_eq!(
+        record.errors,
+        [
+            "editor: command failed to execute correctly",
+            "editor: command terminated by signal 31: Bad system call",
+        ]
+    );
+}
+
 /// A commit that fails before a package installs, here on a file nothing
 /// owns, puts back the system's databases: the one it had and the one it
 /// lacked.

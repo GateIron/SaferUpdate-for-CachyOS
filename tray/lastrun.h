@@ -29,7 +29,7 @@ class LastRun : public QObject
     // The builds from the AUR it installed, each with the file of what
     // changed in it, for a person to review.
     Q_PROPERTY(PackageList *reviews READ reviews CONSTANT)
-    // Why it stopped, was refused or failed, for a person to read.
+    // Why it stopped, was refused or failed, for a person to read, until dismissed.
     Q_PROPERTY(QStringList errors READ errors NOTIFY changed)
 
 public:
@@ -59,6 +59,7 @@ public:
     PackageList *removals() const;
     PackageList *reviews() const;
     QStringList errors() const;
+    Q_INVOKABLE void dismissErrors();
 
     // Reads the record's JSON; anything else, an empty string included, is no record.
     void load(const QString &json);

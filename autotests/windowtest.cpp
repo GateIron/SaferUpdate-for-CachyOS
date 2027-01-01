@@ -52,6 +52,7 @@ int main(int argc, char *argv[])
     qputenv("QT_QPA_PLATFORM", "offscreen");
     const QTemporaryDir config;
     qputenv("XDG_CONFIG_HOME", QFile::encodeName(config.path()));
+    qputenv("XDG_STATE_HOME", QFile::encodeName(config.path()));
     QCoreApplication::setOrganizationDomain(u"gateiron.com"_s);
     KLocalizedString::setApplicationDomain("saferupdate-tray");
     const PrivateBus bus;

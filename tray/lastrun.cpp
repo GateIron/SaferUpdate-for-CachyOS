@@ -5,7 +5,10 @@
 
 #include "holds.h"
 
+#include <KConfigGroup>
 #include <KLocalizedString>
+#include <KSharedConfig>
+#include <kconfig_version.h>
 
 #include <QHash>
 #include <QJsonArray>
@@ -19,6 +22,8 @@ using namespace Qt::StringLiterals;
 namespace
 {
 constexpr int formatVersion = 1;
+// When the run started whose errors a person dismissed.
+constexpr auto dismissedKey = "dismissed";
 
 std::optional<LastRun::Outcome> outcomeFrom(const QString &outcome)
 {
@@ -38,6 +43,11 @@ std::optional<LastRun::Outcome> outcomeFrom(const QString &outcome)
 QDateTime time(const QJsonObject &record, QStringView field)
 {
     return QDateTime::fromSecsSinceEpoch(record.value(field).toInteger());
+}
+
+KConfigGroup errorsState()
+{
+    return KSharedConfig::openStateConfig()->group(u"Errors"_s);
 }
 }
 
@@ -112,6 +122,18 @@ QStringList LastRun::errors() const
     return m_errors;
 }
 
+void LastRun::dismissErrors()
+{
+    errorsState().writeEntry(dismissedKey, m_started);
+#if KCONFIG_VERSION >= QT_VERSION_CHECK(6, 33, 0)
+    KSharedConfig::openStateConfig()->syncNow();
+#else
+    KSharedConfig::openStateConfig()->sync();
+#endif
+    m_errors.clear();
+    Q_EMIT changed();
+}
+
 void LastRun::load(const QString &json)
 {
     const QJsonObject record = QJsonDocument::fromJson(json.toUtf8()).object();
@@ -156,7 +178,8 @@ void LastRun::load(const QString &json)
     m_started = m_valid ? time(record, u"started") : QDateTime();
     m_finished = m_valid ? time(record, u"finished") : QDateTime();
     m_restart = m_valid && record.value(u"restart").toBool();
-    m_errors = m_valid ? record.value(u"errors").toVariant().toStringList() : QStringList();
+    const bool dismissed = errorsState().readEntry(dismissedKey, QDateTime()) == m_started;
+    m_errors = m_valid && !dismissed ? record.value(u"errors").toVariant().toStringList() : QStringList();
     m_installed->setPackages(installed);
     m_held->setPackages(holds.all);
     m_delayed->setPackages(holds.delayed);

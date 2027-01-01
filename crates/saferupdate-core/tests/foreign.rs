@@ -8,8 +8,6 @@
 
 mod support;
 
-use jiff::Timestamp;
-use jiff::tz::TimeZone;
 use saferupdate_core::conflicts::FileConflict;
 use saferupdate_core::plan::{
     Built, Change, ForeignChange, HoldReason, KeptFor, Missing, Need, Plan, Rebuild, Status,
@@ -31,13 +29,6 @@ const AUR_INFO: &str = include_str!("fixtures/aur-info.json");
 /// When what starts to wait as a plan is made at `CREATED` may install, by
 /// the rules as shipped.
 const WAITED: i64 = CREATED + 14 * 86_400;
-
-/// The local day, as a person reads it.
-fn day(seconds: i64) -> String {
-    let moment = Timestamp::from_second(seconds).unwrap();
-    let local = moment.to_zoned_datetime(TimeZone::system());
-    local.strftime("%Y-%m-%d").to_string()
-}
 
 fn need(dependency: &str, needed_by: &str) -> Need {
     Need {
@@ -909,10 +900,7 @@ fn what_an_update_needs_new_from_the_aur_waits_and_the_rest_installs() {
     assert_eq!(*reason, new_from_aur(need("helper>=1", "tool")));
     assert_eq!(
         reason.to_string(),
-        format!(
-            "A dependency of tool. Holding it until {} to validate it.",
-            day(WAITED)
-        )
+        "A dependency of tool. To be installed automatically with the next update."
     );
     assert_eq!(
         *waits(&plan, "codec"),
@@ -1136,11 +1124,8 @@ fn of_several_aur_packages_providing_a_name_the_first_by_name_is_offered() {
     );
     assert_eq!(
         reason.to_string(),
-        format!(
-            "A dependency of tool (libpamac-nosnap would also work). Holding it until {} to \
-             validate it.",
-            day(WAITED)
-        )
+        "A dependency of tool (libpamac-nosnap would also work). To be installed automatically \
+         with the next update."
     );
     assert!(
         plan.foreign()
@@ -1462,11 +1447,8 @@ fn a_new_maintainer_since_the_version_installed_holds_the_update() {
     );
     assert_eq!(
         reason.to_string(),
-        format!(
-            "Its maintainer has changed from before to maintainer, which is a recurring malware \
-             risk factor. Holding update until {} to validate it.",
-            day(WAITED)
-        )
+        "Its maintainer has changed from before to maintainer, which is a recurring malware \
+             risk factor. It has been validated, and installs automatically with the next update."
     );
     assert_eq!(
         local.maintainers.packages["tool"].maintainer.as_deref(),
@@ -1621,11 +1603,8 @@ fn on_probation_each_new_build_waits_from_when_it_was_pushed() {
     );
     assert_eq!(
         reason.to_string(),
-        format!(
-            "It is new here or its maintainer changed recently, which are recurring malware risk \
-             factors. Holding update until {} to validate it.",
-            day(pushed + 14 * 86_400)
-        )
+        "It is new here or its maintainer changed recently, which are recurring malware risk \
+             factors. It has been validated, and installs automatically with the next update."
     );
 }
 

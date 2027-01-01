@@ -9,8 +9,8 @@ use crate::record::Held;
 use crate::sources::NewsItem;
 use alpm::{Dep, Depend};
 use alpm_utils::depends::{satisfies_dep, satisfies_provide};
-use jiff::Timestamp;
 use jiff::tz::TimeZone;
+use jiff::{Timestamp, ZonedDateTime};
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -1193,13 +1193,11 @@ impl fmt::Display for HoldReason {
             ),
             Self::InTheWay { removes } => would_remove(f, removes),
             Self::NewBootBuild { qualifies } | Self::NewBuild { qualifies } => {
-                write!(f, "Held for safety validation until {}.", Day(*qualifies))
+                write!(f, "{}", Validation(*qualifies))
             }
-            Self::NewSeries { series, qualifies } => write!(
-                f,
-                "{series} is a new series. Held for safety validation until {}.",
-                Day(*qualifies)
-            ),
+            Self::NewSeries { series, qualifies } => {
+                write!(f, "{series} is a new series. {}", Validation(*qualifies))
+            }
             Self::ReportedBootBuild { reports } => {
                 let links: Vec<String> = reports
                     .iter()
@@ -1225,8 +1223,10 @@ impl fmt::Display for HoldReason {
                     "Held because we could not check it for problem reports. Trying again "
                 )?;
                 match readable_from {
-                    Some(moment) => write!(f, "{}.", Moment(*moment)),
-                    None => write!(f, "at the next check."),
+                    Some(moment) if *moment > Timestamp::now().as_second() => {
+                        write!(f, "{}.", Moment(*moment))
+                    }
+                    _ => write!(f, "at the next check."),
                 }
             }
             Self::ReportedProblem {
@@ -1238,7 +1238,8 @@ impl fmt::Display for HoldReason {
                     .map(|problem| format!("{} ({})", problem.title, problem.link))
                     .collect();
                 let links = listed(&links);
-                match (qualifies.map(Day), problems.len()) {
+                let until = qualifies.filter(|&qualifies| !is_over(qualifies));
+                match (until.map(Day), problems.len()) {
                     (Some(day), 1) => write!(
                         f,
                         "Held until {day} due to a problem reported in the version before it: \
@@ -1266,11 +1267,17 @@ impl fmt::Display for HoldReason {
             Self::NeedsModule { waits_for } => {
                 write!(f, "Held until {waits_for} can be built for this kernel.")
             }
-            Self::BuildFailed { again } => write!(
-                f,
-                "Held because it could not be built for the new kernel. Trying again {}.",
-                Day(*again)
-            ),
+            Self::BuildFailed { again } => {
+                write!(
+                    f,
+                    "Held because it could not be built for the new kernel. Trying again "
+                )?;
+                if is_over(*again) {
+                    write!(f, "at the next check.")
+                } else {
+                    write!(f, "{}.", Day(*again))
+                }
+            }
             Self::UnreadNews { title, link } => write!(
                 f,
                 "Held pending handling of manual steps from {title} ({link})."
@@ -1320,7 +1327,11 @@ impl fmt::Display for HoldReason {
                 if !alternatives.is_empty() {
                     write!(f, " ({} would also work)", listed(alternatives))?;
                 }
-                write!(f, ". Holding it until {} to validate it.", Day(*qualifies))
+                if is_over(*qualifies) {
+                    write!(f, ". To be installed automatically with the next update.")
+                } else {
+                    write!(f, ". Holding it until {} to validate it.", Day(*qualifies))
+                }
             }
             Self::RecordLost { qualifies } => write!(
                 f,
@@ -1408,7 +1419,8 @@ fn would_remove(f: &mut fmt::Formatter<'_>, removes: &[WouldRemove]) -> fmt::Res
 }
 
 /// `items` as a sentence lists them.
-fn listed(items: &[impl AsRef<str>]) -> String {
+#[must_use]
+pub fn listed(items: &[impl AsRef<str>]) -> String {
     let items: Vec<&str> = items.iter().map(AsRef::as_ref).collect();
     match items.as_slice() {
         [first, last] => format!("{first} and {last}"),
@@ -1423,8 +1435,35 @@ struct Validating(i64);
 
 impl fmt::Display for Validating {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "Holding update until {} to validate it.", Day(self.0))
+        if is_over(self.0) {
+            write!(f, "{VALIDATED}")
+        } else {
+            write!(f, "Holding update until {} to validate it.", Day(self.0))
+        }
     }
+}
+
+/// What is done about a build that is new, until that day.
+struct Validation(i64);
+
+impl fmt::Display for Validation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if is_over(self.0) {
+            write!(f, "{VALIDATED}")
+        } else {
+            write!(f, "Held for safety validation until {}.", Day(self.0))
+        }
+    }
+}
+
+/// Of a plan made before the wait was over.
+const VALIDATED: &str = "It has been validated, and installs automatically with the next update.";
+
+/// Whether a wait until `qualifies` is over by now.
+fn is_over(qualifies: i64) -> bool {
+    Timestamp::from_second(qualifies).is_ok_and(|moment| {
+        moment.to_zoned_datetime(TimeZone::system()).date() <= ZonedDateTime::now().date()
+    })
 }
 
 /// The day a moment in seconds since the Unix epoch falls on, local: a wait

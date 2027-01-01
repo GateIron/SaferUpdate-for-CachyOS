@@ -43,7 +43,7 @@ saferupdate schedule off
 saferupdate acknowledge [--update]
                                   answer the news that holds updates; --update
                                   acknowledges it and updates now
-saferupdate approve [PACKAGE...]  install now what waits for your approval
+saferupdate approve [PACKAGE...]  install now what is held for your approval
 saferupdate finish [--discard]    finish an update cut short, as each start does;
                                   --discard gives up on one that cannot be finished
 ```

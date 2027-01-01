@@ -7,10 +7,13 @@
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use saferupdate_core::bus::SaferUpdate;
-use saferupdate_core::plan::{Change, ForeignChange, Notice, Origin, Plan, Status};
+use saferupdate_core::plan::{
+    Change, ForeignChange, HoldReason, Notice, Origin, PackageConflict, Plan, Status, listed,
+};
 use saferupdate_core::record::{Held, LastRun, Outcome};
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 use signal_hook::iterator::Signals;
+use std::collections::BTreeSet;
 use std::env;
 use std::fmt;
 use std::io::{self, IsTerminal, Write};
@@ -211,6 +214,9 @@ fn run(command: Command) -> Result<()> {
                 .collect();
             if chosen.is_empty() {
                 return print("Nothing is held for your approval.\n");
+            }
+            if let Some(removal) = removal_text(&chosen) {
+                print(&(removal + "\n"))?;
             }
             approve(&service, &chosen)
         }
@@ -419,6 +425,7 @@ fn offer(service: &SaferUpdate<'static>, set_aside: &[Held]) -> Result<()> {
             .iter()
             .map(|held| format!("  {}: {}", held.name, held.reason)),
     );
+    lines.extend(removal_text(set_aside));
     if !(io::stdin().is_terminal() && io::stdout().is_terminal()) {
         lines.push("To install now: saferupdate approve".to_owned());
         return print(&(lines.join("\n") + "\n"));
@@ -429,6 +436,21 @@ fn offer(service: &SaferUpdate<'static>, set_aside: &[Held]) -> Result<()> {
         return print("Not now.\n");
     }
     approve(service, set_aside)
+}
+
+/// What approving `held` removes, if anything.
+fn removal_text(held: &[Held]) -> Option<String> {
+    let names: BTreeSet<&str> = held
+        .iter()
+        .filter_map(|held| match &held.reason {
+            HoldReason::InTheWay { removes } => Some(removes),
+            _ => None,
+        })
+        .flatten()
+        .map(|package| package.name.as_str())
+        .collect();
+    let names: Vec<&str> = names.into_iter().collect();
+    (!names.is_empty()).then(|| format!("Approving removes {}.", listed(&names)))
 }
 
 /// Installs now what waits for a person's approval, as `shown`.
@@ -582,10 +604,6 @@ fn describe(error: &anyhow::Error) -> String {
         "com.gateiron.SaferUpdate1.Error.Busy" => {
             "Another check or update is running. Try again once it ends.".to_owned()
         }
-        "com.gateiron.SaferUpdate1.Error.Refused" => format!(
-            "The update was refused before anything changed: {}",
-            description.unwrap_or_default()
-        ),
         CANCELLED => Stopped.to_string(),
         "com.gateiron.SaferUpdate1.Error.Failed" => format!(
             "{}. The system journal says why: journalctl -u saferupdated",
@@ -719,6 +737,7 @@ fn plan_text(plan: &Plan) -> String {
         }
         lines.push(line(&update.name, &change, &detail, &entry.status));
     }
+    lines.extend(plan.conflicts().iter().map(conflict_text));
     for notice in plan.news() {
         lines.push(format!(
             "news: {} ({}). {}",
@@ -739,6 +758,42 @@ fn plan_text(plan: &Plan) -> String {
             .map(|warning| format!("warning: {warning}")),
     );
     lines.into_iter().map(|line| line + "\n").collect()
+}
+
+/// Two packages of which only one can stay. The window asks which.
+fn conflict_text(conflict: &PackageConflict) -> String {
+    let mut sentences = vec![format!(
+        "{} could not be updated because it conflicts with {}. Both cannot be updated.",
+        conflict.package, conflict.with
+    )];
+    let can_choose = conflict.choices.iter().any(|choice| choice.may_be_made);
+    for choice in &conflict.choices {
+        let needed_by: Vec<&String> = choice.needed_by.iter().collect();
+        let why = if choice.computer_needs && !can_choose {
+            "the computer needs it".to_owned()
+        } else if needed_by.is_empty() {
+            continue;
+        } else {
+            format!("it is needed by {}", listed(&needed_by))
+        };
+        sentences.push(format!(
+            "{} cannot be removed, because {why}.",
+            choice.removes
+        ));
+    }
+    for choice in &conflict.choices {
+        sentences.extend(choice.blocked_by.iter().map(|other| {
+            let blocked = HoldReason::Conflict {
+                package: conflict.keeps(&choice.removes).to_owned(),
+                with: other.clone(),
+            };
+            blocked.to_string()
+        }));
+    }
+    if can_choose {
+        sentences.push("To choose which to remove, open SaferUpdate.".to_owned());
+    }
+    sentences.join(" ")
 }
 
 /// A change of version, or the version alone when it does not change.

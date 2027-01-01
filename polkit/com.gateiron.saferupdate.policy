@@ -179,8 +179,8 @@ SPDX-License-Identifier: GPL-3.0-or-later
   <!-- What it installs is not yet trusted, or removes a package the computer
        may have a use for: the password is asked each time. -->
   <action id="com.gateiron.saferupdate.install-set-aside">
-    <description>Install updates that wait for approval</description>
-    <message>Authentication is required to install updates that wait for approval.</message>
+    <description>Install updates that are held for approval</description>
+    <message>Authentication is required to install updates that are held for approval.</message>
     <defaults>
       <allow_any>auth_admin</allow_any>
       <allow_inactive>auth_admin</allow_inactive>

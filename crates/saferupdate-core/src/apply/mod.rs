@@ -20,6 +20,7 @@
 mod aur;
 mod cancel;
 mod handle;
+mod images;
 mod inhibit;
 mod interrupted;
 mod itself;

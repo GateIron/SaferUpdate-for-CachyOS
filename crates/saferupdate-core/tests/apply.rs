@@ -2765,6 +2765,39 @@ fn an_update_finishes_a_run_cut_short_and_ends_there() {
     assert_finished(&sandbox, &record);
 }
 
+/// The hook is mkinitcpio's in what sets it off, and builds nothing.
+#[test]
+#[ignore = "installs packages: root in a throwaway container only"]
+fn an_update_that_has_boot_images_built_again_needs_room_for_them() {
+    let _serial = installing();
+    let systemd = |version| pkg("systemd", version).file("usr/lib/systemd/systemd", Vec::new());
+    let editor = |version| pkg("editor", version);
+    for (update_to, outcome) in [
+        (systemd("2-1"), Outcome::Refused),
+        (editor("2-1"), Outcome::Installed),
+    ] {
+        let sandbox = Machine::new()
+            .installed([pkg("linux", "1-1").kernel(), systemd("1-1"), editor("1-1")])
+            .mirror("core", [update_to.built(days_ago(90))])
+            .sandbox(&[None], &[]);
+        sandbox.with_shell();
+        sandbox.hook(
+            "90-mkinitcpio-install",
+            "[Trigger]\nType = Path\nOperation = Upgrade\nTarget = usr/lib/systemd/systemd\n\n\
+             [Action]\nWhen = PostTransaction\nExec = /bin/sh -c ': mkinitcpio'\n",
+        );
+        let boot = sandbox.root().join("boot");
+        fs::create_dir_all(&boot).unwrap();
+        // Sparse, and more than any disk has free.
+        let image = fs::File::create(boot.join("initramfs-linux.img")).unwrap();
+        image.set_len(1 << 43).unwrap();
+
+        let record = run(&sandbox, &mut Recorded::new());
+
+        assert_eq!(record.outcome, outcome, "{record:#?}");
+    }
+}
+
 /// DKMS's hook exits 0 whatever it could not build. The lines are those its
 /// hook and mkinitcpio's print.
 #[test]

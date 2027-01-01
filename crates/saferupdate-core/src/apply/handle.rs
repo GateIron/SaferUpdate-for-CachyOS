@@ -6,6 +6,7 @@
 
 use super::Refusal;
 use super::cancel::uid_of;
+use super::images::Triggers;
 use super::interrupted::{Add, Boot, Checked, FileId, Installing, Process, Removal, Source};
 use super::progress::{Meter, Progress, Reporter};
 use super::verify::{Build, Difference, Expected};
@@ -610,21 +611,31 @@ impl Transaction<'_> {
         }
     }
 
-    /// What the prepared transaction needs, with `boot_packages` naming the
-    /// packages that rebuild every kernel's boot images.
+    /// What the prepared transaction needs. Every kernel's boot images build
+    /// again for a package `boot_packages` names, and for one that sets off a
+    /// hook that builds them, by the files of the version installed: a
+    /// repository does not list those of the next.
     pub(super) fn sizes(&self, boot_packages: &[String]) -> Sizes {
         let localdb = self.localdb();
         let mut sizes = Sizes::default();
         let mut grows: i64 = 0;
+        let images = Triggers::read(self.hookdirs().iter().map(Path::new));
+        let builds_images = |package: &Package| {
+            let files = package.files();
+            images.set_off_by(package.name(), files.files().iter().map(alpm::File::name))
+        };
         let mut every_kernel = false;
         for package in self.trans_add() {
             let download = u64::try_from(package.download_size()).unwrap_or(0);
             sizes.download += download;
             sizes.files += usize::from(download > 0);
             grows += package.isize();
-            every_kernel |= boot_packages.iter().any(|name| name == package.name());
+            every_kernel = every_kernel
+                || boot_packages.iter().any(|name| name == package.name())
+                || builds_images(package);
             if let Ok(installed) = localdb.pkg(package.name()) {
                 grows -= installed.isize();
+                every_kernel = every_kernel || builds_images(installed);
                 if installs_kernel(installed) {
                     sizes.kernels.push(package.name().to_owned());
                 }
@@ -632,6 +643,7 @@ impl Transaction<'_> {
         }
         for package in self.trans_remove() {
             grows -= package.isize();
+            every_kernel = every_kernel || builds_images(package);
         }
         if every_kernel {
             sizes.kernels = localdb

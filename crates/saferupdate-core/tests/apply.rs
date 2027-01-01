@@ -3294,8 +3294,10 @@ fn images_built_again_one_by_one_need_the_room_of_one() {
     let disk = rustix::fs::statvfs(&boot).unwrap();
     for kernel in ["linux", "linux-lts"] {
         let image = fs::File::create(boot.join(format!("initramfs-{kernel}.img"))).unwrap();
-        // Sparse: one fits beside the old, and not both.
-        image.set_len(disk.f_bavail * disk.f_frsize / 2).unwrap();
+        // Sparse: with the room kept spare one fits, and not both.
+        image
+            .set_len(disk.f_bavail * disk.f_frsize / 8 * 3)
+            .unwrap();
     }
 
     let record = run(&sandbox, &mut Recorded::new());

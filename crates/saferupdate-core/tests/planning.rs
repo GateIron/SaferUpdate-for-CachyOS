@@ -341,6 +341,73 @@ fn a_conflict_holds_the_upgrade_that_brings_it() {
 }
 
 #[test]
+fn what_the_computer_runs_on_makes_way_only_for_one_that_is_the_same() {
+    for (installed, new, may_be_asked) in [
+        (pkg("sudo", "1-1"), pkg("codec", "1-1"), false),
+        (
+            pkg("sudo", "1-1"),
+            pkg("sudo-git", "2-1").provides("sudo"),
+            true,
+        ),
+        (
+            pkg("sudo-git", "1-1").provides("sudo"),
+            pkg("sudo", "1-1"),
+            true,
+        ),
+        (
+            pkg("sudo-git", "1-1").provides("sudo"),
+            pkg("codec", "1-1"),
+            false,
+        ),
+        (
+            pkg("linux-firmware-intel", "1-1"),
+            pkg("codec", "1-1"),
+            false,
+        ),
+        (pkg("linux", "1-1").kernel(), pkg("codec", "1-1"), false),
+        (pkg("old-codec", "1-1"), pkg("codec", "1-1"), true),
+    ] {
+        let (with, package) = (installed.name().to_owned(), new.name().to_owned());
+        for as_dependency in [false, true] {
+            let there = if as_dependency {
+                installed.clone().pulled_in()
+            } else {
+                installed.clone()
+            };
+            let plan = Machine::new()
+                .installed([pkg("player", "1-1"), pkg("tool", "1-1"), there.clone()])
+                .repo(
+                    "extra",
+                    [
+                        pkg("player", "2-1").depends(&format!("{package}>=1")),
+                        pkg("tool", "2-1"),
+                        new.clone().conflicts(&with),
+                        there,
+                    ],
+                )
+                .plan();
+
+            installs(&plan, "tool");
+            if may_be_asked {
+                let asks =
+                    as_dependency || matches!(holds(&plan, "player"), HoldReason::InTheWay { .. });
+                assert!(asks, "{with} for {package}: {:?}", holds(&plan, "player"));
+                continue;
+            }
+            assert_eq!(plan.removals(), [], "{with} for {package}");
+            assert_eq!(
+                holds(&plan, "player"),
+                &HoldReason::ComputerNeeds {
+                    package: package.clone(),
+                    with: with.clone()
+                },
+            );
+            assert!(!plan.package("player").unwrap().picking.may_be_picked);
+        }
+    }
+}
+
+#[test]
 fn a_package_added_for_an_upgrade_that_cannot_come_holds_that_upgrade() {
     let plan = Machine::new()
         .installed([

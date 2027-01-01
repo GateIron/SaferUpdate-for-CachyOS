@@ -356,7 +356,8 @@ impl Rules {
 
     /// Whether the computer runs on `package`, besides its kernels.
     pub(crate) fn is_essential(&self, package: &str) -> bool {
-        self.essential.packages.contains(package)
+        package.starts_with("linux-firmware")
+            || self.essential.packages.contains(package)
             || self.boot.packages.iter().any(|name| name == package)
             || self.releases.is_foundation(package)
     }

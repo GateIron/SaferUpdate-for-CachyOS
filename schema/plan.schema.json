@@ -562,6 +562,29 @@
           ]
         },
         {
+          "description": "It conflicts with an installed package that the computer runs on, which stays.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "computer_needs"
+            },
+            "package": {
+              "description": "The package that conflicts: this one, or one it brings in.",
+              "type": "string"
+            },
+            "with": {
+              "description": "The package the computer runs on.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "package",
+            "with"
+          ]
+        },
+        {
           "description": "It would remove installed packages in its way that no other package needs, but that the machine may still have a use for. A person has to approve that.",
           "type": "object",
           "properties": {

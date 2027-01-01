@@ -386,13 +386,14 @@ impl PackageManager for Pacman {
 
     fn relies_on(&self, package: &str) -> bool {
         let root = Path::new(OsStr::from_bytes(self.alpm.root().as_bytes()));
-        let has_included = || {
-            let files = self.files(package).into_iter();
-            let paths = files.map(|file| root.join(file));
-            let mut paths = paths.filter(|path| !path.as_os_str().as_bytes().ends_with(b"/"));
-            paths.any(|path| self.included.contains(&path))
-        };
-        self.kept_by_config.contains(package) || has_included()
+        let files = self.files(package).into_iter();
+        let paths = files.map(|file| root.join(file));
+        let mut paths = paths.filter(|path| !path.as_os_str().as_bytes().ends_with(b"/"));
+        paths.any(|path| self.included.contains(&path))
+    }
+
+    fn asks_first(&self, package: &str) -> bool {
+        self.kept_by_config.contains(package)
     }
 
     fn linking(&self, package: &str) -> BTreeSet<String> {

@@ -831,6 +831,14 @@ pub enum HoldReason {
         /// The package it conflicts with.
         with: String,
     },
+    /// It conflicts with an installed package that the computer runs on, which
+    /// stays.
+    ComputerNeeds {
+        /// The package that conflicts: this one, or one it brings in.
+        package: String,
+        /// The package the computer runs on.
+        with: String,
+    },
     /// It would remove installed packages in its way that no other package
     /// needs, but that the machine may still have a use for. A person has to
     /// approve that.
@@ -1094,6 +1102,7 @@ impl HoldReason {
                 | Self::AmbiguousDependency { .. }
                 | Self::HeldDependency { .. }
                 | Self::Conflict { .. }
+                | Self::ComputerNeeds { .. }
                 | Self::InTheWay { .. }
         )
     }
@@ -1205,6 +1214,11 @@ impl fmt::Display for HoldReason {
                 f,
                 "Blocked as incompatible with '{with}'. If {package} is needed, you must remove \
                  '{with}' to install it."
+            ),
+            Self::ComputerNeeds { package, with } => write!(
+                f,
+                "Blocked because {package} is incompatible with '{with}', which the computer \
+                 needs."
             ),
             Self::InTheWay { removes } => would_remove(f, removes),
             Self::NewBootBuild { qualifies } | Self::NewBuild { qualifies } => {

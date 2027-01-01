@@ -78,8 +78,12 @@ pub trait PackageManager {
     fn standing(&self, package: &str) -> Option<Standing>;
 
     /// Whether the package manager itself needs this package: its
-    /// configuration asks before it is removed, or includes a file of it.
+    /// configuration includes a file of it.
     fn relies_on(&self, package: &str) -> bool;
+
+    /// Whether the package manager's configuration asks before this package is
+    /// removed.
+    fn asks_first(&self, package: &str) -> bool;
 
     /// The installed packages that may need a library of this one and do not
     /// say so.
@@ -748,7 +752,10 @@ impl<M: PackageManager> Planning<'_, '_, M> {
                     }
                 }
                 Attempt::Refused(problems) => {
-                    let changed = resolution.resolve(&problems, self.manager, &self.found.delisted);
+                    let computer_needs = self.needed_among(&problems);
+                    let delisted = &self.found.delisted;
+                    let changed =
+                        resolution.resolve(&problems, self.manager, delisted, &computer_needs);
                     refused = Some(problems);
                     if changed {
                         continue;
@@ -1099,7 +1106,7 @@ impl<M: PackageManager> Planning<'_, '_, M> {
             })
             .collect();
         installs.retain(|name| picks.iter().any(|pick| pick.name == *name));
-        let computer_needs = self.computer_needs(removes);
+        let computer_needs = self.stays(removes);
         let mut needed_by = self.manager.linking(removes);
         needed_by.remove(stays);
         let brings = if computer_needs || !needed_by.is_empty() {
@@ -1144,9 +1151,14 @@ impl<M: PackageManager> Planning<'_, '_, M> {
         }
     }
 
-    /// Whether the computer runs on the installed `package`, which then stays
-    /// whatever conflicts with it.
-    fn computer_needs(&self, package: &str) -> bool {
+    /// Whether the installed `package` stays when another has the same file.
+    fn stays(&self, package: &str) -> bool {
+        self.manager.asks_first(package) || !self.computer_needs(package).is_empty()
+    }
+
+    /// What the computer runs on that the installed `package` is or stands in
+    /// for, by name. It then stays, but for one that is the same to it.
+    fn computer_needs(&self, package: &str) -> BTreeSet<String> {
         let offer = self
             .offers
             .iter()
@@ -1158,17 +1170,35 @@ impl<M: PackageManager> Planning<'_, '_, M> {
         // Its modules are built here, and no package has their files.
         let mut depends = installed.iter().flat_map(|build| &build.depends);
         let builds_modules = depends.any(|need| Depend::new(need.as_str()).name() == "dkms");
-        let mut provides = installed.iter().flat_map(|build| &build.provides);
-        offer.is_some_and(|offer| offer.kernel || offer.modules)
+        let itself = offer.is_some_and(|offer| offer.kernel || offer.modules)
             || kept.is_some_and(|kept| !kept.modules.is_empty())
             || self.manager.relies_on(package)
             || builds_modules
             || package.ends_with("-keyring")
-            || self.rules.is_essential(package)
-            || provides.any(|provided| {
-                self.rules
-                    .is_essential(Depend::new(provided.as_str()).name())
+            || self.rules.is_essential(package);
+        installed
+            .iter()
+            .flat_map(|build| &build.provides)
+            .map(|provided| Depend::new(provided.as_str()).name().to_owned())
+            .filter(|provided| self.rules.is_essential(provided))
+            .chain(itself.then(|| package.to_owned()))
+            .collect()
+    }
+
+    /// What the computer runs on among the installed packages that `problems`
+    /// could have removed, as [`computer_needs`](Self::computer_needs) gives
+    /// it.
+    fn needed_among(&self, problems: &[Problem]) -> BTreeMap<String, BTreeSet<String>> {
+        problems
+            .iter()
+            .filter_map(|problem| match problem {
+                Problem::Unmet { need, .. } => Some(&need.needed_by),
+                Problem::Conflict { with, .. } => Some(with),
+                Problem::Needed { .. } => None,
             })
+            .map(|package| (package.clone(), self.computer_needs(package)))
+            .filter(|(_, needs)| !needs.is_empty())
+            .collect()
     }
 
     /// The installed packages that need `package` as they are now.
@@ -1372,7 +1402,7 @@ impl<M: PackageManager> Planning<'_, '_, M> {
 
     /// The removal of an installed `package` that another conflicts with.
     fn chosen_removal(&self, package: &str) -> Option<Removal> {
-        if self.computer_needs(package) {
+        if self.stays(package) {
             return None;
         }
         let with = self.local.conflicts.iter().find_map(|conflict| {
@@ -1624,9 +1654,11 @@ impl<M: PackageManager> Planning<'_, '_, M> {
                         usual: false,
                         needs,
                     }),
-                    Err(Some(HoldReason::Conflict { .. } | HoldReason::InTheWay { .. })) => {
-                        conflicts += 1;
-                    }
+                    Err(Some(
+                        HoldReason::Conflict { .. }
+                        | HoldReason::ComputerNeeds { .. }
+                        | HoldReason::InTheWay { .. },
+                    )) => conflicts += 1,
                     Err(_) => {}
                 }
             }
@@ -1927,6 +1959,19 @@ enum Remedy {
     },
     /// Hold back the upgrades responsible.
     Hold(HoldReason),
+}
+
+/// Whether the offered `package` is each of `needs` itself or provides it.
+fn is_the_same(package: &str, needs: &BTreeSet<String>, manager: &impl PackageManager) -> bool {
+    let provides: BTreeSet<String> = manager
+        .relations(package)
+        .into_iter()
+        .flat_map(|(_, relations)| relations.provides)
+        .map(|provided| Depend::new(provided).name().to_owned())
+        .collect();
+    needs
+        .iter()
+        .all(|need| need == package || provides.contains(need))
 }
 
 /// What has been decided so far.
@@ -2326,19 +2371,22 @@ impl Resolution {
         problems: &[Problem],
         manager: &impl PackageManager,
         delisted: &BTreeSet<String>,
+        computer_needs: &BTreeMap<String, BTreeSet<String>>,
     ) -> bool {
         let mut changed = false;
         for problem in problems {
             changed |= match problem {
                 Problem::Unmet { need, responsible } => self.act(responsible, |resolution, _| {
-                    resolution.satisfy_or_remove(need, manager, delisted)
+                    let stays = computer_needs.contains_key(&need.needed_by);
+                    resolution.satisfy_or_remove(need, manager, delisted, stays)
                 }),
                 Problem::Conflict {
                     package,
                     with,
                     responsible,
                 } => self.act(responsible, |resolution, causes| {
-                    resolution.clear_the_way(package, with, causes, manager)
+                    let needs = computer_needs.get(with);
+                    resolution.clear_the_way(package, with, causes, manager, needs)
                 }),
                 Problem::Needed { removed, .. } => {
                     self.removals.remove(removed);
@@ -2419,13 +2467,15 @@ impl Resolution {
     /// when it is installed and may be, or hold the `causes`, the upgrades
     /// `package` comes with. It stays when its own upgrade is the cause, or
     /// when something needs its new build; and when it waits itself, as it
-    /// may no longer conflict once it upgrades.
+    /// may no longer conflict once it upgrades; and when the computer needs it
+    /// and `package` is not the same to it.
     fn clear_the_way(
         &self,
         package: &str,
         with: &str,
         causes: &BTreeSet<String>,
         manager: &impl PackageManager,
+        computer_needs: Option<&BTreeSet<String>>,
     ) -> Remedy {
         let stays = causes.contains(with)
             || self.additions.contains_key(with)
@@ -2440,6 +2490,12 @@ impl Resolution {
                 with: with.to_owned(),
             });
         };
+        if !computer_needs.is_none_or(|needs| is_the_same(package, needs, manager)) {
+            return Remedy::Hold(HoldReason::ComputerNeeds {
+                package: package.to_owned(),
+                with: with.to_owned(),
+            });
+        }
         Remedy::Remove {
             removal: Removal {
                 name: with.to_owned(),
@@ -2461,6 +2517,7 @@ impl Resolution {
         need: &Need,
         manager: &impl PackageManager,
         delisted: &BTreeSet<String>,
+        computer_needs: bool,
     ) -> Remedy {
         let reason = match self.satisfy(need, manager) {
             Ok(package) => {
@@ -2474,7 +2531,8 @@ impl Resolution {
         let name = &need.needed_by;
         let obsolete = matches!(reason, HoldReason::MissingDependency(_))
             && delisted.contains(name)
-            && !self.needed.contains(name);
+            && !self.needed.contains(name)
+            && !computer_needs;
         match manager.standing(name).filter(|_| obsolete) {
             Some(standing) => Remedy::Remove {
                 removal: Removal {
@@ -2783,6 +2841,10 @@ mod tests {
         }
 
         fn relies_on(&self, _: &str) -> bool {
+            false
+        }
+
+        fn asks_first(&self, _: &str) -> bool {
             false
         }
 

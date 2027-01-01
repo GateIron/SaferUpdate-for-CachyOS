@@ -281,6 +281,12 @@ QString Holds::describe(const QString &name, const QJsonObject &reason, bool awa
                      text(reason, u"package"),
                      text(reason, u"with"));
     }
+    if (kind == u"computer_needs") {
+        return i18nc("@info why a package waits; %1 and %2 are packages",
+                     "Blocked because %1 is incompatible with '%2', which the computer needs.",
+                     text(reason, u"package"),
+                     text(reason, u"with"));
+    }
     if (kind == u"new_boot_build") {
         return note(bootPart(name), validation(reason));
     }

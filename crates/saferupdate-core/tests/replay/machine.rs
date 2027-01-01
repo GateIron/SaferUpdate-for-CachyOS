@@ -422,6 +422,10 @@ impl PackageManager for Offered {
         false
     }
 
+    fn asks_first(&self, _: &str) -> bool {
+        false
+    }
+
     fn linking(&self, _: &str) -> BTreeSet<String> {
         BTreeSet::new()
     }

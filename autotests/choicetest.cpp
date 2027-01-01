@@ -721,6 +721,21 @@ private Q_SLOTS:
         }
     }
 
+    void whatTheComputerNeedsIsNotOfferedForRemoval()
+    {
+        load(u"held.plan.json"_s, [](QJsonObject &entry) {
+            if (entry[u"name"].toString() == u"linux-cachyos-lts") {
+                entry[u"reason"] = QJsonObject{{u"kind"_s, u"computer_needs"_s}, {u"package"_s, u"codec"_s}, {u"with"_s, u"sudo"_s}};
+                entry[u"may_be_picked"] = false;
+            }
+        });
+
+        m_updates->toggleOpen(row(u"Blocked"_s));
+        QVERIFY(!value(u"linux-cachyos-lts"_s, UpdateChoice::SelectableRole).toBool());
+        QCOMPARE(value(u"linux-cachyos-lts"_s, UpdateChoice::DetailRole).toString(),
+                 u"Blocked because codec is incompatible with 'sudo', which the computer needs."_s);
+    }
+
     void whatIsPickedSaysEveryReasonItWaits()
     {
         load(u"held.plan.json"_s);

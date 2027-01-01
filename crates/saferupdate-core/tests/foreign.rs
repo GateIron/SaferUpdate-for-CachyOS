@@ -612,6 +612,84 @@ fn a_module_an_installed_kernel_lacks_is_built_and_holds_no_kernel() {
 
 /// libfoo 2 installed, with nothing offered, and `app` from the AUR still
 /// linking libfoo 1: the state a rebuild that failed leaves.
+/// Whatever it would be built for, and what would leave it broken waits too,
+/// but for a kernel that a person picks.
+#[test]
+fn what_pacman_ignores_is_not_built() {
+    let rules = Rules::default();
+    let app = || pkg("app", "1.0-1").group("pinned");
+    let linked = app().file("usr/bin/app", program_linking_libfoo());
+    let new_library = HoldReason::NeededByHeld {
+        waits_for: "app".to_owned(),
+        dependency: "libfoo.so=1-64".to_owned(),
+    };
+    let new_kernel = HoldReason::NeedsModule {
+        waits_for: "app".to_owned(),
+    };
+    let for_python = app().file("usr/lib/python3.13/site-packages/app.py", Vec::new());
+    let python = Machine::new()
+        .installed([pkg("python", "3.13.5-1"), for_python])
+        .repo("core", [pkg("python", "3.14.0-1")]);
+    for (machine, in_aur, needs, waits) in [
+        (
+            Machine::new().installed([app()]),
+            "1.1-1",
+            &["helper"][..],
+            None,
+        ),
+        (python, "1.0-1", &[], None),
+        (
+            libfoo_drops_its_soname(linked),
+            "1.0-1",
+            &[],
+            Some(("libfoo", new_library)),
+        ),
+        (
+            kernel_with(app().module("7.3-1-linux")),
+            "1.0-1",
+            &[],
+            Some(("linux", new_kernel)),
+        ),
+    ] {
+        let recorded = || {
+            Recorded::new()
+                .in_aur("app", in_aur, needs, &[])
+                .in_aur("helper", "1-1", &[], &[])
+        };
+        for machine in [
+            machine.clone().ignoring("app"),
+            machine.ignoring_group("pinned"),
+        ] {
+            let plan = machine.plan_with(&rules, &mut recorded());
+
+            let of_app = plan.foreign().iter().all(|entry| {
+                let reason = HoldReason::Ignored;
+                entry.update.name == "app" && entry.status == Status::Hold { reason }
+            });
+            assert!(of_app, "{:?}", plan.foreign());
+            let Some((package, reason)) = &waits else {
+                assert_eq!(plan.foreign().len(), 1);
+                continue;
+            };
+            assert_eq!(holds(&plan, package), reason);
+            if *package == "linux" {
+                let mut picked = Local {
+                    picks: Some(vec![Pick {
+                        name: "linux".to_owned(),
+                        version: "7.4-1".to_owned(),
+                        told_waits: true,
+                        provider: None,
+                    }]),
+                    ..Local::default()
+                };
+                let plan = machine.plan_settled(&rules, &mut recorded(), &mut picked);
+                installs(&plan, "linux");
+                assert_eq!(plan.foreign_installs().count(), 0);
+            }
+        }
+    }
+}
+
 fn libfoo_gone_already() -> Machine {
     let app = pkg("app", "1.0-1").file("usr/bin/app", program_linking_libfoo());
     Machine::new()

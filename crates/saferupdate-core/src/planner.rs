@@ -350,6 +350,8 @@ pub fn plan(
     let released = gateiron::updates(&pending, manager, rules, sources.releases);
     found.updates.extend(released.updates);
     found.barred.extend(released.barred);
+    let names = found.updates.iter().map(|update| &update.name);
+    found.barred.extend(ignored(names, manager));
     let mut warnings = std::mem::take(&mut found.warnings);
     warnings.extend(released.warnings);
     let (news, unread) = unread_news(rules, &mut sources, now, local, &pending, &found.updates);
@@ -547,7 +549,8 @@ impl<M: PackageManager> Planning<'_, '_, M> {
     fn settle(&mut self, choice: &Choice) -> Result<Settled, Error> {
         let updates = &self.found.updates;
         let mut held = self.found.held.clone();
-        held.extend(ignored(self.offers, self.manager));
+        let names = self.offers.iter().map(|offer| &offer.package.name);
+        held.extend(ignored(names, self.manager));
         for (kernel, reason) in &self.local.stopped {
             held.entry(kernel.clone()).or_insert_with(|| reason.clone());
         }
@@ -1346,13 +1349,13 @@ struct Resolution {
     providers: BTreeSet<String>,
 }
 
-fn ignored(
-    offers: &[Offer],
+/// Those of `names` that pacman's configuration ignores, and that as why each
+/// waits.
+fn ignored<'n>(
+    names: impl Iterator<Item = &'n String>,
     manager: &impl PackageManager,
 ) -> impl Iterator<Item = (String, HoldReason)> {
-    offers
-        .iter()
-        .map(|offer| &offer.package.name)
+    names
         .filter(|name| manager.ignores(name))
         .map(|name| (name.clone(), HoldReason::Ignored))
 }
@@ -1373,7 +1376,8 @@ impl Resolution {
             .iter()
             .map(|offer| (offer.package.name.clone(), offer.package.version.clone()))
             .collect();
-        holds.extend(ignored(offers, manager));
+        let names = offers.iter().map(|offer| &offer.package.name);
+        holds.extend(ignored(names, manager));
         Self {
             pending,
             versions,

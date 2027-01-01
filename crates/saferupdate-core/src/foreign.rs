@@ -90,7 +90,7 @@ impl Trust {
 pub(crate) struct Found {
     pub updates: Vec<ForeignUpdate>,
     /// The updates that wait before anything is planned, by name, and why:
-    /// for a builder, or until they can be trusted.
+    /// for a builder, until they can be trusted, or as pacman ignores them.
     pub barred: BTreeMap<String, HoldReason>,
     /// Repository packages that wait for a foreign package that cannot be
     /// built again, by name, and why.
@@ -540,7 +540,8 @@ fn wait_for_unread(
 
 /// What `updates` need that nothing installed or installing provides and
 /// no repository has, and was not `asked` of the AUR before: by name, with
-/// every update's need of it.
+/// every update's need of it. One that pacman ignores never installs, so it
+/// needs nothing.
 fn unmet(
     updates: &[ForeignUpdate],
     pending: &Pending,
@@ -565,7 +566,10 @@ fn unmet(
             || updates.iter().any(|update| update.goes_by(name))
     };
     let mut unmet: BTreeMap<String, Vec<Need>> = BTreeMap::new();
-    for update in updates {
+    for update in updates
+        .iter()
+        .filter(|update| !manager.ignores(&update.name))
+    {
         for dependency in update.needs() {
             let name = Depend::new(dependency.as_str()).name().to_owned();
             if asked.contains(&name) || provided(&name) {

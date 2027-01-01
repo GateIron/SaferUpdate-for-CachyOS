@@ -2042,8 +2042,8 @@ fn a_module_an_installed_kernel_lacks_installs_only_if_it_is_for_it() {
         let HoldReason::BuildFailed { again } = held.unwrap().reason else {
             panic!("{held:?}");
         };
-        let week = 7 * 86_400;
-        assert!((again - week).abs_diff(record.finished.try_into().unwrap()) < 60);
+        let until_that_night = 7 * 86_400 - 18 * 3_600;
+        assert!((again - until_that_night).abs_diff(record.finished.try_into().unwrap()) < 60);
     }
 }
 

@@ -13,6 +13,7 @@ use crate::planner::{InstalledBuild, Kept, KernelFiles, Offer, Relations};
 use alpm::{Dep, DepModVer, Depend, Version};
 use alpm_utils::depends::satisfies;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::iter;
 
 /// What an upgrade offers, in order of name, and the installed packages it
 /// keeps as they are.
@@ -778,6 +779,12 @@ impl<'a> Node<'a> {
             built: package.build_date,
             published: self.offer().published,
         }
+    }
+
+    /// Its own name, and those of the installed packages it replaces.
+    pub(super) fn stands_for(&self) -> impl Iterator<Item = &'a str> {
+        let replaced = self.replaces().iter().map(String::as_str);
+        iter::once(self.name()).chain(replaced)
     }
 
     /// None when the package is new to the machine.

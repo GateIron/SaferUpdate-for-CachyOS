@@ -53,10 +53,10 @@ pub(super) struct ArchiveRules {
 }
 
 impl BootRules {
-    /// Whether a package is an installed kernel or one the rules name.
+    /// Whether a package is an installed kernel or one the rules name, or
+    /// replaces one.
     pub(super) fn starts_machine(&self, node: &Node<'_>) -> bool {
-        let offer = node.offer();
-        offer.kernel || self.names(&offer.package.name)
+        node.offer().kernel || node.stands_for().any(|package| self.names(package))
     }
 
     pub(super) fn names(&self, package: &str) -> bool {

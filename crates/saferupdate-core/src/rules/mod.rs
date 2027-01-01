@@ -588,7 +588,12 @@ impl Rules {
         }
         let foundation = holds
             .keys()
-            .find(|name| self.releases.holds_everything(name))
+            .find(|name| {
+                graph.node(name).is_some_and(|node| {
+                    let mut names = node.stands_for();
+                    names.any(|name| self.releases.holds_everything(name))
+                })
+            })
             .cloned();
         if let (Deciding::Rules, Some(foundation)) = (deciding, foundation) {
             graph.hold_all(&mut holds, |_| HoldReason::EverythingWaits {

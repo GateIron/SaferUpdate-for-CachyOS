@@ -261,6 +261,9 @@ impl PackageManager for Pacman {
             .iter()
             .map(|package| {
                 let installed = localdb.pkg(package.name()).ok();
+                let replaced = package.replaces().into_iter();
+                let mut replaced =
+                    replaced.filter_map(|replaced| literal_satisfier(localdb, replaced));
                 let described = describe(&transaction, package, &no_additions)?;
                 let published = entries
                     .date(&described.repository, &described.name, &described.version)
@@ -271,7 +274,7 @@ impl PackageManager for Pacman {
                     published,
                     relations: relations(package),
                     installed: installed.map(installed_build),
-                    kernel: installed.is_some_and(installs_kernel),
+                    kernel: installed.is_some_and(installs_kernel) || replaced.any(installs_kernel),
                     modules: installed
                         .is_some_and(|package| !modules_for(package, &kernels).is_empty()),
                     firmware: installed.map(firmware).unwrap_or_default(),

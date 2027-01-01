@@ -67,6 +67,11 @@ impl ReleaseRules {
             .is_some_and(|watched| watched.foundation)
     }
 
+    /// What the rules say of the package `node` offers, or of one it replaces.
+    fn watched(&self, node: &Node<'_>) -> Option<&Watched> {
+        node.stands_for().find_map(|name| self.packages.get(name))
+    }
+
     pub(super) fn is_release_group(&self, group: &str) -> bool {
         self.groups.iter().any(|pattern| pattern.matches(group))
     }
@@ -76,7 +81,7 @@ impl ReleaseRules {
         graph
             .nodes()
             .filter_map(|node| {
-                let watched = self.packages.get(node.name())?;
+                let watched = self.watched(node)?;
                 let build = node.release();
                 let series = Release {
                     name: counted_as(&build.name, watched.series.get()),
@@ -121,8 +126,11 @@ impl ReleaseRules {
         first_offered: &FirstOffered,
         or_since: i64,
     ) -> Option<HoldReason> {
-        let watched = self.packages.get(node.name())?;
-        let installed = node.installed_version()?;
+        let watched = self.watched(node)?;
+        let installed = node.installed_version();
+        if installed.is_none() && node.replaces().is_empty() {
+            return None;
+        }
         let parts = watched.series.get();
         let since = |release: &str| {
             let since = first_offered.since(node.name(), release);
@@ -130,7 +138,7 @@ impl ReleaseRules {
         };
         let build_qualifies = since(version) + days(self.build_wait_days);
         let offered = series(version, parts);
-        if offered != series(installed, parts) {
+        if installed.is_none_or(|installed| offered != series(installed, parts)) {
             let wait = if watched.foundation {
                 self.foundation_wait_days()
             } else {

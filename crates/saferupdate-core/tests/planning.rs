@@ -341,6 +341,37 @@ fn a_conflict_holds_the_upgrade_that_brings_it() {
 }
 
 #[test]
+fn a_package_that_replaces_one_that_waits_waits_as_long() {
+    for (old, days) in [
+        ("linux", 14),
+        ("nvidia-utils", 14),
+        ("glibc", 7),
+        ("kwin", 7),
+    ] {
+        let as_it_is = |build: Pkg| {
+            if old == "linux" {
+                build.kernel()
+            } else {
+                build
+            }
+        };
+        let waits = |out: i64| {
+            let new = pkg("renamed", "2.0-1").replaces(old).conflicts(old);
+            let new = as_it_is(new.provides(&format!("{old}=2.0")))
+                .built(CREATED - out * 86_400)
+                .published(CREATED - out * 86_400);
+            let machine = Machine::new()
+                .installed([as_it_is(pkg(old, "1.0-1"))])
+                .repo("extra", [new]);
+            machine.plan().package("renamed").unwrap().status != Status::Install
+        };
+
+        assert!(waits(days - 1), "{old}");
+        assert!(!waits(days + 1), "{old}");
+    }
+}
+
+#[test]
 fn what_the_computer_runs_on_makes_way_only_for_one_that_is_the_same() {
     for (installed, new, may_be_asked) in [
         (pkg("sudo", "1-1"), pkg("codec", "1-1"), false),

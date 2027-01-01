@@ -139,7 +139,8 @@ pub struct Offer {
     pub relations: Relations,
     /// The build installed now, unless it is new to the machine.
     pub installed: Option<InstalledBuild>,
-    /// Whether the build installed now installs a kernel.
+    /// Whether the build installed now installs a kernel, or that of a package
+    /// it replaces does.
     pub kernel: bool,
     /// Whether the build installed now installs modules of a kernel installed
     /// now.

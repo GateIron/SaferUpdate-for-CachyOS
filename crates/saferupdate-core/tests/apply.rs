@@ -26,13 +26,13 @@ use saferupdate_core::plan::{HoldReason, InTheWay, Need, Plan, Status, Unsigned}
 use saferupdate_core::planner::Pick;
 use saferupdate_core::record::{Held, Installed, LastRun, Outcome, Removed};
 use saferupdate_core::rules::Rules;
-use saferupdate_core::sources::{Issue, Maintainers, Sources, Tracker, Unavailable};
+use saferupdate_core::sources::{Issue, Maintainers, Releases, Sources, Tracker, Unavailable};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::Ordering;
-use std::sync::{Mutex, MutexGuard, PoisonError, mpsc};
+use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError, mpsc};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use support::shown::{chosen_from, pick_from};
@@ -1463,6 +1463,159 @@ fn its_release_waits_for_what_it_lacks() {
 
     let why = refused.unwrap_err().to_string();
     assert!(why.contains("libQt6Core.so.6"), "{why}");
+}
+
+/// A pacman's version, which is its library's, a program that links that, and
+/// the library.
+type Alpm = (u32, Vec<u8>, Vec<u8>);
+
+/// The pacman this is built with, and the next one.
+fn alpms() -> &'static [Alpm; 2] {
+    static ALPMS: LazyLock<[Alpm; 2]> = LazyLock::new(|| {
+        let version: u32 = alpm::version().split('.').next().unwrap().parse().unwrap();
+        [version, version + 1].map(|version| {
+            let (program, mut libraries) = support::program_linking(&["alpm"], version);
+            (version, program, libraries.remove(0))
+        })
+    });
+    &ALPMS
+}
+
+/// SaferUpdate `version`, built with that pacman's library.
+fn saferupdate_with((_, program, _): &Alpm, version: &str) -> Pkg {
+    pkg("saferupdate", version).file("usr/bin/saferupdate", program.clone())
+}
+
+fn pacman((version, _, library): &Alpm) -> Pkg {
+    pkg("pacman", &format!("{version}-1"))
+        .provides(&format!("libalpm.so={version}-64"))
+        .file(&format!("usr/lib/libalpm.so.{version}"), library.clone())
+}
+
+/// SaferUpdate `installed` with the old pacman on `machine`, and its release
+/// 1.1, for the next pacman, with `old` as its build for the old one.
+fn itself_between_pacmans(
+    machine: Machine,
+    installed: &str,
+    old: Option<(&Pkg, &Signer)>,
+    signer: &Signer,
+) -> (Sandbox, Recorded) {
+    const RELEASE: &str =
+        "https://github.com/GateIron/SaferUpdate-for-CachyOS/releases/download/v1.1/saferupdate";
+    let [now, next] = alpms();
+    let sandbox = machine
+        .installed([saferupdate_with(now, installed), pacman(now)])
+        .repo("core", [pacman(now)])
+        .mirror("core", [pacman(next)])
+        .sandbox(&[None], &["LocalFileSigLevel = Optional"]);
+    let (version, program, library) = now;
+    for (file, contents) in [
+        ("usr/bin/saferupdate".to_owned(), program),
+        (format!("usr/lib/libalpm.so.{version}"), library),
+    ] {
+        let path = sandbox.root().join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, contents).unwrap();
+    }
+    let newest = saferupdate_with(next, "1.1-1");
+    let newest = (format!("{RELEASE}.pkg.tar.zst"), &newest, signer);
+    let old = old.map(|(package, signer)| {
+        let url = format!("{RELEASE}-libalpm{version}.pkg.tar.zst");
+        (url, package, signer)
+    });
+    let mut recorded = Recorded::new().redirect(ITSELF, &newest.0);
+    for (url, package, signer) in [newest].into_iter().chain(old) {
+        let built = package.build();
+        recorded = recorded
+            .release_file(&format!("{url}.sig"), signer.sign(&built))
+            .release_file(&url, built);
+    }
+    (sandbox, recorded)
+}
+
+/// Its build for the old one installs only if all that a release has to be
+/// holds for it too, and the release can take its place later.
+#[test]
+fn its_release_for_the_next_pacman_waits_without_a_build_for_this_one() {
+    let (signer, stranger) = (Signer::new(), Signer::new());
+    let [now, next] = alpms();
+    let old = saferupdate_with(now, "1.1-0.1");
+    let needs_next = saferupdate_with(next, "1.1-0.1");
+    let older = saferupdate_with(now, "1.0-0.1");
+    let never_replaced = saferupdate_with(now, "1.1-1");
+    for (installed, build, goes) in [
+        ("1.0-1", Some((&old, &signer)), true),
+        ("1.0-1", None, false),
+        ("1.0-1", Some((&old, &stranger)), false),
+        ("1.0-1", Some((&needs_next, &signer)), false),
+        ("1.0-1", Some((&older, &signer)), false),
+        ("1.0-1", Some((&never_replaced, &signer)), false),
+        ("1.1-0.1", Some((&old, &signer)), false),
+    ] {
+        let (sandbox, mut recorded) =
+            itself_between_pacmans(Machine::new(), installed, build, &signer);
+        let rules = signer.rules();
+        let update = update(&sandbox, &rules);
+        let release = recorded.releases.latest(ITSELF).unwrap();
+        // What is kept is looked at whole before it is offered.
+        recorded.releases.download(&release).unwrap();
+
+        let found = update.newer_itself(&mut recorded.releases);
+
+        if goes {
+            assert_eq!(found.unwrap(), Some(release));
+        } else {
+            let why = found.unwrap_err().to_string();
+            assert!(why.contains(&format!("libalpm.so.{}", next.0)), "{why}");
+        }
+    }
+}
+
+/// `helper`, which cannot be built for the next pacman, keeps the old one, until
+/// a fix for a flaw under attack goes without it.
+#[test]
+#[ignore = "installs packages: root in a throwaway container only"]
+fn it_updates_itself_beside_an_old_pacman_and_then_moves_to_the_next_with_it() {
+    let _serial = installing();
+    let signer = Signer::new();
+    let [now, next] = alpms();
+    let helper = pkg("helper", "1-1").depends(&format!("libalpm.so={}-64", now.0));
+    let old = saferupdate_with(now, "1.1-0.1");
+    let machine = Machine::new().installed([helper]);
+    let (sandbox, recorded) =
+        itself_between_pacmans(machine, "1.0-1", Some((&old, &signer)), &signer);
+    let mut recorded = recorded.in_aur("helper", "1-1", &[], &["gone"]);
+    let rules = signer.rules();
+    let update = update(&sandbox, &rules);
+    let versions = || ["saferupdate", "pacman"].map(|name| sandbox.installed(name).unwrap());
+    let release = update
+        .newer_itself(&mut recorded.releases)
+        .unwrap()
+        .unwrap();
+
+    let updated = update.update_itself(&release, &mut recorded.releases);
+
+    assert!(updated.unwrap());
+    let [old, new] = [now, next].map(|(version, ..)| format!("{version}-1"));
+    let before = ["1.1-0.1", &old];
+    assert_eq!(versions(), before);
+    update.newer_itself(&mut recorded.releases).unwrap_err();
+    let record = update.run(recorded.sources());
+    assert_eq!(record.errors, Vec::<String>::new());
+    assert_eq!(versions(), before);
+
+    let mut recorded = recorded.flaw("CVE-2026-1", true, "pacman", &old, &new);
+    let record = update.run(recorded.sources());
+
+    assert_eq!(record.outcome, Outcome::Installed, "{record:#?}");
+    assert_eq!(versions(), ["1.1-1", &new]);
+    let with_it = transaction_of(&sandbox, "upgraded saferupdate (1.1-0.1 -> 1.1-1)");
+    assert!(
+        with_it
+            .iter()
+            .any(|line| line.starts_with("upgraded pacman")),
+        "{with_it:#?}"
+    );
 }
 
 /// Told once, by the download that found it, and not each time a window

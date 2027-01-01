@@ -4,7 +4,9 @@
 //! SaferUpdate updating itself before anything else, so that its newest build
 //! decides what the rest of the update does. It installs alone, from its
 //! signed release, when it needs nothing that is not installed; else it
-//! installs with the rest. Temporary, with the rules' `[gateiron]`.
+//! installs with the rest. While pacman waits with its old library, and the
+//! release is built for the new one, the release's build for the old one
+//! installs instead. Temporary, with the rules' `[gateiron]`.
 
 use super::handle::Handle;
 use super::interrupted::Installing;
@@ -14,10 +16,8 @@ use crate::Error;
 use crate::gateiron::{self, OWN};
 use crate::plan::{ForeignUpdate, Unsigned};
 use crate::sources::{Release, Releases};
-use alpm::vercmp;
 use alpm_utils::DbListExt;
 use pacmanconf::Config;
-use std::cmp::Ordering;
 use std::collections::BTreeSet;
 use std::path::Path;
 
@@ -84,9 +84,8 @@ impl Update<'_> {
         let config = self.target.config()?;
         self.reporter.send(Progress::Step(Step::Downloading));
         let mut handle = Handle::open(&config, Path::new(&config.db_path), &run.shared)?;
-        let is_newer =
-            |installed: &String| vercmp(release.version(), installed.as_str()) == Ordering::Greater;
-        let Some(installed) = installed(&handle).filter(is_newer) else {
+        let is_older = |installed: &String| release.is_newer_than(installed);
+        let Some(installed) = installed(&handle).filter(is_older) else {
             return Ok(false);
         };
         let update = run.itself(&handle, &installed, release, releases)?;
@@ -97,8 +96,9 @@ impl Update<'_> {
 }
 
 impl Run<'_> {
-    /// The update to SaferUpdate from `release`, downloaded unless it is
-    /// kept, and checked to be signed and to run on what is installed.
+    /// The update to SaferUpdate from `release`, or from its build for the
+    /// libalpm in use when that one does not run on what is installed. The
+    /// error is why the first has to wait.
     fn itself(
         &self,
         handle: &Handle,
@@ -106,39 +106,46 @@ impl Run<'_> {
         release: &Release,
         releases: &mut dyn Releases,
     ) -> Result<ForeignUpdate, Error> {
-        let waits = |why: String| Error::Itself { why };
+        let newest = self.signed(handle, installed, release, releases)?;
+        let waits = match runs_here(handle, newest) {
+            Ok(update) => return Ok(update),
+            Err(waits) => waits,
+        };
+        let build = release.for_libalpm(alpm::version());
+        let fits = self
+            .signed(handle, installed, &build, releases)
+            .and_then(|update| runs_here(handle, update))
+            .and_then(|update| {
+                // Else the release could never take its place.
+                if release.is_newer_than(&update.version) {
+                    return Ok(update);
+                }
+                let why = format!("{} is not older than the release", update.version);
+                Err(Error::Itself { why })
+            });
+        fits.map_err(|why| {
+            eprintln!("{}: {why}", build.url);
+            waits
+        })
+    }
+
+    /// The update to SaferUpdate from `release`, downloaded unless it is
+    /// kept, and checked to be signed.
+    fn signed(
+        &self,
+        handle: &Handle,
+        installed: &str,
+        release: &Release,
+        releases: &mut dyn Releases,
+    ) -> Result<ForeignUpdate, Error> {
         let signed_files = handle.requires_signed_files();
         let (update, unsigned) =
             gateiron::released(OWN, installed, release, signed_files, self.rules, releases)
-                .map_err(waits)?;
-        if let Some(unsigned) = unsigned {
-            return Err(waits(unsigned.to_string()));
-        }
-        let local = handle.alpm().localdb().pkgs();
-        if let Some(unmet) = update
-            .depends
-            .iter()
-            .find(|dependency| local.find_satisfier(dependency.as_str()).is_none())
-        {
-            return Err(waits(format!("it needs {unmet}")));
-        }
-        let installing: Vec<links::Installing> = update
-            .file
-            .iter()
-            .map(|file| links::Installing {
-                name: update.name.clone(),
-                version: update.version.clone(),
-                path: file.clone(),
-                depends: Vec::new(),
-                built_elsewhere: true,
-                archived: false,
-            })
-            .collect();
-        let installed = links::Installed::read(handle.alpm(), &BTreeSet::new(), &BTreeSet::new());
-        let contents = links::read(&installing)?;
-        let lacked = links::check(&installing, &contents, &BTreeSet::new(), &installed)?;
-        match lacked.first() {
-            Some(lacked) => Err(waits(lacked.to_string())),
+                .map_err(|why| Error::Itself { why })?;
+        match unsigned {
+            Some(unsigned) => Err(Error::Itself {
+                why: unsigned.to_string(),
+            }),
             None => Ok(update),
         }
     }
@@ -169,4 +176,36 @@ fn installed(handle: &Handle) -> Option<String> {
     let package = alpm.localdb().pkg(OWN).ok()?;
     (!package.should_ignore() && alpm.syncdbs().pkg(OWN).is_err())
         .then(|| package.version().to_string())
+}
+
+/// `update`, when it runs on what is installed.
+fn runs_here(handle: &Handle, update: ForeignUpdate) -> Result<ForeignUpdate, Error> {
+    let waits = |why: String| Error::Itself { why };
+    let local = handle.alpm().localdb().pkgs();
+    if let Some(unmet) = update
+        .depends
+        .iter()
+        .find(|dependency| local.find_satisfier(dependency.as_str()).is_none())
+    {
+        return Err(waits(format!("it needs {unmet}")));
+    }
+    let installing: Vec<links::Installing> = update
+        .file
+        .iter()
+        .map(|file| links::Installing {
+            name: update.name.clone(),
+            version: update.version.clone(),
+            path: file.clone(),
+            depends: Vec::new(),
+            built_elsewhere: true,
+            archived: false,
+        })
+        .collect();
+    let installed = links::Installed::read(handle.alpm(), &BTreeSet::new(), &BTreeSet::new());
+    let contents = links::read(&installing)?;
+    let lacked = links::check(&installing, &contents, &BTreeSet::new(), &installed)?;
+    match lacked.first() {
+        Some(lacked) => Err(waits(lacked.to_string())),
+        None => Ok(update),
+    }
 }

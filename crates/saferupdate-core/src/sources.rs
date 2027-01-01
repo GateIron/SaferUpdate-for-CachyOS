@@ -603,6 +603,27 @@ impl Release {
         })
     }
 
+    /// The file that the same release has for computers whose pacman still has
+    /// the library of `libalpm`'s version, such as `16.0.1`:
+    /// `NAME-libalpm16.pkg.tar.zst` beside `NAME.pkg.tar.zst`.
+    #[must_use]
+    pub fn for_libalpm(&self, libalpm: &str) -> Self {
+        let soname = libalpm.split('.').next().unwrap_or(libalpm);
+        let name = self.url.trim_end_matches(".pkg.tar.zst");
+        Self {
+            tag: self.tag.clone(),
+            url: format!("{name}-libalpm{soname}.pkg.tar.zst"),
+        }
+    }
+
+    /// Whether it is newer than the build `installed`. Its own build for an
+    /// older libalpm, released below the first `pkgrel`, is older than it.
+    #[must_use]
+    pub fn is_newer_than(&self, installed: &str) -> bool {
+        let first = format!("{}-1", self.version());
+        alpm::vercmp(first.as_str(), installed) == std::cmp::Ordering::Greater
+    }
+
     /// The version its tag names: the tag less a leading `v`.
     #[must_use]
     pub fn version(&self) -> &str {

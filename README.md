@@ -212,9 +212,11 @@ The AUR keeps no history of its maintainers, so SaferUpdate keeps its own in
 Until they are on the AUR, SaferUpdate and Logout Screen Plus (`[gateiron]` in
 the rules) update from their newest release on GitHub. SaferUpdate installs
 before anything else, with no password asked, and its new build does the rest;
-a release that needs more than is installed installs with the rest instead. A
-library update that would keep either from running waits for a release that runs
-with it, even one that fixes a flaw used in attacks.
+a release that needs more than is installed installs with the rest instead.
+While pacman waits with the old version of its library, SaferUpdate installs the
+release's build for that version, if it has one. A library update that would
+keep either package from running waits for a release that runs with it, even one
+that fixes a flaw used in attacks.
 
 A release installs only when it is newer and is signed by GateIron's release
 key (fingerprint `A4AF 4B18 3171 151D CACE CD64 ABAD 5DE9 E09E 9D42`, until
@@ -266,6 +268,22 @@ The version is `version` in `Cargo.toml`, 0.x until 1.0.
    `.SRCINFO` and `LICENSE` from there into a clone of `ssh://aur@aur.archlinux.org/saferupdate.git`, commit, and push
    to master; the first push makes the package. Each release is built
    from that PKGBUILD, so it is checked before it is published.
+
+### When Pacman's Library Changes
+
+CI builds on Arch as it was four weeks ago, so four weeks after libalpm's version
+changes, as from `libalpm.so.16` to `.17`, releases need the new one. From then
+until no supported computer has the old one, each release also carries a build
+for that, of the same source:
+
+1. Build it on the Arch Linux Archive's last day with the old libalpm, with the
+   last `alpm` crate that supports that, and `pkgrel=0.1` in the `PKGBUILD`: the
+   release could not replace a higher one, which SaferUpdate refuses.
+2. Attach it as `saferupdate-libalpm16.pkg.tar.zst`, with its `.sig`. Only the
+   Release workflow has the key, so build it in `ci.yml` and sign and upload it
+   in `release.yml`.
+3. Once it is published, check that `saferupdate update` installs it on a
+   computer with the old libalpm and the release before.
 
 ## AI Statement
 

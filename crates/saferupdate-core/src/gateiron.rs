@@ -110,8 +110,7 @@ fn newest(
     let release = releases
         .latest(latest)
         .map_err(|unavailable| unreadable(name, &unavailable))?;
-    let newer = vercmp(release.version(), installed) == Ordering::Greater;
-    Ok(newer.then_some(release))
+    Ok(release.is_newer_than(installed).then_some(release))
 }
 
 fn unreadable(name: &str, unavailable: &Unavailable) -> String {
@@ -193,6 +192,12 @@ pub(crate) fn released(
         return Err(format!(
             "GateIron's release {} of {name} holds {} {}, so it was not installed",
             release.tag, pkginfo.name, pkginfo.version
+        ));
+    }
+    if vercmp(pkginfo.version.as_str(), installed) != Ordering::Greater {
+        return Err(format!(
+            "GateIron's release {} of {name} holds {}, and {installed} is installed",
+            release.tag, pkginfo.version
         ));
     }
     update.version = pkginfo.version;

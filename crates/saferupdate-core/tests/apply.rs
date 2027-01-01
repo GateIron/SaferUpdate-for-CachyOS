@@ -2551,6 +2551,8 @@ fn a_build_that_fails_fails_the_run_and_keeps_what_installed() {
     assert!(record.errors[0].contains("aur.log"), "{:?}", record.errors);
     assert_eq!(sandbox.installed("editor").as_deref(), Some("2-1"));
     assert_eq!(sandbox.installed("app").as_deref(), Some("1-1"));
+    let builds = sandbox.target.state_dir.join("build/builds");
+    assert!(builds.exists() && !builds.join("app").exists());
 }
 
 #[test]

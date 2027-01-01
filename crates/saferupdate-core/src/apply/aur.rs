@@ -117,6 +117,23 @@ struct Place {
     mounts: Vec<String>,
 }
 
+/// What a build leaves that is deleted as it ends: one that fills the disk
+/// would leave it full.
+struct Leftovers(Vec<PathBuf>);
+
+impl Drop for Leftovers {
+    fn drop(&mut self) {
+        for dir in &self.0 {
+            match fs::remove_dir_all(dir) {
+                Err(error) if error.kind() != io::ErrorKind::NotFound => {
+                    eprintln!("cannot delete {}: {error}", dir.display());
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
 #[derive(Debug)]
 pub(super) enum Build {
     /// The packages planned that it made, and the commit built.
@@ -192,6 +209,7 @@ impl Builder {
             mounts: tree.map(Tree::mounts).unwrap_or_default(),
             ..self.prepare(&update.base).map_err(failed)?
         };
+        let mut leftovers = Leftovers(vec![place.dir.clone()]);
         let url = format!("{}/{}.git", self.git, update.base);
         self.run(
             &place,
@@ -273,6 +291,7 @@ impl Builder {
                 .map_err(failed)?;
             }
         }
+        leftovers.0 = vec![place.repo.clone(), place.home.clone()];
         Ok(Build::Made { packages, commit })
     }
 

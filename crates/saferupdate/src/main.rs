@@ -356,8 +356,8 @@ fn news_text(plan: &Plan) -> String {
               Please read it before going on."
             .to_owned(),
         count => format!(
-            "{count} notices were published that may need manual steps before some updates are \
-             safe. Please read them before going on."
+            "{count} notices were published that may need manual steps before some updates can \
+             install. Please read them before going on."
         ),
     };
     let notices = plan.news().iter().map(|notice| {

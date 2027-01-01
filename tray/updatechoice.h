@@ -173,7 +173,7 @@ private:
         QStringList lines;
         QList<Update> packages;
         Category category = Ready;
-        // The days its own waits end on.
+        // When its own waits end.
         QSet<QDateTime> until;
         // What it needs of the other choices, by their place: one of each.
         QList<QSet<int>> needs;

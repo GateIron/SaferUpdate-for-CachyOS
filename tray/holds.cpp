@@ -338,7 +338,9 @@ QString Holds::describe(const QString &name, const QJsonObject &reason, bool awa
     }
     if (kind == u"build_failed") {
         return note(i18nc("@info why a package waits", "Held because it could not be built for the new kernel."),
-                    i18nc("@info %1 is a date", "Trying again %1.", endTime(reason, u"again")));
+                    end(reason, u"again") <= QDateTime::currentDateTime()
+                        ? i18nc("@info", "Trying again at the next check.")
+                        : i18nc("@info %1 is a date and time", "Trying again %1.", endTime(reason, u"again")));
     }
     if (kind == u"unread_news") {
         return i18nc("@info why a package waits; %1 is the title of a news item", "Held pending handling of manual steps from %1.", titled(reason));

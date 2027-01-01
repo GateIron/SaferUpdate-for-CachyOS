@@ -56,7 +56,7 @@ bool isRiskFactor(const QJsonObject &reason);
 // none when it waits on its own account.
 QStringList waitsFor(const QJsonObject &reason);
 
-// The day a wait ends on, or none when it is over or is for no time.
+// When a wait ends, or none when it is over or is for no time.
 QDateTime until(const QJsonObject &reason);
 
 // As rich text. awaited is whether another update waits for this one.

@@ -598,11 +598,10 @@ void UpdateChoice::setUpdates(const QList<Update> &updates, const QList<Combinat
     };
     for (Choice &choice : choices) {
         // What installs together waits for the last of it.
-        QHash<QString, qint64> ends;
+        qint64 last = 0;
         for (const Update &package : std::as_const(choice.packages)) {
             for (const QJsonObject &reason : reasons(package)) {
-                qint64 &end = ends[reason.value(u"kind").toString()];
-                end = std::max(end, reason.value(u"qualifies").toInteger());
+                last = std::max(last, reason.value(u"qualifies").toInteger());
             }
         }
         QList<QPair<Holds::Concern, QString>> lines;
@@ -629,8 +628,9 @@ void UpdateChoice::setUpdates(const QList<Update> &updates, const QList<Combinat
             bool risky = false;
             QList<QJsonObject> own = reasons(package);
             for (QJsonObject &reason : own) {
-                if (Holds::until(reason).isValid()) {
-                    reason[u"qualifies"] = ends.value(reason.value(u"kind").toString());
+                const bool waits = Holds::until(reason).isValid();
+                if (reason.value(u"qualifies").toInteger() > 0) {
+                    reason[u"qualifies"] = last;
                 }
                 choice.awaitsNews = choice.awaitsNews || reason.value(u"kind").toString() == u"unread_news";
                 // What waits only for another of the set is shown with it.
@@ -647,7 +647,7 @@ void UpdateChoice::setUpdates(const QList<Update> &updates, const QList<Combinat
                     choice.until << until;
                 }
                 // Neither one that waits only for another, nor one whose wait is over.
-                const bool skips = others.isEmpty() && (until.isValid() || !reason.contains(u"qualifies"));
+                const bool skips = others.isEmpty() && (waits || !reason.contains(u"qualifies"));
                 skipsCore = skipsCore || (skips && concern == Holds::Concern::Core);
                 skipsAur = skipsAur || (skips && concern == Holds::Concern::Aur);
                 risky = risky || (skips && Holds::isRiskFactor(reason));
@@ -1355,12 +1355,13 @@ QString UpdateChoice::categoryDetail(Category category) const
         more = ignored ? i18nc("@info why updates are blocked", "By your custom pacman 'IgnorePkg' setting") : QString();
     } else {
         // Where they differ, each choice says its own.
-        QSet<QDateTime> ends;
+        QSet<QString> ends;
         for (const int choice : choices) {
-            ends += m_choices.at(choice).until;
+            for (const QDateTime &end : m_choices.at(choice).until) {
+                ends << QLocale().toString(end.addSecs(59), QLocale::ShortFormat);
+            }
         }
-        more = ends.size() == 1 ? i18nc("@info %1 is a date and time", "Until %1", QLocale().toString(ends.cbegin()->addSecs(59), QLocale::ShortFormat))
-                                : QString();
+        more = ends.size() == 1 ? i18nc("@info %1 is a date and time", "Until %1", *ends.cbegin()) : QString();
     }
     const QString count = !isSelectable(category) ? i18ncp("@info", "%1 update", "%1 updates", packages)
                                                   : i18nc("@info how many updates are chosen", "%1 of %2 selected", packagesIn(choices & m_selected), packages);

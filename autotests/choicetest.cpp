@@ -653,6 +653,58 @@ private Q_SLOTS:
         QCOMPARE(m_updates->selectedCount(), 14);
     }
 
+    void aSetSaysOnlyWhenTheLastOfItsWaitsEnds()
+    {
+        const QDateTime now = QDateTime::currentDateTime();
+        const auto wait = [&now](const QString &kind, int days) {
+            return QJsonObject{{u"kind"_s, kind}, {u"series"_s, u"6.13"_s}, {u"qualifies"_s, now.addDays(days).toSecsSinceEpoch()}};
+        };
+        load(u"held.plan.json"_s, [&wait](QJsonObject &entry) {
+            const QString name = entry[u"name"].toString();
+            if (name == u"qt6-base") {
+                entry[u"reason"] = wait(u"new_series"_s, 1);
+            } else if (name == u"qt6-declarative") {
+                entry[u"reason"] = wait(u"new_build"_s, 3);
+            } else if (name == u"qt6-wayland") {
+                entry[u"reason"] = wait(u"new_build"_s, -1);
+            }
+        });
+
+        const QString why = value(u"qt6"_s, UpdateChoice::DetailRole).toString();
+        const auto shown = [&now](int days) {
+            return QLocale().toString(QDateTime::fromSecsSinceEpoch(now.addDays(days).toSecsSinceEpoch() + 59), QLocale::ShortFormat);
+        };
+        QVERIFY2(why.contains(shown(3)), qPrintable(why));
+        QVERIFY2(!why.contains(shown(1)), qPrintable(why));
+        QVERIFY2(!why.contains(u"has been validated"), qPrintable(why));
+    }
+
+    void waitsThatEndInTheSameMinuteAreOneInTheHeading()
+    {
+        const qint64 minute = (QDateTime::currentSecsSinceEpoch() / 60 + 3 * 24 * 60) * 60;
+        load(u"held.plan.json"_s, [minute](QJsonObject &entry) {
+            const QString name = entry[u"name"].toString();
+            if (name == u"qt6-base" || name == u"linux-cachyos") {
+                entry[u"reason"] = QJsonObject{{u"kind"_s, u"new_build"_s}, {u"qualifies"_s, minute + (name == u"qt6-base" ? 10 : 40)}};
+            }
+        });
+
+        const QString detail = value(m_core, UpdateChoice::DetailRole).toString();
+        QVERIFY2(detail.contains(u" · Until "), qPrintable(detail));
+    }
+
+    void aFailedBuildWhoseNextTryIsDueSaysSo()
+    {
+        for (const auto &[hours, due] : {std::pair(-1, true), std::pair(1, false)}) {
+            load(u"held.plan.json"_s, [hours](QJsonObject &entry) {
+                if (entry[u"name"].toString() == u"qt6-base") {
+                    entry[u"reason"] = QJsonObject{{u"kind"_s, u"build_failed"_s}, {u"again"_s, QDateTime::currentSecsSinceEpoch() + hours * 3600}};
+                }
+            });
+            QCOMPARE(value(u"qt6"_s, UpdateChoice::DetailRole).toString().contains(u"Trying again at the next check."), due);
+        }
+    }
+
     void whatIsPickedSaysEveryReasonItWaits()
     {
         load(u"held.plan.json"_s);

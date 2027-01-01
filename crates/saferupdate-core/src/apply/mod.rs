@@ -31,6 +31,7 @@ mod mirrors;
 mod preflight;
 mod progress;
 mod restart;
+mod services;
 mod sets;
 mod sizes;
 mod snapshots;
@@ -73,6 +74,7 @@ use preflight::Room;
 use progress::Reporter;
 use rustix::fs::{FlockOperation, flock};
 use rustix::process::{Pid, Signal, kill_process_group};
+use services::Running;
 use sets::{Parted, Parts};
 use sizes::Sizes;
 use std::collections::{BTreeMap, BTreeSet};
@@ -1888,6 +1890,7 @@ impl<'u> Run<'u> {
         rustix::fs::sync();
         installing.keep(&path)?;
         let begun = lock(&self.shared).begun;
+        let running = Running::now(Path::new(transaction.root()));
         let committed = transaction
             .commit()
             .map_err(|error| transaction.failed(error));
@@ -1923,6 +1926,13 @@ impl<'u> Run<'u> {
                     chain(&kept)
                 ))
             )));
+        }
+        if committed.is_ok() {
+            for unit in running.start_again() {
+                self.tell(format!(
+                    "{unit} stopped while its files were replaced, and could not be started again."
+                ));
+            }
         }
         committed
     }

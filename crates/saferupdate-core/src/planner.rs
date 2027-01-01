@@ -76,9 +76,9 @@ pub trait PackageManager {
     /// it is not installed.
     fn standing(&self, package: &str) -> Option<Standing>;
 
-    /// Whether the package manager's own configuration asks before this
-    /// package is removed.
-    fn asks_before_removing(&self, package: &str) -> bool;
+    /// Whether the package manager itself needs this package: its
+    /// configuration asks before it is removed, or includes a file of it.
+    fn relies_on(&self, package: &str) -> bool;
 
     /// The installed packages that may need a library of this one and do not
     /// say so.
@@ -1075,6 +1075,25 @@ impl<M: PackageManager> Planning<'_, '_, M> {
         if brings.is_none() {
             needed_by.extend(self.needing(removes));
         }
+        // With `removes` gone, it would conflict with these all the same.
+        let waits = recommended.held();
+        let also = picking
+            .get(stays)
+            .into_iter()
+            .flat_map(|picking| &picking.also);
+        let others = waits.get(stays).into_iter().chain(also);
+        let blocked_by = others.filter_map(|reason| match reason {
+            HoldReason::Conflict { package, with } if package == stays && with != removes => {
+                Some(with.clone())
+            }
+            _ => None,
+        });
+        let is_told = computer_needs || !needed_by.is_empty();
+        let blocked_by = if brings.is_none() && !is_told && installs.contains(stays) {
+            blocked_by.collect()
+        } else {
+            BTreeSet::new()
+        };
         let standing = self.manager.standing(removes);
         ConflictChoice {
             removes: removes.to_owned(),
@@ -1084,6 +1103,7 @@ impl<M: PackageManager> Planning<'_, '_, M> {
             brings: brings.unwrap_or_default(),
             needed_by,
             computer_needs,
+            blocked_by,
         }
     }
 
@@ -1098,10 +1118,15 @@ impl<M: PackageManager> Planning<'_, '_, M> {
         let installed = offer
             .and_then(|offer| offer.installed.as_ref())
             .or(kept.map(|kept| &kept.build));
+        // Its modules are built here, and no package has their files.
+        let mut depends = installed.iter().flat_map(|build| &build.depends);
+        let builds_modules = depends.any(|need| Depend::new(need.as_str()).name() == "dkms");
         let mut provides = installed.iter().flat_map(|build| &build.provides);
         offer.is_some_and(|offer| offer.kernel || offer.modules)
             || kept.is_some_and(|kept| !kept.modules.is_empty())
-            || self.manager.asks_before_removing(package)
+            || self.manager.relies_on(package)
+            || builds_modules
+            || package.ends_with("-keyring")
             || self.rules.is_essential(package)
             || provides.any(|provided| {
                 self.rules
@@ -1328,7 +1353,7 @@ impl<M: PackageManager> Planning<'_, '_, M> {
         Some(Removal {
             name: package.to_owned(),
             version: self.manager.standing(package)?.version,
-            because: InTheWay::Conflict { with: with.clone() },
+            because: InTheWay::Chosen { with: with.clone() },
         })
     }
 
@@ -1373,7 +1398,7 @@ impl<M: PackageManager> Planning<'_, '_, M> {
                     .any(|build| build.name == *name && build.version == *version);
                 let offered = versions.get(name.as_str()) == Some(&version.as_str());
                 let reason = if offered {
-                    held.get(name).cloned()
+                    untold.get(name).or_else(|| held.get(name)).cloned()
                 } else {
                     self.lacks(name, version, &settled.resolution.holds)
                         .map(|need| settled.resolution.waits_for(need))
@@ -2710,7 +2735,7 @@ mod tests {
             None
         }
 
-        fn asks_before_removing(&self, _: &str) -> bool {
+        fn relies_on(&self, _: &str) -> bool {
             false
         }
 

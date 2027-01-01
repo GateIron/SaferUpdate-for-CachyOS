@@ -194,6 +194,15 @@
       "description": "Removing one of two packages that conflict.",
       "type": "object",
       "properties": {
+        "blocked_by": {
+          "description": "The other packages that the update of the one it keeps conflicts with, which are why it cannot be done.",
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "uniqueItems": true
+        },
         "brings": {
           "description": "The packages new to the machine that come with those: the version of each, by name.",
           "type": "object",
@@ -1214,6 +1223,24 @@
             },
             "with": {
               "description": "The package that installs.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "with"
+          ]
+        },
+        {
+          "description": "It has the same file as another package, and a person chose to remove it.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "chosen"
+            },
+            "with": {
+              "description": "The package that stays.",
               "type": "string"
             }
           },

@@ -41,7 +41,7 @@ pub fn pick_from(plan: &Plan, name: &str, version: &str) -> Pick {
 /// The choice to remove `name`, as `plan` offers it.
 pub fn chosen_from(plan: &Plan, name: &str) -> ChosenRemoval {
     let (conflict, _) = plan
-        .offered_choice(|choice| choice.removes == name)
+        .offered_choice(|_, choice| choice.removes == name)
         .expect("removing it is offered");
     ChosenRemoval {
         removes: name.to_owned(),

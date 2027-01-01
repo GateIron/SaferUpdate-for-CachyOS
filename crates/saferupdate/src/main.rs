@@ -624,7 +624,8 @@ fn record_text(record: &LastRun) -> String {
         Outcome::Interrupted => Some("Interrupted update, nothing changed."),
     };
     let mut lines: Vec<String> = ended.map(str::to_owned).into_iter().collect();
-    if record.outcome == Outcome::Installed || !record.installed.is_empty() {
+    let installed = !record.installed.is_empty();
+    if installed || (record.outcome == Outcome::Installed && record.removed.is_empty()) {
         lines.push(format!("Installed {}.", updates(record.installed.len())));
     }
     if !record.held.is_empty() {

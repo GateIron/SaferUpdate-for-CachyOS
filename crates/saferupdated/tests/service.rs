@@ -1381,6 +1381,7 @@ fn the_password_is_asked_for_what_is_removed_and_what_installs() {
         "name": "mesa-git",
         "version": "26.5.0_devel.r1100-1",
         "remove": true,
+        "keeps": "mesa",
         "brings": {"example-loader": "1.4-1"},
     });
     let mut unlike = removed.clone();

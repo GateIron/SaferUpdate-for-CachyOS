@@ -57,8 +57,17 @@ void Notifier::onLastRunChanged()
     }
 
     const int installed = run->installed()->rowCount();
+    const int removed = run->removals()->rowCount();
     switch (run->outcome()) {
     case LastRun::Outcome::Installed:
+        if (installed == 0 && removed > 0) {
+            notify(u"installed"_s,
+                   i18nc("@title notification", "Removed"),
+                   i18ncp("@info notification", "Removed %1 package that was in the way.", "Removed %1 packages that were in the way.", removed),
+                   u"update-none"_s)
+                ->sendEvent();
+            break;
+        }
         // The record says at once what the service's property says once read.
         if (run->restart() || m_backend->client()->restartNeeded()) {
             KNotification *notification = notify(u"restartNeeded"_s,

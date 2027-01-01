@@ -107,6 +107,13 @@ QVariantList conflictsIn(const QJsonObject &plan)
                 return both.contains(name);
             });
             told.insert(u"also"_s, Holds::shortList(also));
+            const QString keeps = both.at(told.value(u"removes"_s) == both.first() ? 1 : 0);
+            told.insert(u"keeps"_s, keeps);
+            QStringList blocked;
+            for (const QString &other : told.value(u"blocked_by"_s).toStringList()) {
+                blocked << Holds::describe(keeps, {{u"kind"_s, u"conflict"_s}, {u"package"_s, keeps}, {u"with"_s, other}}, false);
+            }
+            told.insert(u"blocked"_s, blocked.join(u"<br/>"));
             choices << told;
         }
         conflict.insert(u"choices"_s, choices);
@@ -214,6 +221,7 @@ QString Plan::pickedFor(const QVariantMap &choice) const
     picked << QJsonObject{{u"name"_s, choice.value(u"removes"_s).toString()},
                           {u"version"_s, choice.value(u"version"_s).toString()},
                           {u"remove"_s, true},
+                          {u"keeps"_s, choice.value(u"keeps"_s).toString()},
                           {u"brings"_s, QJsonObject::fromVariantMap(choice.value(u"brings"_s).toMap())}};
     return QString::fromUtf8(QJsonDocument(picked).toJson(QJsonDocument::Compact));
 }
@@ -253,7 +261,9 @@ void Plan::load(const QString &json)
         }
         for (const QJsonValue &value : plan.value(u"removals").toArray()) {
             const QJsonObject entry = value.toObject();
-            removals << PackageList::Package{entry.value(u"name").toString(), entry.value(u"version").toString(), Holds::describeRemoval()};
+            removals << PackageList::Package{entry.value(u"name").toString(),
+                                             entry.value(u"version").toString(),
+                                             Holds::describeRemoval(entry.value(u"because").toObject())};
         }
     }
 

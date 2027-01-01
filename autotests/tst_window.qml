@@ -581,12 +581,13 @@ TestCase {
 
     function test_onlyOneOfTwoThatConflictStays() {
         waitForPlan("conflicts.plan.json");
-        tryCompare(item("conflicts"), "count", 3);
+        tryCompare(item("conflicts"), "count", 4);
         const conflict = place => item("conflicts").itemAt(place);
         const button = (place, name) => findChild(conflict(place), name);
         compare(conflict(0).text, "<b>(1) mesa</b> could not be updated because it conflicts with <b>(2) mesa-git</b>. Both cannot be updated.<br/>Remove (2) and Update (1): Also installs example-loader.");
         verify(!/computer/.test(conflict(1).text), "the other can go");
         verify(conflict(2).text.endsWith("<br/>(2) cannot be removed, because the computer needs it."), conflict(2).text);
+        verify(conflict(3).text.endsWith("<br/>Blocked as incompatible with 'example-driver-old'. If example-driver is needed, you must remove 'example-driver-old' to install it."), conflict(3).text);
         verify(!button(2, "removeFirst").visible && !button(2, "removeSecond").visible);
         verify(!button(1, "removeSecond").visible, "example-player needs it");
         clickOnceStill(() => button(0, "removeSecond"));
@@ -595,12 +596,12 @@ TestCase {
 
         mock.reset();
         waitForPlan("conflicts.plan.json");
-        tryCompare(item("conflicts"), "count", 3);
+        tryCompare(item("conflicts"), "count", 4);
         clickOnceStill(() => button(0, "skipConflict"));
-        tryCompare(item("conflicts"), "count", 2);
+        tryCompare(item("conflicts"), "count", 3);
         waitForPlan("ready.plan.json");
         waitForPlan("conflicts.plan.json");
-        tryCompare(item("conflicts"), "count", 2);
+        tryCompare(item("conflicts"), "count", 3);
     }
 
     function test_whatRemovesAPackageIsSelectedByHand() {

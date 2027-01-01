@@ -67,6 +67,42 @@ pub struct Pacman {
     /// The installed packages that `HoldPkg` names, which pacman asks before
     /// removing.
     kept_by_config: BTreeSet<String>,
+    /// The files that pacman's configuration includes.
+    included: BTreeSet<PathBuf>,
+}
+
+/// Adds to `found` the files that pacman's configuration at `conf` includes,
+/// and those that they do. One that cannot be read includes none.
+fn include(conf: &Path, found: &mut BTreeSet<PathBuf>) {
+    let text = fs::read(conf).unwrap_or_default();
+    for line in String::from_utf8_lossy(&text).lines() {
+        let Some((key, pattern)) = line.split_once('=') else {
+            continue;
+        };
+        if key.trim() != "Include" {
+            continue;
+        }
+        for path in matching(pattern.trim()) {
+            if found.insert(path.clone()) {
+                include(&path, found);
+            }
+        }
+    }
+}
+
+/// Every file that the shell pattern `pattern` may name, and more: all whose
+/// path begins as it does before its first special character.
+fn matching(pattern: &str) -> Vec<PathBuf> {
+    let Some(special) = pattern.find(['*', '?', '[']) else {
+        return vec![PathBuf::from(pattern)];
+    };
+    let start = &pattern[..special];
+    let dir = &start[..=start.rfind('/').unwrap_or(0)];
+    let entries = fs::read_dir(dir).into_iter().flatten().flatten();
+    let paths = entries.map(|entry| entry.path());
+    paths
+        .filter(|path| path.is_file() && path.to_string_lossy().starts_with(start))
+        .collect()
 }
 
 /// Names and groups for libalpm to ignore, as shell patterns.
@@ -85,7 +121,18 @@ impl Pacman {
     /// in `dir` or refreshed, or libalpm cannot open the databases.
     pub fn from_system(dir: &Path) -> Result<Self, Error> {
         let config = Config::new().map_err(Error::Config)?;
-        Self::open_fresh_copy(&config, dir)
+        let conf = Path::new("/etc/pacman.conf");
+        Ok(Self::open_fresh_copy(&config, dir)?.configured_at(conf))
+    }
+
+    /// Reads which files pacman's configuration at `conf` includes, which the
+    /// configuration reader leaves out.
+    #[must_use]
+    pub fn configured_at(mut self, conf: &Path) -> Self {
+        let mut found = BTreeSet::new();
+        include(conf, &mut found);
+        self.included = found;
+        self
     }
 
     /// Opens the databases where `config` says they are, and changes nothing
@@ -138,6 +185,7 @@ impl Pacman {
             held_by_config: held_by_config(&alpm),
             configured,
             kept_by_config,
+            included: BTreeSet::new(),
             alpm,
         })
     }
@@ -336,8 +384,15 @@ impl PackageManager for Pacman {
         })
     }
 
-    fn asks_before_removing(&self, package: &str) -> bool {
-        self.kept_by_config.contains(package)
+    fn relies_on(&self, package: &str) -> bool {
+        let root = Path::new(OsStr::from_bytes(self.alpm.root().as_bytes()));
+        let has_included = || {
+            let files = self.files(package).into_iter();
+            let paths = files.map(|file| root.join(file));
+            let mut paths = paths.filter(|path| !path.as_os_str().as_bytes().ends_with(b"/"));
+            paths.any(|path| self.included.contains(&path))
+        };
+        self.kept_by_config.contains(package) || has_included()
     }
 
     fn linking(&self, package: &str) -> BTreeSet<String> {

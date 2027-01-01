@@ -117,8 +117,8 @@ Cancel. Both changes come with PropertiesChanged.
          provider names, of those the plan gives as its providers. One
          object may name, with remove true, an installed package and its
          version, which is removed: one that a choice of the plan's conflicts
-         removes, with the others naming what that choice installs, and brings
-         as the choice gives it. It is removed in the transaction that installs
+         removes, with the others naming what that choice installs, keeps the
+         package that stays, and brings as the choice gives it. It is removed in the transaction that installs
          them, or nothing changes.
          None given with reasons waits for those. One that waits by now for a
          reason not given stays, and so do one whose version changed since; one

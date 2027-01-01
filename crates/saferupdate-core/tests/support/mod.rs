@@ -386,6 +386,7 @@ pub struct Machine {
     mirrors: Vec<(String, Vec<Pkg>)>,
     ignored: Vec<String>,
     ignored_groups: Vec<String>,
+    included: Vec<String>,
     kept: Vec<String>,
     local_file_sig_level: Vec<String>,
 }
@@ -438,6 +439,12 @@ impl Machine {
         self
     }
 
+    /// A file, below the root, that pacman's configuration includes.
+    pub fn including(mut self, file: &str) -> Self {
+        self.included.push(file.to_owned());
+        self
+    }
+
     /// A pattern of packages pacman's configuration has it ask before
     /// removing.
     pub fn asking_before_removing(mut self, pattern: &str) -> Self {
@@ -482,8 +489,13 @@ impl Machine {
         self.write_dbs(&db_path);
         self.write_files(root.path());
 
-        let mut pacman =
-            Pacman::open(&self.config(root.path(), &db_path)).expect("libalpm opens the databases");
+        let conf = root.path().join("pacman.conf");
+        let includes = self.included.iter().map(|file| root.path().join(file));
+        let includes = includes.map(|file| format!("Include = {}\n", file.display()));
+        fs::write(&conf, includes.collect::<String>()).unwrap();
+        let mut pacman = Pacman::open(&self.config(root.path(), &db_path))
+            .expect("libalpm opens the databases")
+            .configured_at(&conf);
         checked_plan(&mut pacman, rules, sources, local, created)
     }
 

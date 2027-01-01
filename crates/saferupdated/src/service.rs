@@ -1042,8 +1042,8 @@ fn last_update(target: &Target) -> Option<i64> {
 }
 
 /// What a person picked, as `Install` takes it: an update, with why it waits
-/// if it does, or a package to remove, with the version of each package new to
-/// the machine that comes of it.
+/// if it does, or a package to remove, with the one that stays and the version
+/// of each package new to the machine that comes of it.
 #[derive(Deserialize)]
 struct Picked {
     name: String,
@@ -1054,6 +1054,8 @@ struct Picked {
     provider: Option<String>,
     #[serde(default)]
     remove: bool,
+    #[serde(default)]
+    keeps: String,
     #[serde(default)]
     brings: BTreeMap<String, String>,
 }
@@ -1077,8 +1079,9 @@ impl Picked {
         let plan = Plan::read(&target.plan())
             .map_err(|error| Error::failed("cannot read what was offered", error))?;
         let installs: BTreeSet<String> = picks.iter().map(|pick| pick.name.clone()).collect();
-        let offered = plan.offered_choice(|choice| {
+        let offered = plan.offered_choice(|conflict, choice| {
             choice.removes == self.name
+                && conflict.keeps(&self.name) == self.keeps
                 && choice.version == self.version
                 && choice.installs == installs
                 && choice.brings == self.brings
@@ -1096,11 +1099,7 @@ impl Picked {
 /// What a person is asked the password for, should they have chosen `chose`.
 fn asks_to_remove(chose: &ChosenRemoval) -> String {
     let ChosenRemoval { removes, conflict } = chose;
-    let stays = if *removes == conflict.package {
-        &conflict.with
-    } else {
-        &conflict.package
-    };
+    let stays = conflict.keeps(removes);
     let choice = conflict.choices.iter().find(|c| c.removes == *removes);
     let installs = || choice.into_iter().flat_map(|choice| &choice.installs);
     let brings = choice.into_iter().flat_map(|choice| choice.brings.keys());

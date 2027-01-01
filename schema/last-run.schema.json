@@ -938,6 +938,24 @@
           ]
         },
         {
+          "description": "It has the same file as another package, and a person chose to remove it.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "chosen"
+            },
+            "with": {
+              "description": "The package that stays.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "with"
+          ]
+        },
+        {
           "description": "Neither the repositories nor the AUR have it any more, and what it needs goes with the upgrade.",
           "type": "object",
           "properties": {

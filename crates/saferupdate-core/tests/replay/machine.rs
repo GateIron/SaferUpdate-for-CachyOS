@@ -416,7 +416,7 @@ impl PackageManager for Offered {
         None
     }
 
-    fn asks_before_removing(&self, _: &str) -> bool {
+    fn relies_on(&self, _: &str) -> bool {
         false
     }
 

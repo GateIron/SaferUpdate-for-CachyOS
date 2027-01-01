@@ -23,7 +23,8 @@ ColumnLayout {
     function headline(): string {
         switch (lastRun.outcome) {
         case LastRun.Installed:
-            return KI18n.i18nc("@title", "Update Installed");
+            return lastRun.installed.count === 0 && lastRun.removals.count > 0 ? KI18n.i18nc("@title", "Removed")
+                                                                               : KI18n.i18nc("@title", "Update Installed");
         case LastRun.Cancelled:
             return KI18n.i18nc("@title", "Update Cancelled");
         case LastRun.Refused:

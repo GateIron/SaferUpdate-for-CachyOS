@@ -34,6 +34,12 @@ Kirigami.InlineMessage {
                                                           place + 1, needing);
     }
 
+    // Why the update could not install once the package at `place` is gone.
+    function blocked(place: int): string {
+        const why = modelData.choices[place].blocked;
+        return why === "" ? "" : "<br/>" + why;
+    }
+
     // What else comes of the choice that `button` makes.
     function alsoInstalls(button: ConflictButton): string {
         const also = button.choice.also;
@@ -47,7 +53,7 @@ Kirigami.InlineMessage {
     visible: true
     text: KI18n.i18nc("@info %1 and %2 are packages",
                       "<b>(1) %1</b> could not be updated because it conflicts with <b>(2) %2</b>. Both cannot be updated.",
-                      modelData.package, modelData.with) + neededBy(0) + neededBy(1) + alsoInstalls(removeFirst) + alsoInstalls(removeSecond)
+                      modelData.package, modelData.with) + neededBy(0) + neededBy(1) + blocked(0) + blocked(1) + alsoInstalls(removeFirst) + alsoInstalls(removeSecond)
     // Not its own actions, which would leave only the first choice in sight
     // where the window is narrow.
     bottomPadding: topPadding + buttons.height + Kirigami.Units.smallSpacing

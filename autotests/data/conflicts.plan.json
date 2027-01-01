@@ -95,7 +95,8 @@
           "installs": [],
           "brings": {},
           "needed_by": [],
-          "computer_needs": false
+          "computer_needs": false,
+          "blocked_by": []
         },
         {
           "removes": "mesa-git",
@@ -108,7 +109,8 @@
             "example-loader": "1.4-1"
           },
           "needed_by": [],
-          "computer_needs": false
+          "computer_needs": false,
+          "blocked_by": []
         }
       ]
     },
@@ -125,7 +127,8 @@
           "installs": [],
           "brings": {},
           "needed_by": [],
-          "computer_needs": false
+          "computer_needs": false,
+          "blocked_by": []
         },
         {
           "removes": "example-codec-free",
@@ -142,7 +145,8 @@
             "example-b",
             "example-c"
           ],
-          "computer_needs": false
+          "computer_needs": false,
+          "blocked_by": []
         }
       ]
     },
@@ -161,7 +165,8 @@
           "needed_by": [
             "plasma-desktop"
           ],
-          "computer_needs": false
+          "computer_needs": false,
+          "blocked_by": []
         },
         {
           "removes": "xdg-desktop-portal-a-name-as-long-as-any-package-has-been-given-so-far-git",
@@ -172,7 +177,40 @@
           ],
           "brings": {},
           "needed_by": [],
-          "computer_needs": true
+          "computer_needs": true,
+          "blocked_by": []
+        }
+      ]
+    },
+    {
+      "package": "example-driver",
+      "version": "2-1",
+      "with": "example-driver-git",
+      "with_version": "1-1",
+      "choices": [
+        {
+          "removes": "example-driver",
+          "version": "1-1",
+          "may_be_made": true,
+          "installs": [],
+          "brings": {},
+          "needed_by": [],
+          "computer_needs": false,
+          "blocked_by": []
+        },
+        {
+          "removes": "example-driver-git",
+          "version": "1-1",
+          "may_be_made": false,
+          "installs": [
+            "example-driver"
+          ],
+          "brings": {},
+          "needed_by": [],
+          "computer_needs": false,
+          "blocked_by": [
+            "example-driver-old"
+          ]
         }
       ]
     }

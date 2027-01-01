@@ -392,7 +392,10 @@ QString Holds::shortList(QStringList names)
     return QLocale().createSeparatedList(names);
 }
 
-QString Holds::describeRemoval()
+QString Holds::describeRemoval(const QJsonObject &because)
 {
+    if (::kind(because) == u"chosen") {
+        return i18nc("@info why a package is removed; %1 is a package", "Incompatible with %1.", text(because, u"with"));
+    }
     return i18nc("@info why a package is removed", "Unused and incompatible with software to be installed.");
 }

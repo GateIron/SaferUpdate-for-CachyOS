@@ -239,13 +239,18 @@ mkinitcpio = { series = 1, foundation = true }
 
 # What the computer runs on. Where one of these has the same file as another
 # package, removing it is not offered. Nor is it for the kernels installed and
-# their modules, the packages [boot] names, those marked foundation above, and
-# those in pacman's HoldPkg. What provides one of these counts as it.
+# their modules, whatever depends on dkms, the packages [boot] names, those
+# marked foundation above, every keyring, those in pacman's HoldPkg, and those
+# with a file its configuration includes. What provides one of these counts as
+# it.
 [essential]
 packages = [
     # The system, and the rights to change it.
     "base",
     "bash",
+    "cachyos-mirrorlist",
+    "cachyos-v3-mirrorlist",
+    "cachyos-v4-mirrorlist",
     "coreutils",
     "dbus",
     "dbus-broker",
@@ -253,6 +258,7 @@ packages = [
     "fish",
     "opendoas",
     "pacman",
+    "pacman-mirrorlist",
     "pam",
     "polkit",
     "saferupdate",
@@ -264,6 +270,7 @@ packages = [
     "zsh",
     # Starting it, and reading its disks.
     "amd-ucode",
+    "NVIDIA-MODULE",
     "booster",
     "btrfs-progs",
     "cryptsetup",

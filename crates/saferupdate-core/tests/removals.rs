@@ -487,6 +487,7 @@ fn choice(removes: &str, version: &str, installs: &[&str]) -> ConflictChoice {
         brings: BTreeMap::new(),
         needed_by: BTreeSet::new(),
         computer_needs: false,
+        blocked_by: BTreeSet::new(),
     }
 }
 
@@ -521,6 +522,10 @@ fn only_the_two_that_conflict_wait_and_either_may_go() {
 
         let gone: Vec<&str> = plan.removals().iter().map(|r| r.name.as_str()).collect();
         assert_eq!(gone, [removes]);
+        assert!(matches!(
+            plan.removals()[0].because,
+            InTheWay::Chosen { .. }
+        ));
         assert_eq!(holds(&plan, "editor"), &HoldReason::NotPicked);
         assert!(local.left_out.is_empty(), "{:?}", local.left_out);
     }
@@ -589,7 +594,11 @@ fn what_was_reported_since_it_was_shown_stays() {
 
         holds(&plan, "tool");
         assert_eq!(plan.removals(), []);
-        assert_ne!(local.left_out, [""; 0]);
+        assert!(
+            local.left_out[0].contains("reported problem"),
+            "{:?}",
+            local.left_out
+        );
     }
 }
 
@@ -605,9 +614,20 @@ fn what_the_computer_runs_on_is_never_offered_nor_removed() {
         pkg("plasma-desktop", "1-1"),
         pkg("saferupdate", "1-1"),
         pkg("kwin-git", "1-1").provides("kwin=6.5"),
+        pkg("some-module-dkms", "1-1").depends("dkms"),
+        pkg("nvidia-open-variant", "1-1").provides("NVIDIA-MODULE"),
+        pkg("some-keyring", "1-1"),
+        pkg("cachyos-v3-mirrorlist", "1-1"),
+        pkg("own-mirrors", "1-1").file("etc/pacman.d/own", Vec::new()),
+        pkg("own-repositories", "1-1").file("etc/pacman.d/more/own.conf", Vec::new()),
     ] {
         let name = &package.name().to_owned();
-        let machine = with_tool(package).asking_before_removing("help*");
+        let machine = with_tool(package)
+            .installed([pkg("dkms", "1-1")])
+            .repo("core", [pkg("dkms", "1-1")])
+            .asking_before_removing("help*")
+            .including("etc/pacman.d/own")
+            .including("etc/pacman.d/more/*.conf");
         let mut local = found([clash("tool", name)]);
         let shown = machine.plan_settled(&Rules::default(), &mut Recorded::new(), &mut local);
 
@@ -680,9 +700,13 @@ fn an_update_that_conflicts_with_two_names_both_and_removes_neither() {
     let both = ["driver-git", "driver-old"].map(|with| blocked("driver", with));
     assert!(told.clone().all(|reason| both.contains(&reason)));
     assert_eq!(told.count(), 2);
-    for asked in plan.conflicts() {
-        assert!(!asked.choices[1].may_be_made);
-    }
+    let [asked] = plan.conflicts() else {
+        panic!("one question: {:#?}", plan.conflicts());
+    };
+    let [_, other] = &asked.choices;
+    assert!(!other.may_be_made);
+    assert_eq!(asked.with, "driver-old");
+    assert_eq!(other.blocked_by, BTreeSet::from(["driver-git".to_owned()]));
 }
 
 /// Each of the two has an update.

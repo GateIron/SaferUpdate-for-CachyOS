@@ -800,7 +800,8 @@ impl<'u> Run<'u> {
                 source,
             }
         })?;
-        let mut pacman = Pacman::open_fresh_copy(config, &databases)?;
+        let mut pacman =
+            Pacman::open_fresh_copy(config, &databases)?.configured_at(&target.pacman_conf);
         self.builder = Builder::find(
             &target.build_account,
             target.build_root(),

@@ -62,7 +62,7 @@ QDate until(const QJsonObject &reason);
 // As rich text. awaited is whether another update waits for this one.
 QString describe(const QString &name, const QJsonObject &reason, bool awaited);
 
-QString describeRemoval();
+QString describeRemoval(const QJsonObject &because);
 
 // The first few names, and how many more there are.
 QString shortList(QStringList names);

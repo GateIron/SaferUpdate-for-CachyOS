@@ -136,7 +136,7 @@ void LastRun::load(const QString &json)
             const QJsonObject package = value.toObject();
             // One that another replaces has no reason of its own.
             if (const QJsonObject because = package.value(u"because").toObject(); !because.isEmpty()) {
-                removals << PackageList::Package{package.value(u"name").toString(), package.value(u"version").toString(), Holds::describeRemoval()};
+                removals << PackageList::Package{package.value(u"name").toString(), package.value(u"version").toString(), Holds::describeRemoval(because)};
             }
         }
         for (const QJsonValue &value : record.value(u"held").toArray()) {

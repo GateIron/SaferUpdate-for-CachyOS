@@ -141,7 +141,7 @@ impl Plan {
             }
         }
         let goes_later = |removal: &Removal| match &removal.because {
-            InTheWay::Conflict { with } => is_later(with),
+            InTheWay::Conflict { with } | InTheWay::Chosen { with } => is_later(with),
             InTheWay::Obsolete { .. } => false,
         };
         first.archived.retain(|entry| !is_later(&entry.build.name));
@@ -247,11 +247,11 @@ impl Plan {
     /// The conflict a person may end as `is_shown` tells, and how.
     pub fn offered_choice(
         &self,
-        is_shown: impl Fn(&ConflictChoice) -> bool,
+        is_shown: impl Fn(&PackageConflict, &ConflictChoice) -> bool,
     ) -> Option<(&PackageConflict, &ConflictChoice)> {
         self.conflicts.iter().find_map(|conflict| {
             let mut choices = conflict.choices.iter();
-            let choice = choices.find(|choice| choice.may_be_made && is_shown(choice))?;
+            let choice = choices.find(|choice| choice.may_be_made && is_shown(conflict, choice))?;
             Some((conflict, choice))
         })
     }
@@ -587,6 +587,18 @@ pub struct PackageConflict {
     pub choices: [ConflictChoice; 2],
 }
 
+impl PackageConflict {
+    /// The one that stays when `removes` goes.
+    #[must_use]
+    pub fn keeps(&self, removes: &str) -> &str {
+        if removes == self.package {
+            &self.with
+        } else {
+            &self.package
+        }
+    }
+}
+
 /// Removing one of two packages that conflict.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ConflictChoice {
@@ -610,12 +622,16 @@ pub struct ConflictChoice {
     /// removes.
     #[serde(default)]
     pub computer_needs: bool,
+    /// The other packages that the update of the one it keeps conflicts with,
+    /// which are why it cannot be done.
+    #[serde(default)]
+    pub blocked_by: BTreeSet<String>,
 }
 
 impl ConflictChoice {
     /// Whether a person can be told why it cannot be done.
     pub(crate) fn says_why_not(&self) -> bool {
-        self.computer_needs || !self.needed_by.is_empty()
+        self.computer_needs || !self.needed_by.is_empty() || !self.blocked_by.is_empty()
     }
 }
 
@@ -639,6 +655,12 @@ pub enum InTheWay {
     /// It conflicts with a package that installs.
     Conflict {
         /// The package that installs.
+        with: String,
+    },
+    /// It has the same file as another package, and a person chose to remove
+    /// it.
+    Chosen {
+        /// The package that stays.
         with: String,
     },
     /// Neither the repositories nor the AUR have it any more, and what it
@@ -691,6 +713,7 @@ impl fmt::Display for InTheWay {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Conflict { with } => write!(f, "Unused and incompatible with {with}."),
+            Self::Chosen { with } => write!(f, "Incompatible with {with}."),
             Self::Obsolete { dependency } => write!(
                 f,
                 "Unused, no longer offered anywhere, and dependent on {dependency}, which the \

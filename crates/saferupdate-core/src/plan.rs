@@ -1737,6 +1737,12 @@ impl ForeignUpdate {
         self.depends.iter().chain(&self.make_depends)
     }
 
+    /// The first thing it needs that `other` goes by.
+    pub(crate) fn need_of(&self, other: &Self) -> Option<&String> {
+        self.needs()
+            .find(|need| other.goes_by(Depend::new(need.as_str()).name()))
+    }
+
     /// Everything it is built again for.
     pub fn rebuilds(&self) -> impl Iterator<Item = &Rebuild> {
         self.rebuild.iter().chain(&self.also_for)

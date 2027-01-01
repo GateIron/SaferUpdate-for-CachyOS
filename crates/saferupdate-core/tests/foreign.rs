@@ -320,6 +320,22 @@ fn a_package_declaring_a_dropped_soname_is_built_again_and_lets_the_library_inst
     assert_eq!(plan.assumed(), ["libfoo.so=1-64"]);
 }
 
+#[test]
+fn what_a_build_for_a_library_that_waits_needs_is_not_added() {
+    let app = pkg("app", "1.0-1").depends("libfoo.so=1-64");
+    let machine = libfoo_drops_its_soname(app).ignoring("libfoo");
+    let mut recorded = Recorded::new()
+        .in_aur("app", "1.0-1", &["libfoo.so", "helper"], &[])
+        .in_aur("helper", "1-1", &[], &[]);
+    let mut local = Local::default();
+    let waiting = Waiting::of(&recorded.aur.packages[1], None, 0);
+    local.maintainers.new.insert("helper".to_owned(), waiting);
+
+    let plan = machine.plan_settled(&Rules::default(), &mut recorded, &mut local);
+
+    assert_eq!(plan.foreign(), []);
+}
+
 /// A library nothing needs any more, in the way of an upgrade, on a machine
 /// with `app`, which no repository has, holding `program`.
 fn libfoo_makes_way(program: Vec<u8>) -> Plan {
@@ -1175,7 +1191,10 @@ fn a_new_package_changing_hands_while_it_waits_starts_afresh() {
         HoldReason::NewFromAur { qualifies, .. } if *qualifies == WAITED + 14 * 86_400
     ));
     assert!(local.maintainers.new["helper"].changed_hands);
-    assert_eq!(*status(&plan, "codec"), Status::Install);
+    assert!(matches!(
+        waits(&plan, "codec"),
+        HoldReason::NeededByHeld { waits_for, .. } if waits_for == "helper"
+    ));
 }
 
 #[test]
@@ -1481,11 +1500,15 @@ fn updates_from_the_aur_needing_each_other_both_install() {
 
 // --- Who maintains it.
 
-fn waits<'p>(plan: &'p Plan, name: &str) -> &'p HoldReason {
+fn held<'p>(plan: &'p Plan, name: &str) -> Option<&'p HoldReason> {
     match status(plan, name) {
-        Status::Hold { reason } => reason,
-        Status::Install => panic!("{name} should wait, but installs"),
+        Status::Hold { reason } => Some(reason),
+        Status::Install => None,
     }
+}
+
+fn waits<'p>(plan: &'p Plan, name: &str) -> &'p HoldReason {
+    held(plan, name).unwrap_or_else(|| panic!("{name} should wait, but installs"))
 }
 
 fn tool_machine() -> Machine {
@@ -1998,19 +2021,48 @@ fn a_version_installed_since_the_record_takes_the_maintainer_now() {
 
 #[test]
 fn what_a_held_build_needs_is_not_added() {
-    let mut local = seen(Some("before"), "1-1");
-    let machine = Machine::new()
-        .installed([pkg("tool", "1-1")])
-        .repo("extra", [pkg("rust", "1:1.92.0-1").provides("cargo")]);
-    let mut recorded = Recorded::new().in_aur("tool", "2-1", &[], &["cargo"]);
+    let reason = HoldReason::MaintainerChanged {
+        from: Some("before".to_owned()),
+        to: MAINTAINER.to_owned(),
+        active_since: None,
+        qualifies: WAITED,
+    };
+    for (what, is_approved, other_needs, adds) in [
+        ("it waits", false, &[][..], false),
+        ("another that installs needs it", false, &["helper"], true),
+        ("a person approves", true, &[], true),
+    ] {
+        let machine = Machine::new()
+            .installed([pkg("tool", "1-1"), pkg("other", "1-1")])
+            .repo("extra", [pkg("rust", "1:1.92.0-1").provides("cargo")]);
+        let mut recorded = Recorded::new()
+            .in_aur("tool", "2-1", &["helper"], &[])
+            .in_aur("other", "2-1", other_needs, &[])
+            .in_aur("helper", "1-1", &[], &["cargo"]);
+        let mut local = seen(Some("before"), "1-1");
+        let waiting = Waiting::of(&recorded.aur.packages[2], None, 0);
+        local.maintainers.new.insert("helper".to_owned(), waiting);
+        if is_approved {
+            local.approved = vec![Held {
+                name: "tool".to_owned(),
+                version: "2-1".to_owned(),
+                reason: reason.clone(),
+            }];
+        }
 
-    let plan = machine.plan_settled(&Rules::default(), &mut recorded, &mut local);
+        let plan = machine.plan_settled(&Rules::default(), &mut recorded, &mut local);
 
-    assert!(matches!(
-        waits(&plan, "tool"),
-        HoldReason::MaintainerChanged { .. }
-    ));
-    assert!(plan.package("rust").is_none(), "{plan:#?}");
+        assert_eq!(*status(&plan, "other"), Status::Install, "{what}");
+        let tool = (!is_approved).then_some(&reason);
+        assert_eq!(held(&plan, "tool"), tool, "{what}");
+        let waits_with_it = HoldReason::NeededByHeld {
+            waits_for: "tool".to_owned(),
+            dependency: "helper".to_owned(),
+        };
+        let helper = (!adds).then_some(&waits_with_it);
+        assert_eq!(held(&plan, "helper"), helper, "{what}");
+        assert_eq!(plan.package("rust").is_some(), adds, "{what}");
+    }
 }
 
 #[test]

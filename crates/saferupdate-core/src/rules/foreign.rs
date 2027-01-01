@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 /// repository packages and foreign updates. Each update waits with what it
 /// needs that waits, as [`needs`] says it is tied to it, and with the unread
 /// `news` about it. By `ties`, one built elsewhere may need only what its
-/// dependency says.
+/// dependency says. One new to the machine waits with all that need it.
 pub(crate) fn foreign(
     graph: &Graph<'_>,
     holds: &BTreeMap<String, HoldReason>,
@@ -58,7 +58,33 @@ pub(crate) fn foreign(
     while let Some((index, reason)) = waits_on_foreign(&entries, ties) {
         entries[index].status = Status::Hold { reason };
     }
+    while let Some((index, reason)) = needed_only_by_waiting(&entries) {
+        entries[index].status = Status::Hold { reason };
+    }
     entries
+}
+
+/// The first package new to the machine set to install though all that need it
+/// wait, and why it waits with them: it would install for nothing.
+fn needed_only_by_waiting(entries: &[ForeignEntry]) -> Option<(usize, HoldReason)> {
+    let installs = |entry: &ForeignEntry| entry.status == Status::Install;
+    entries.iter().enumerate().find_map(|(index, new)| {
+        if !installs(new) || new.update.installed().is_some() {
+            return None;
+        }
+        let mut needing = entries
+            .iter()
+            .filter_map(|entry| Some((entry, entry.update.need_of(&new.update)?)));
+        let (first, need) = needing.next()?;
+        if installs(first) || needing.any(|(entry, _)| installs(entry)) {
+            return None;
+        }
+        let reason = HoldReason::NeededByHeld {
+            waits_for: first.update.name.clone(),
+            dependency: need.clone(),
+        };
+        Some((index, reason))
+    })
 }
 
 /// The updates `update` was built on elsewhere, among `updates` and those

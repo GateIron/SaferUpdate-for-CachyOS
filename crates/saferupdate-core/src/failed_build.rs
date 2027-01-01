@@ -180,46 +180,6 @@ pub(crate) fn hold(
             barred.or_insert_with(|| reason.clone());
         }
     }
-    if !failing.is_empty() {
-        hold_needed(found);
-    }
-}
-
-/// Has each package new to the machine wait that only what failed needs: it
-/// would be built, or installed, for nothing.
-fn hold_needed(found: &mut Found) {
-    while let Some((name, reason)) = needed_for_nothing(found) {
-        found.barred.insert(name, reason);
-    }
-}
-
-fn needed_for_nothing(found: &Found) -> Option<(String, HoldReason)> {
-    let goes_unbuilt = |update: &ForeignUpdate| {
-        matches!(
-            found.barred.get(&update.name),
-            Some(
-                HoldReason::BuildFailed { .. }
-                    | HoldReason::UpdateBuildFailed { .. }
-                    | HoldReason::NeededByHeld { .. }
-            )
-        )
-    };
-    let mut new = found
-        .updates
-        .iter()
-        .filter(|update| update.installed().is_none() && !found.barred.contains_key(&update.name));
-    new.find_map(|new| {
-        let mut needing = found.updates.iter().filter(|other| {
-            let mut needs = other.needs().map(|need| Depend::new(need.as_str()));
-            needs.any(|need| new.goes_by(need.name()))
-        });
-        let first = needing.next()?;
-        let reason = HoldReason::NeededByHeld {
-            waits_for: first.name.clone(),
-            dependency: new.name.clone(),
-        };
-        (goes_unbuilt(first) && needing.all(goes_unbuilt)).then(|| (new.name.clone(), reason))
-    })
 }
 
 /// The versions of what a build may be against.

@@ -2019,15 +2019,15 @@ fn unread_news(
     (notices.collect(), warnings)
 }
 
-/// The foreign updates, without the rebuilds for what waits. One the AUR has
-/// newer stays as an update, and one that something waits for stays to say why
-/// it waits itself.
+/// The foreign updates, without the rebuilds for what waits, and what only
+/// those need. One the AUR has newer stays as an update, and one that something
+/// waits for stays to say why it waits itself.
 fn without_needless_rebuilds(
     entries: Vec<ForeignEntry>,
     holds: &BTreeMap<String, HoldReason>,
 ) -> Vec<ForeignEntry> {
     let hold = |rebuild: &Rebuild| holds.get(rebuild.built_for()?);
-    entries
+    let mut left: Vec<ForeignEntry> = entries
         .into_iter()
         .filter_map(|mut entry| {
             let update = &mut entry.update;
@@ -2047,7 +2047,16 @@ fn without_needless_rebuilds(
             });
             (needless.is_empty() || update.rebuild.is_some() || is_newer).then_some(entry)
         })
-        .collect()
+        .collect();
+    let is_needless = |new: &ForeignEntry, left: &[ForeignEntry]| {
+        let mut others = left.iter().map(|entry| &entry.update);
+        new.update.installed().is_none()
+            && !others.any(|other| other.need_of(&new.update).is_some())
+    };
+    while let Some(index) = left.iter().position(|new| is_needless(new, &left)) {
+        left.remove(index);
+    }
+    left
 }
 
 struct Addition {

@@ -1,0 +1,20 @@
+{
+  "format_version": 1,
+  "started": 1798282805,
+  "finished": 1798282817,
+  "outcome": "nothing_to_install",
+  "installed": [],
+  "removed": [],
+  "archived": [],
+  "held": [],
+  "errors": [],
+  "restart": false,
+  "earlier": [
+    {
+      "started": 1798282005,
+      "errors": [
+        "90-mkinitcpio-install.hook: command failed to execute correctly"
+      ]
+    }
+  ]
+}

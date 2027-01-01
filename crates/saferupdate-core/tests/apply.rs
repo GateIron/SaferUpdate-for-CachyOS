@@ -2798,6 +2798,40 @@ fn an_update_that_has_boot_images_built_again_needs_room_for_them() {
     }
 }
 
+/// mkinitcpio puts each image in place of the old one before the next.
+#[test]
+#[ignore = "installs packages: root in a throwaway container only"]
+fn images_built_again_one_by_one_need_the_room_of_one() {
+    let _serial = installing();
+    let systemd = |version| pkg("systemd", version).file("usr/lib/systemd/systemd", Vec::new());
+    let sandbox = Machine::new()
+        .installed([
+            pkg("linux", "1-1").kernel(),
+            pkg("linux-lts", "1-1").kernel(),
+            systemd("1-1"),
+        ])
+        .mirror("core", [systemd("2-1").built(days_ago(90))])
+        .sandbox(&[None], &[]);
+    sandbox.with_shell();
+    sandbox.hook(
+        "90-mkinitcpio-install",
+        "[Trigger]\nType = Path\nOperation = Upgrade\nTarget = usr/lib/systemd/systemd\n\n\
+         [Action]\nWhen = PostTransaction\nExec = /bin/sh -c ': mkinitcpio'\n",
+    );
+    let boot = sandbox.root().join("boot");
+    fs::create_dir_all(&boot).unwrap();
+    let disk = rustix::fs::statvfs(&boot).unwrap();
+    for kernel in ["linux", "linux-lts"] {
+        let image = fs::File::create(boot.join(format!("initramfs-{kernel}.img"))).unwrap();
+        // Sparse: one fits beside the old, and not both.
+        image.set_len(disk.f_bavail * disk.f_frsize / 2).unwrap();
+    }
+
+    let record = run(&sandbox, &mut Recorded::new());
+
+    assert_eq!(record.outcome, Outcome::Installed, "{record:#?}");
+}
+
 /// DKMS's hook exits 0 whatever it could not build. The lines are those its
 /// hook and mkinitcpio's print.
 #[test]

@@ -339,8 +339,11 @@ pub(super) struct Sizes {
     pub(super) files: usize,
     /// Bytes the installed packages grow by.
     pub(super) growth: u64,
-    /// The installed kernels whose boot images it rebuilds.
+    /// The installed kernels it installs again.
     pub(super) kernels: Vec<String>,
+    /// The installed kernels whose boot images it builds again beside that,
+    /// one after the other.
+    pub(super) rebuilt: Vec<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -646,7 +649,7 @@ impl Transaction<'_> {
             every_kernel = every_kernel || builds_images(package);
         }
         if every_kernel {
-            sizes.kernels = localdb
+            sizes.rebuilt = localdb
                 .pkgs()
                 .iter()
                 .filter(|package| installs_kernel(package))

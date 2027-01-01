@@ -122,6 +122,11 @@ QStringList LastRun::errors() const
     return m_errors;
 }
 
+bool LastRun::failedBeforeRestart() const
+{
+    return m_earlier || (m_valid && m_outcome == Outcome::Installed && !m_errors.isEmpty());
+}
+
 bool LastRun::dismissed() const
 {
     return m_dismissed;
@@ -136,6 +141,7 @@ void LastRun::dismissErrors()
     KSharedConfig::openStateConfig()->sync();
 #endif
     m_dismissed = true;
+    m_earlier = false;
     m_errors.clear();
     Q_EMIT changed();
 }
@@ -184,8 +190,19 @@ void LastRun::load(const QString &json)
     m_started = m_valid ? time(record, u"started") : QDateTime();
     m_finished = m_valid ? time(record, u"finished") : QDateTime();
     m_restart = m_valid && record.value(u"restart").toBool();
-    m_dismissed = m_valid && errorsState().readEntry(dismissedKey, qint64(0)) == m_started.toSecsSinceEpoch();
+    const qint64 dismissed = errorsState().readEntry(dismissedKey, qint64(0));
+    m_dismissed = m_valid && dismissed == m_started.toSecsSinceEpoch();
     m_errors = m_valid && !m_dismissed ? record.value(u"errors").toVariant().toStringList() : QStringList();
+    m_earlier = false;
+    if (m_valid) {
+        for (const QJsonValue &value : record.value(u"earlier").toArray()) {
+            if (value[u"started"].toInteger() > dismissed) {
+                m_earlier = true;
+                m_errors << value[u"errors"].toVariant().toStringList();
+            }
+        }
+        m_errors.removeDuplicates();
+    }
     m_installed->setPackages(installed);
     m_held->setPackages(holds.all);
     m_delayed->setPackages(holds.delayed);

@@ -43,7 +43,6 @@ public:
     Kind kind() const;
     QString summary() const;
     bool restartNeeded() const;
-    bool installedWithErrors() const;
 
 Q_SIGNALS:
     void changed();

@@ -748,8 +748,15 @@ TestCase {
         verify(item("lastRunSentence").text.indexOf("12 updates") >= 0);
     }
 
-    function test_restartIsNotOfferedOverWhatFailed() {
-        waitForLastRun("installed-with-errors.last-run.json");
+    function test_restartIsNotOfferedOverWhatFailed_data() {
+        return [
+            {tag: "that night", lastRun: "installed-with-errors.last-run.json"},
+            {tag: "the next", lastRun: "after-errors.last-run.json"}
+        ];
+    }
+
+    function test_restartIsNotOfferedOverWhatFailed(data) {
+        waitForLastRun(data.lastRun);
         mock.setRestartNeeded(true);
         tryCompare(backend.status, "kind", Status.Problem);
         compare(backend.status.summary, "The last update had problems");

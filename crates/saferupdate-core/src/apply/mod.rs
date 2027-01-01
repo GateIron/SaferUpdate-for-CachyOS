@@ -40,6 +40,7 @@ pub use cancel::Cancel;
 pub use links::Unprovided;
 pub use mirrors::SpeedHistory;
 pub use progress::{Downloaded, MirrorReport, Progress, Step};
+pub(crate) use restart::boot_time;
 pub use restart::services_outdated;
 pub use snapshots::Snapshot;
 pub use verify::Difference;
@@ -142,6 +143,12 @@ impl Target {
     #[must_use]
     pub fn last_run(&self) -> PathBuf {
         self.state_dir.join("last-run.json")
+    }
+
+    /// Where how often no plan could be made since the last one is kept.
+    #[must_use]
+    pub fn unplanned(&self) -> PathBuf {
+        self.state_dir.join("unplanned.json")
     }
 
     /// Where the last plan is kept.
@@ -2072,9 +2079,13 @@ impl<'u> Run<'u> {
             room.need(Path::new(cache), sizes.download);
         }
         room.need(system, sizes.growth.saturating_add(rules.spare_root()));
-        if !sizes.kernels.is_empty() {
+        if !sizes.kernels.is_empty() || !sizes.rebuilt.is_empty() {
             let boot = system.join("boot");
-            let images = preflight::boot_images(&boot, &sizes.kernels);
+            let images_of = |kernels: &[String]| preflight::boot_images(&boot, kernels);
+            // Each image rebuilt takes the place of the old one before the next
+            // is built.
+            let rebuilt = sizes.rebuilt.chunks(1).map(images_of).max();
+            let images = images_of(&sizes.kernels).max(rebuilt.unwrap_or(0));
             let needed = images.saturating_mul(u64::from(rules.boot_room_percent())) / 100;
             room.need(&boot, needed.max(1));
         }
@@ -2163,6 +2174,7 @@ impl<'u> Run<'u> {
             errors,
             restart,
             reviews: self.reviews.clone(),
+            earlier: Vec::new(),
         }
     }
 }

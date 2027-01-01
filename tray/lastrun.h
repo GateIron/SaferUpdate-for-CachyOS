@@ -31,6 +31,7 @@ class LastRun : public QObject
     Q_PROPERTY(PackageList *reviews READ reviews CONSTANT)
     // Why it stopped, was refused or failed, for a person to read, until dismissed.
     Q_PROPERTY(QStringList errors READ errors NOTIFY changed)
+    Q_PROPERTY(bool failedBeforeRestart READ failedBeforeRestart NOTIFY changed)
 
 public:
     enum class Outcome {
@@ -59,6 +60,8 @@ public:
     PackageList *removals() const;
     PackageList *reviews() const;
     QStringList errors() const;
+    // Whether what failed may be what the next start needs, until dismissed.
+    bool failedBeforeRestart() const;
     bool dismissed() const;
     Q_INVOKABLE void dismissErrors();
 
@@ -71,6 +74,7 @@ Q_SIGNALS:
 private:
     bool m_valid = false;
     bool m_dismissed = false;
+    bool m_earlier = false;
     Outcome m_outcome = Outcome::NothingToInstall;
     QDateTime m_started;
     QDateTime m_finished;

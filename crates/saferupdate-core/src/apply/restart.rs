@@ -149,7 +149,7 @@ fn shares_usr(process: &Path, proc: &Path) -> bool {
 }
 
 /// In seconds since the Unix epoch.
-fn boot_time() -> Option<i64> {
+pub(crate) fn boot_time() -> Option<i64> {
     fs::read_to_string("/proc/stat")
         .ok()?
         .lines()

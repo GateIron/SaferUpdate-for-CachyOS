@@ -11,6 +11,13 @@
         "$ref": "#/$defs/ArchivedBuild"
       }
     },
+    "earlier": {
+      "description": "What failed in runs before it that the machine has not restarted since: the next start may need it.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Earlier"
+      }
+    },
     "errors": {
       "description": "Why it stopped, refused or failed, or what it found of a run cut short, for a person to read.",
       "type": "array",
@@ -127,6 +134,29 @@
         "repository",
         "url",
         "published"
+      ]
+    },
+    "Earlier": {
+      "description": "What failed in an earlier run that installed what needs a restart.",
+      "type": "object",
+      "properties": {
+        "errors": {
+          "description": "The errors it recorded.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "started": {
+          "description": "When that run started, in seconds since the Unix epoch.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "started",
+        "errors"
       ]
     },
     "Held": {

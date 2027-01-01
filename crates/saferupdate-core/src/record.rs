@@ -4,6 +4,7 @@
 //! The record of the last run, written as JSON for the update window to show.
 //! `schema/last-run.schema.json` describes it.
 
+use crate::apply::boot_time;
 use crate::atomic;
 use crate::plan::{ArchivedBuild, HoldReason, InTheWay};
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
@@ -50,6 +51,19 @@ pub struct LastRun {
     /// a person to review.
     #[serde(default)]
     pub reviews: Vec<Review>,
+    /// What failed in runs before it that the machine has not restarted since:
+    /// the next start may need it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub earlier: Vec<Earlier>,
+}
+
+/// What failed in an earlier run that installed what needs a restart.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Earlier {
+    /// When that run started, in seconds since the Unix epoch.
+    pub started: u64,
+    /// The errors it recorded.
+    pub errors: Vec<String>,
 }
 
 /// What changed in the build of an update from the AUR since the last one
@@ -155,7 +169,24 @@ impl LastRun {
             errors: vec![why],
             restart: false,
             reviews: Vec::new(),
+            earlier: Vec::new(),
         }
+    }
+
+    /// What of this record the next one keeps, on a machine last started at
+    /// `booted`.
+    fn unsettled(self, booted: u64) -> Vec<Earlier> {
+        if self.finished < booted {
+            return Vec::new();
+        }
+        let mut earlier = self.earlier;
+        if self.restart && !self.errors.is_empty() {
+            earlier.push(Earlier {
+                started: self.started,
+                errors: self.errors,
+            });
+        }
+        earlier
     }
 
     /// What a person may install though it waited.
@@ -168,13 +199,22 @@ impl LastRun {
             .collect()
     }
 
-    /// Writes the record to `path`, whole or not at all.
+    /// Writes the record to `path`, whole or not at all, in place of the one
+    /// before, whose errors it keeps until the machine restarts.
     ///
     /// # Errors
     ///
     /// When it cannot be written.
     pub fn write(&self, path: &Path) -> io::Result<()> {
-        let mut json = serde_json::to_vec_pretty(self).map_err(io::Error::other)?;
+        let before = std::fs::read(path).ok();
+        let before = before.and_then(|json| serde_json::from_slice::<Self>(&json).ok());
+        let before = before.filter(|before| before.started != self.started);
+        let booted = boot_time().and_then(|at| u64::try_from(at).ok());
+        let record = Self {
+            earlier: before.map_or_else(Vec::new, |before| before.unsettled(booted.unwrap_or(0))),
+            ..self.clone()
+        };
+        let mut json = serde_json::to_vec_pretty(&record).map_err(io::Error::other)?;
         json.push(b'\n');
         atomic::write(path, &json, 0o644)
     }
@@ -271,7 +311,8 @@ fn change(line: &str) -> Option<Change<'_>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Changes, Installed, Removed};
+    use super::{Changes, Installed, LastRun, Outcome, Removed};
+    use crate::apply::boot_time;
 
     #[test]
     fn each_package_goes_from_its_first_old_version_to_its_last_new_one() {
@@ -309,5 +350,32 @@ mod tests {
                 entry("linux-cachyos", Some("7.3.8-1"), "7.3.6-1"),
             ]
         );
+    }
+
+    #[test]
+    fn what_failed_stays_in_the_record_until_the_machine_restarts() {
+        let night = |started: u64, restart, error: Option<&str>| LastRun {
+            outcome: Outcome::Installed,
+            restart,
+            errors: error.map(str::to_owned).into_iter().collect(),
+            ..LastRun::refused(started, String::new())
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("last-run.json");
+        let now = boot_time().unwrap().unsigned_abs() + 10;
+        let written = |record: LastRun| -> LastRun {
+            record.write(&path).unwrap();
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap()
+        };
+
+        written(night(now, true, Some("no boot image")));
+        for later in [1, 2] {
+            let kept = written(night(now + later, false, Some("a font cache")));
+            assert_eq!(kept.earlier.len(), 1);
+            assert_eq!(kept.earlier[0].errors, ["no boot image"]);
+        }
+
+        written(night(now - 20, true, Some("no boot image")));
+        assert_eq!(written(night(now, false, None)).earlier, []);
     }
 }

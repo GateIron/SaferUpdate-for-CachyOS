@@ -22,6 +22,10 @@ class Status : public QObject
     Q_PROPERTY(Kind kind READ kind NOTIFY changed)
     Q_PROPERTY(QString summary READ summary NOTIFY changed)
     Q_PROPERTY(bool restartNeeded READ restartNeeded NOTIFY changed)
+    // What went wrong in the last update, or in those before it that the
+    // computer has not restarted since, and still matters: not what was
+    // dismissed, nor what the plan made since asks about.
+    Q_PROPERTY(QStringList problems READ problems NOTIFY changed)
 
 public:
     enum class Kind {
@@ -43,6 +47,7 @@ public:
     Kind kind() const;
     QString summary() const;
     bool restartNeeded() const;
+    QStringList problems() const;
 
 Q_SIGNALS:
     void changed();

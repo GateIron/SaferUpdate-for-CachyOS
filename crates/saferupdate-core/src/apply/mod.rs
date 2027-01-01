@@ -1011,9 +1011,6 @@ impl<'u> Run<'u> {
         sources: &mut Sources<'_>,
     ) -> Result<(Plan, Option<Box<Parts>>), Error> {
         let (plan, parts) = self.plan_what_starts(config, sources)?;
-        for why in &self.left_out {
-            self.report(Progress::Warning(why.clone()));
-        }
         lock(&self.shared).errors.append(&mut self.left_out);
         if parts.is_some() {
             tree::load_overlayfs();

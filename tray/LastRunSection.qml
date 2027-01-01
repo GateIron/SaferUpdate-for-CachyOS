@@ -4,41 +4,20 @@
 import QtQuick
 import QtQuick.Controls as QQC2
 import QtQuick.Layouts
-import org.kde.coreaddons as KCoreAddons
 import org.kde.ki18n
 import org.kde.kirigami as Kirigami
 
-// The last update in numbers, each a link to its list.
+// What the last update did, in numbers, each a link to its list.
 ColumnLayout {
     id: section
 
     required property LastRun lastRun
-    required property Status status
-    required property Session session
+    // After it had installed some of it.
+    readonly property bool stopped: lastRun.outcome === LastRun.Failed || lastRun.outcome === LastRun.Cancelled
     readonly property int coreCount: lastRun.delayed.count + lastRun.reported.count
 
     // A title and PackageListDialog's sections.
     signal listRequested(string title, list<var> sections)
-
-    function headline(): string {
-        switch (lastRun.outcome) {
-        case LastRun.Installed:
-            return lastRun.installed.count === 0 && lastRun.removals.count > 0 ? KI18n.i18nc("@title", "Removed")
-                                                                               : KI18n.i18nc("@title", "Update Installed");
-        case LastRun.Cancelled:
-            return KI18n.i18nc("@title", "Update Cancelled");
-        case LastRun.Refused:
-            return KI18n.i18nc("@title", "Update Refused");
-        case LastRun.Failed:
-            return KI18n.i18nc("@title", "Update Failed");
-        case LastRun.Finished:
-            return KI18n.i18nc("@title", "Interrupted Update Finished");
-        case LastRun.Interrupted:
-            return KI18n.i18nc("@title", "Interrupted Update, Nothing Changed");
-        default:
-            return lastRun.held.count > 0 ? KI18n.i18nc("@title", "Nothing Installed") : KI18n.i18nc("@title", "Up to Date");
-        }
-    }
 
     function sentence(): string {
         const installed = lastRun.installed.count;
@@ -106,8 +85,8 @@ ColumnLayout {
     Kirigami.Heading {
         objectName: "lastRunHeading"
         Layout.fillWidth: true
-        text: KI18n.i18nc("@title %1 is when the update ran, %2 how it ended", "%1: %2",
-                          KCoreAddons.Format.formatRelativeDateTime(section.lastRun.started, Locale.ShortFormat), section.headline())
+        text: section.stopped ? KI18n.i18nc("@title %1 is when, such as 2027/01/01 at 03:05 AM", "Last update stopped on %1:", section.lastRun.when)
+                              : KI18n.i18nc("@title %1 is when, such as 2027/01/01 at 03:05 AM", "Last update completed on %1:", section.lastRun.when)
         wrapMode: Text.Wrap
     }
     QQC2.Label {
@@ -121,41 +100,6 @@ ColumnLayout {
 
         HoverHandler {
             cursorShape: parent.hoveredLink !== "" ? Qt.PointingHandCursor : Qt.ArrowCursor
-        }
-    }
-    Kirigami.InlineMessage {
-        objectName: "restartMessage"
-        Layout.fillWidth: true
-        visible: section.status.restartNeeded && !section.lastRun.failedBeforeRestart
-        type: Kirigami.MessageType.Information
-        text: KI18n.i18nc("@info", "Restart the computer to finish installing the updates.")
-        actions: Kirigami.Action {
-            // Plasma's own word for it, in Plasma's translation.
-            text: KI18n.i18nd("plasma_shell_org.kde.plasma.desktop", "&Restart")
-            icon.name: "system-reboot-update"
-            onTriggered: section.session.restart()
-        }
-    }
-    Kirigami.InlineMessage {
-        objectName: "runErrors"
-        Layout.fillWidth: true
-        visible: section.lastRun.errors.length > 0
-        type: {
-            switch (section.lastRun.outcome) {
-            case LastRun.Cancelled:
-            case LastRun.Finished:
-            case LastRun.Interrupted:
-                return Kirigami.MessageType.Information;
-            default:
-                return Kirigami.MessageType.Error;
-            }
-        }
-        text: section.lastRun.errors.join("\n")
-        // The message's own close button would leave it hidden for the next run.
-        actions: Kirigami.Action {
-            text: KI18n.i18nc("@action:button", "Dismiss")
-            icon.name: "dialog-close"
-            onTriggered: section.lastRun.dismissErrors()
         }
     }
 }

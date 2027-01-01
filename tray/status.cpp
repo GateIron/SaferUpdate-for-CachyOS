@@ -129,4 +129,15 @@ bool Status::restartNeeded() const
     return m_client->restartNeeded();
 }
 
+QStringList Status::problems() const
+{
+    QStringList problems = m_lastRun->errors();
+    if (m_plan->created() >= m_lastRun->finished()) {
+        problems.removeIf([this](const QString &problem) {
+            return m_plan->asksAbout(problem);
+        });
+    }
+    return problems;
+}
+
 #include "moc_status.cpp"

@@ -165,6 +165,9 @@ mod client {
         /// Something a person should know that does not stop the operation.
         #[zbus(signal)]
         fn warning(&self, message: &str) -> zbus::Result<()>;
+
+        #[zbus(signal)]
+        fn noted(&self, message: &str) -> zbus::Result<()>;
     }
 }
 

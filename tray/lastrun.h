@@ -21,6 +21,8 @@ class LastRun : public QObject
     Q_PROPERTY(Outcome outcome READ outcome NOTIFY changed)
     Q_PROPERTY(QDateTime started READ started NOTIFY changed)
     Q_PROPERTY(QDateTime finished READ finished NOTIFY changed)
+    // When it finished, for a person to read.
+    Q_PROPERTY(QString when READ when NOTIFY changed)
     Q_PROPERTY(PackageList *installed READ installed CONSTANT)
     Q_PROPERTY(PackageList *held READ held CONSTANT)
     Q_PROPERTY(PackageList *delayed READ delayed CONSTANT)
@@ -29,8 +31,6 @@ class LastRun : public QObject
     // The builds from the AUR it installed, each with the file of what
     // changed in it, for a person to review.
     Q_PROPERTY(PackageList *reviews READ reviews CONSTANT)
-    // Why it stopped, was refused or failed, for a person to read, until dismissed.
-    Q_PROPERTY(QStringList errors READ errors NOTIFY changed)
     Q_PROPERTY(bool failedBeforeRestart READ failedBeforeRestart NOTIFY changed)
 
 public:
@@ -51,6 +51,7 @@ public:
     Outcome outcome() const;
     QDateTime started() const;
     QDateTime finished() const;
+    QString when() const;
     // Whether what it installed takes effect only once the computer restarts.
     bool restart() const;
     PackageList *installed() const;
@@ -59,6 +60,8 @@ public:
     PackageList *reported() const;
     PackageList *removals() const;
     PackageList *reviews() const;
+    // Why it stopped, was refused or failed, for a person to read, until
+    // dismissed: the newest on each package or hook.
     QStringList errors() const;
     // Whether what failed may be what the next start needs, until dismissed.
     bool failedBeforeRestart() const;

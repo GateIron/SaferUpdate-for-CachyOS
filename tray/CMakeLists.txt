@@ -19,6 +19,7 @@ ecm_target_qml_sources(SaferUpdateTray SOURCES
     ConflictMessage.qml
     CountdownSection.qml
     ProgressSection.qml
+    ProblemMessage.qml
     LastRunSection.qml
     ChoiceSection.qml
     InstallBar.qml
@@ -45,6 +46,7 @@ target_sources(SaferUpdateTray PRIVATE
     runprogress.cpp
     serviceclient.cpp
     session.cpp
+    stamp.cpp
     status.cpp
     updatechoice.cpp
     ${interface_sources}

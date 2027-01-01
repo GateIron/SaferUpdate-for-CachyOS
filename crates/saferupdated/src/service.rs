@@ -615,6 +615,9 @@ impl Service {
 
     #[zbus(signal)]
     async fn warning(emitter: &SignalEmitter<'_>, message: &str) -> zbus::Result<()>;
+
+    #[zbus(signal)]
+    async fn noted(emitter: &SignalEmitter<'_>, message: &str) -> zbus::Result<()>;
 }
 
 impl Service {
@@ -1265,6 +1268,10 @@ async fn emit(emitter: &SignalEmitter<'_>, progress: Progress) -> zbus::Result<(
             Service::package_progress(emitter, &name, count(done), count(total)).await
         }
         Progress::Warning(message) => Service::warning(emitter, &message).await,
+        Progress::Noted(message) => {
+            eprintln!("{message}");
+            Service::noted(emitter, &message).await
+        }
         _ => Ok(()),
     }
 }

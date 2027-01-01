@@ -20,6 +20,8 @@ class Plan : public QObject
 
     Q_PROPERTY(bool valid READ valid NOTIFY changed)
     Q_PROPERTY(QDateTime created READ created NOTIFY changed)
+    // When it was made, for a person to read.
+    Q_PROPERTY(QString when READ when NOTIFY changed)
     Q_PROPERTY(UpdateChoice *updates READ updates CONSTANT)
     Q_PROPERTY(PackageList *removals READ removals CONSTANT)
     Q_PROPERTY(QStringList warnings READ warnings NOTIFY changed)
@@ -40,11 +42,15 @@ public:
     // not.
     bool complete() const;
     QDateTime created() const;
+    QString when() const;
     UpdateChoice *updates() const;
     PackageList *removals() const;
     QStringList warnings() const;
     QVariantList news() const;
     QVariantList conflicts() const;
+    // Whether `message` names a package of which only one can stay, those of
+    // the conflicts a person skipped included.
+    bool asksAbout(const QString &message) const;
 
     // The updates that a choice of a conflict installs and the package it
     // removes, as ServiceClient::install takes them.

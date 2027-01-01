@@ -182,7 +182,7 @@ impl Handle {
                 let error = shared.about_subject(message);
                 shared.errors.push(error);
             } else if level.contains(LogLevel::WARNING) {
-                shared.reporter.send(Progress::Warning(message));
+                shared.reporter.send(Progress::Noted(message));
             }
         });
         Ok(Self {

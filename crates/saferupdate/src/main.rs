@@ -536,6 +536,14 @@ fn operating(service: &SaferUpdate<'static>) -> Result<()> {
             }
         }
     });
+    let mut remarks = service.receive_noted()?;
+    thread::spawn(move || {
+        for signal in &mut remarks {
+            if let Ok(args) = signal.args() {
+                eprintln!("{}", args.message);
+            }
+        }
+    });
     let mut warnings = service.receive_warning()?;
     thread::spawn(move || {
         for signal in &mut warnings {

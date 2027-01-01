@@ -164,7 +164,7 @@ TestCase {
         waitForLastRun("nothing.last-run.json");
         compare(backend.status.kind, Status.UpToDate);
         verify(item("upToDate").visible);
-        verify(item("checked").text.startsWith("Checked "), item("checked").text);
+        verify(/^Checked on \d{4}\/\d\d\/\d\d at \d\d:\d\d [AP]M$/.test(item("checked").text), item("checked").text);
         verify(!item("lastRun").visible, "a run that found nothing says no more than the plan");
         verify(!item("choices").visible);
         verify(!item("installBar").visible);
@@ -519,7 +519,7 @@ TestCase {
         item("copyAction").trigger();
         const text = pasted();
         verify(/^SaferUpdate \d+\.\d+\.\d+\n/.test(text), text);
-        const inOrder = ["Update Installed", "Installed 27 updates.", "Checked ", "Ready to Install (6 of 6 selected)\n  example-tool  1.3-2 → 1.4-1\n      From the AUR.",
+        const inOrder = ["Last update completed on ", "Installed 27 updates.", "Checked ", "Ready to Install (6 of 6 selected)\n  example-tool  1.3-2 → 1.4-1\n      From the AUR.",
             "Core Components Held for Safety Validation (4 of 6 selected)\n  kwin  6.8.4-1 → 6.8.5-1  976.6 KiB\n      Held as dependent on qt6-base.",
             "AUR Updates Held for Malware Risk (0 of 3 selected", "Blocked (4 updates)", "reports of system-breaking failure, issues #1199",
             "An unrecognized setting in /etc/saferupdate.conf is ignored", "Also selected, because it is needed: qt6."];
@@ -602,6 +602,8 @@ TestCase {
         waitForPlan("ready.plan.json");
         waitForPlan("conflicts.plan.json");
         tryCompare(item("conflicts"), "count", 3);
+        waitForLastRun("failed.last-run.json");
+        verify(!item("runErrors").visible, "it is about mesa, and a decision was made about that");
     }
 
     function test_whatRemovesAPackageIsSelectedByHand() {
@@ -679,7 +681,7 @@ TestCase {
         const sentence = item("lastRunSentence");
         verify(/^Installed <a href="installed">27 updates<\/a>\. Held <a href="held">11 updates<\/a> that depend on <a href="core">1 core component<\/a> that was still being validated at that time\.$/.test(sentence.text),
                sentence.text);
-        verify(item("lastRunHeading").text.endsWith("Update Installed"), item("lastRunHeading").text);
+        verify(/^Last update completed on \d{4}\/\d\d\/\d\d at \d\d:\d\d [AP]M:$/.test(item("lastRunHeading").text), item("lastRunHeading").text);
 
         const dialog = item("listDialog");
         const expected = [["installed", backend.lastRun.installed, 27], ["held", backend.lastRun.held, 11], ["core", backend.lastRun.delayed, 1]];
@@ -810,9 +812,10 @@ TestCase {
         waitForLastRun("failed.last-run.json");
         compare(backend.status.kind, Status.Problem);
         compare(backend.status.summary, "The last update failed");
-        verify(item("lastRunHeading").text.endsWith("Update Failed"));
+        verify(item("lastRunHeading").text.startsWith("Last update stopped on "));
         const errors = item("runErrors");
         verify(errors.visible);
+        verify(/^The update on .* failed:\n/.test(errors.text), errors.text);
         verify(errors.text.indexOf("mesa could not be updated") >= 0, errors.text);
     }
 
@@ -860,23 +863,25 @@ TestCase {
         waitForLastRun("refused.last-run.json");
         compare(backend.status.kind, Status.Problem);
         compare(backend.status.summary, "The last update was refused");
-        verify(item("lastRunHeading").text.endsWith("Update Refused"));
+        verify(!item("lastRun").visible, "it did nothing to show");
         verify(item("runErrors").text.indexOf("battery") >= 0);
         mock.setLastRun("cancelled.last-run.json");
-        tryVerify(() => item("lastRunHeading").text.endsWith("Update Cancelled"));
+        tryCompare(item("runErrors"), "visible", false);
+        verify(!item("lastRun").visible);
         compare(backend.status.kind, Status.UpToDate);
     }
 
     function test_cutShort() {
         waitForLastRun("finished.last-run.json");
         compare(backend.status.kind, Status.UpToDate);
-        verify(item("lastRunHeading").text.endsWith("Interrupted Update Finished"));
+        verify(item("lastRunHeading").text.startsWith("Last update completed on "));
         const errors = item("runErrors");
         verify(errors.visible);
         compare(errors.type, Kirigami.MessageType.Information);
         verify(errors.text.indexOf("It was finished at this start") >= 0, errors.text);
         mock.setLastRun("interrupted.last-run.json");
-        tryVerify(() => item("lastRunHeading").text.endsWith("Interrupted Update, Nothing Changed"));
+        tryCompare(item("lastRun"), "visible", false);
+        verify(errors.visible);
         compare(errors.type, Kirigami.MessageType.Information);
     }
 

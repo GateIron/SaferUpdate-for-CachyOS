@@ -7,7 +7,6 @@ import QtQuick
 import QtQuick.Controls as QQC2
 import QtQuick.Layouts
 import QtQuick.Templates as T
-import org.kde.coreaddons as KCoreAddons
 import org.kde.ki18n
 import org.kde.kirigami as Kirigami
 
@@ -213,6 +212,76 @@ Kirigami.ScrollablePage {
 
         spacing: Kirigami.Units.gridUnit
 
+        CountdownSection {
+            objectName: "countdown"
+            Layout.fillWidth: true
+            visible: page.countingDown
+            client: page.client
+        }
+        ProgressSection {
+            objectName: "progress"
+            Layout.fillWidth: true
+            visible: !page.idle && !page.countingDown
+            client: page.client
+            progress: page.backend.progress
+        }
+
+        Kirigami.PlaceholderMessage {
+            objectName: "notChecked"
+            Layout.fillWidth: true
+            visible: page.idle && !page.plan.valid && !page.backend.lastRun.valid
+            icon.name: "update-none"
+            text: KI18n.i18nc("@info:placeholder", "Not Checked for Updates Yet")
+        }
+        LastRunSection {
+            objectName: "lastRun"
+            Layout.fillWidth: true
+            visible: page.idle && lastRun.installed.count + lastRun.removals.count > 0
+            lastRun: page.backend.lastRun
+            onListRequested: (title, sections) => listDialog.show(title, sections)
+        }
+        Kirigami.InlineMessage {
+            objectName: "restartMessage"
+            Layout.fillWidth: true
+            visible: page.idle && page.backend.status.restartNeeded && !page.backend.lastRun.failedBeforeRestart
+            type: Kirigami.MessageType.Information
+            text: KI18n.i18nc("@info", "Restart the computer to finish installing the updates.")
+            actions: Kirigami.Action {
+                // Plasma's own word for it, in Plasma's translation.
+                text: KI18n.i18nd("plasma_shell_org.kde.plasma.desktop", "&Restart")
+                icon.name: "system-reboot-update"
+                onTriggered: page.backend.session.restart()
+            }
+        }
+        Kirigami.InlineMessage {
+            objectName: "outdatedMessage"
+            Layout.fillWidth: true
+            // A restart of the computer restarts these too.
+            visible: page.idle && page.running.outdated !== "" && !page.backend.status.restartNeeded
+            type: Kirigami.MessageType.Information
+            text: KI18n.i18nc("@info %1 is a list, such as Firefox, Kate, and your desktop",
+                              "Some updated programs are running. To complete their updates, restart: %1.", page.running.outdated)
+            actions: Kirigami.Action {
+                visible: page.running.desktopOutdated
+                text: KI18n.i18nc("@action:button", "Restart the Computer")
+                icon.name: "system-reboot-update"
+                onTriggered: page.backend.session.restart()
+            }
+        }
+        QQC2.Label {
+            objectName: "checked"
+            Layout.fillWidth: true
+            visible: page.idle && page.plan.valid
+            text: KI18n.i18nc("@info %1 is when, such as 2027/01/01 at 03:05 AM", "Checked on %1", page.plan.when)
+            wrapMode: Text.Wrap
+        }
+        ProblemMessage {
+            objectName: "runErrors"
+            Layout.fillWidth: true
+            visible: page.idle && problems.length > 0
+            lastRun: page.backend.lastRun
+            problems: page.backend.status.problems
+        }
         Kirigami.InlineMessage {
             objectName: "serviceWarnings"
             Layout.fillWidth: true
@@ -257,60 +326,6 @@ Kirigami.ScrollablePage {
                 onChosen: choice => page.client.install(page.plan.pickedFor(choice))
                 onSkipped: page.plan.skip(modelData)
             }
-        }
-        CountdownSection {
-            objectName: "countdown"
-            Layout.fillWidth: true
-            visible: page.countingDown
-            client: page.client
-        }
-        ProgressSection {
-            objectName: "progress"
-            Layout.fillWidth: true
-            visible: !page.idle && !page.countingDown
-            client: page.client
-            progress: page.backend.progress
-        }
-
-        Kirigami.PlaceholderMessage {
-            objectName: "notChecked"
-            Layout.fillWidth: true
-            visible: page.idle && !page.plan.valid && !page.backend.lastRun.valid
-            icon.name: "update-none"
-            text: KI18n.i18nc("@info:placeholder", "Not Checked for Updates Yet")
-        }
-        LastRunSection {
-            objectName: "lastRun"
-            Layout.fillWidth: true
-            // A run that found nothing to install says no more than the plan.
-            visible: page.idle && page.backend.lastRun.valid
-                     && !(page.plan.valid && page.backend.lastRun.outcome === LastRun.NothingToInstall)
-            lastRun: page.backend.lastRun
-            status: page.backend.status
-            session: page.backend.session
-            onListRequested: (title, sections) => listDialog.show(title, sections)
-        }
-        Kirigami.InlineMessage {
-            objectName: "outdatedMessage"
-            Layout.fillWidth: true
-            // A restart of the computer restarts these too.
-            visible: page.idle && page.running.outdated !== "" && !page.backend.status.restartNeeded
-            type: Kirigami.MessageType.Information
-            text: KI18n.i18nc("@info %1 is a list, such as Firefox, Kate, and your desktop",
-                              "Some updated programs are running. To complete their updates, restart: %1.", page.running.outdated)
-            actions: Kirigami.Action {
-                visible: page.running.desktopOutdated
-                text: KI18n.i18nc("@action:button", "Restart the Computer")
-                icon.name: "system-reboot-update"
-                onTriggered: page.backend.session.restart()
-            }
-        }
-        QQC2.Label {
-            objectName: "checked"
-            Layout.fillWidth: true
-            visible: page.idle && page.plan.valid
-            text: KI18n.i18nc("@info %1 is when, such as today at 3:00 AM", "Checked %1", KCoreAddons.Format.formatRelativeDateTime(page.plan.created, Locale.ShortFormat))
-            wrapMode: Text.Wrap
         }
         Kirigami.Heading {
             objectName: "upToDate"

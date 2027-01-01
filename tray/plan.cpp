@@ -4,6 +4,7 @@
 #include "plan.h"
 
 #include "holds.h"
+#include "stamp.h"
 
 #include <KLocalizedString>
 
@@ -11,6 +12,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLocale>
+#include <QRegularExpression>
 #include <QSettings>
 #include <QStandardPaths>
 
@@ -189,6 +191,11 @@ QDateTime Plan::created() const
     return m_created;
 }
 
+QString Plan::when() const
+{
+    return stamp(m_created);
+}
+
 UpdateChoice *Plan::updates() const
 {
     return m_updates;
@@ -207,6 +214,16 @@ QStringList Plan::warnings() const
 QVariantList Plan::news() const
 {
     return m_news;
+}
+
+bool Plan::asksAbout(const QString &message) const
+{
+    static const QRegularExpression notInNames(uR"([^\w@.+-]+)"_s);
+    const QStringList words = message.split(notInNames, Qt::SkipEmptyParts);
+    return std::ranges::any_of(m_conflicts, [&words](const QVariant &conflict) {
+        const QVariantMap packages = conflict.toMap();
+        return words.contains(packages.value(u"package"_s).toString()) || words.contains(packages.value(u"with"_s).toString());
+    });
 }
 
 QVariantList Plan::conflicts() const

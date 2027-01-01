@@ -4,6 +4,7 @@
 #include "lastrun.h"
 
 #include "holds.h"
+#include "stamp.h"
 
 #include <KConfigGroup>
 #include <KLocalizedString>
@@ -15,6 +16,8 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 
+#include <algorithm>
+#include <iterator>
 #include <optional>
 
 using namespace Qt::StringLiterals;
@@ -43,6 +46,22 @@ std::optional<LastRun::Outcome> outcomeFrom(const QString &outcome)
 QDateTime time(const QJsonObject &record, QStringView field)
 {
     return QDateTime::fromSecsSinceEpoch(record.value(field).toInteger());
+}
+
+// Those of `older` on what no error of `newer` is about, as the service names
+// it first, before a colon.
+QStringList notIn(const QStringList &newer, const QStringList &older)
+{
+    const auto subject = [](const QString &error) {
+        return error.section(u": "_s, 0, 0);
+    };
+    QStringList left;
+    std::ranges::copy_if(older, std::back_inserter(left), [&](const QString &error) {
+        return std::ranges::none_of(newer, [&](const QString &other) {
+            return subject(other) == subject(error);
+        });
+    });
+    return left;
 }
 
 KConfigGroup errorsState()
@@ -80,6 +99,11 @@ QDateTime LastRun::started() const
 QDateTime LastRun::finished() const
 {
     return m_finished;
+}
+
+QString LastRun::when() const
+{
+    return stamp(m_finished);
 }
 
 bool LastRun::restart() const
@@ -195,13 +219,15 @@ void LastRun::load(const QString &json)
     m_errors = m_valid && !m_dismissed ? record.value(u"errors").toVariant().toStringList() : QStringList();
     m_earlier = false;
     if (m_valid) {
-        for (const QJsonValue &value : record.value(u"earlier").toArray()) {
+        // From the newest, whose word on a package or a hook replaces those before.
+        const QJsonArray earlier = record.value(u"earlier").toArray();
+        for (qsizetype at = earlier.size(); at-- > 0;) {
+            const QJsonValue value = earlier.at(at);
             if (value[u"started"].toInteger() > dismissed) {
                 m_earlier = true;
-                m_errors << value[u"errors"].toVariant().toStringList();
+                m_errors << notIn(m_errors, value[u"errors"].toVariant().toStringList());
             }
         }
-        m_errors.removeDuplicates();
     }
     m_installed->setPackages(installed);
     m_held->setPackages(holds.all);

@@ -3,7 +3,6 @@
 
 #include "holds.h"
 
-#include <KFormat>
 #include <KLocalizedString>
 
 #include <QJsonArray>
@@ -39,11 +38,6 @@ QString text(const QJsonObject &reason, QStringView field)
 QString link(const QString &address, const QString &label)
 {
     return u"<a href=\"%1\">%2</a>"_s.arg(address.toHtmlEscaped(), label);
-}
-
-QString when(const QJsonValue &seconds)
-{
-    return KFormat().formatRelativeDateTime(QDateTime::fromSecsSinceEpoch(seconds.toInteger()), QLocale::ShortFormat);
 }
 
 QString list(const QJsonValue &values)
@@ -319,9 +313,9 @@ QString Holds::describe(const QString &name, const QJsonObject &reason, bool awa
                       reports);
     }
     if (kind == u"unchecked_boot_build") {
-        const QJsonValue readable = reason.value(u"readable_from");
-        const QString again =
-            readable.isDouble() ? i18nc("@info %1 is a date", "Trying again %1.", when(readable)) : i18nc("@info", "Trying again at the next check.");
+        const QString again = reason.value(u"readable_from").isDouble()
+            ? i18nc("@info %1 is a date and time", "Trying again %1.", endTime(reason, u"readable_from"))
+            : i18nc("@info", "Trying again at the next check.");
         return note(bootPart(name), note(i18nc("@info why a package waits", "Held because we could not check it for problem reports."), again));
     }
     if (kind == u"new_series") {

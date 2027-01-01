@@ -29,8 +29,10 @@ pub enum Progress {
         /// How many it changes.
         total: usize,
     },
-    /// Something that did not stop the run.
+    /// Something a person should know that did not stop the run.
     Warning(String),
+    /// What libalpm remarks on as it works, such as each update it leaves out.
+    Noted(String),
 }
 
 /// A step of a run.

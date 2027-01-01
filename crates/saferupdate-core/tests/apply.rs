@@ -1304,11 +1304,9 @@ fn the_record_says_why_an_update_picked_was_left_out() {
         reasons: Vec::new(),
         provider: None,
     });
-    let (sender, progress) = mpsc::channel();
     let rules = Rules::default();
 
     let record = update(&sandbox, &rules)
-        .with_progress(sender)
         .with_picks(picks.to_vec())
         .run(Recorded::new().sources());
 
@@ -1317,11 +1315,6 @@ fn the_record_says_why_an_update_picked_was_left_out() {
         panic!("one was left out: {record:#?}");
     };
     assert!(why.starts_with("tool 2-1 was left out: "), "{why}");
-    assert!(
-        progress
-            .iter()
-            .any(|event| matches!(event, Progress::Warning(told) if told == *why))
-    );
 }
 
 const ITSELF: &str = "https://github.com/GateIron/SaferUpdate-for-CachyOS/releases/latest/download/saferupdate.pkg.tar.zst";

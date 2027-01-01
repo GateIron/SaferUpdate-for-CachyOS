@@ -247,5 +247,10 @@ Cancel. Both changes come with PropertiesChanged.
     <signal name="Warning">
       <arg name="message" type="s"/>
     </signal>
+    <!-- What pacman's library remarks on as it works, such as each update it
+         leaves out. -->
+    <signal name="Noted">
+      <arg name="message" type="s"/>
+    </signal>
   </interface>
 </node>

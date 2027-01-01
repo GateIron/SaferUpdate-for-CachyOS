@@ -56,6 +56,13 @@ impl Settings {
     }
 }
 
+/// How the scheduled update ended, as its caller is told.
+enum Scheduled {
+    /// Without starting.
+    NotRun(&'static str),
+    Ran(&'static str),
+}
+
 pub struct Service {
     settings: Arc<Settings>,
     lifetime: Lifetime,
@@ -196,10 +203,11 @@ impl Service {
             .scheduled(&operation, connection, &emitter, rules)
             .await;
         self.end(operation, &emitter).await;
-        if !matches!(outcome, Ok("nothing_to_install" | "postponed")) {
+        // One that ran may leave what it was to build waiting.
+        if !matches!(outcome, Ok(Scheduled::NotRun(_))) {
             self.check_again(&emitter).await;
         }
-        outcome.map(str::to_owned)
+        outcome.map(|(Scheduled::NotRun(how) | Scheduled::Ran(how))| how.to_owned())
     }
 
     async fn rank_mirrors(
@@ -836,10 +844,10 @@ impl Service {
         connection: &Connection,
         emitter: &SignalEmitter<'_>,
         rules: Rules,
-    ) -> Result<&'static str, Error> {
+    ) -> Result<Scheduled, Error> {
         let plan = self.make_plan(operation, emitter, rules.clone()).await?;
         if !plan.installs_anything() {
-            return Ok("nothing_to_install");
+            return Ok(Scheduled::NotRun("nothing_to_install"));
         }
         // Should logind not answer, a countdown nobody sees costs only its
         // seconds, while an update nobody could postpone costs more.
@@ -858,19 +866,19 @@ impl Service {
             .await;
             match ended {
                 None => {}
-                Some(Ending::Postponed) => return Ok("postponed"),
+                Some(Ending::Postponed) => return Ok(Scheduled::NotRun("postponed")),
                 Some(Ending::Cancelled) => return Err(Error::Cancelled),
             }
         }
         self.moved_on(operation, State::Updating, emitter).await;
-        Ok(
+        Ok(Scheduled::Ran(
             match self.run(operation, emitter, rules, |update| update).await? {
                 Outcome::Installed => "updated",
                 Outcome::Finished => "finished",
                 Outcome::Interrupted => "interrupted",
                 _ => "nothing_to_install",
             },
-        )
+        ))
     }
 
     /// Runs `work` on a thread of its own, with an update by `rules` that

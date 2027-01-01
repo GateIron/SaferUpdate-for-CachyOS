@@ -162,8 +162,8 @@ planned.
   installed.
 - **Kernel modules:** a package with a ready-built module is built again for a
   new kernel, and the two install together, after the rest. If it cannot be
-  built, the kernel waits, and a build that failed is tried again after 20
-  hours. To install the kernel without it, check the kernel in the window. A
+  built, the kernel waits, and the build is tried again the next day, then once
+  a week. To install the kernel without it, check the kernel in the window. A
   module that an installed kernel lacks is built at the next update. A build
   that reads the kernel's version from `uname -r` finds the old one.
 - **Dependencies:** what no repository has comes from the AUR, at most 50 new

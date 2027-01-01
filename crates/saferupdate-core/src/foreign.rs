@@ -38,11 +38,6 @@ struct Dropped<'o> {
     file: String,
 }
 
-/// How long a build for a kernel that failed is not tried again, in seconds:
-/// what it could not download may be there the next day, when a daily update
-/// may start a little sooner than this one did.
-const RETRY: i64 = 20 * 3_600;
-
 /// How long a package from the AUR waits after it changes hands, or as new to
 /// the machine, and how long after that each new build of it waits too.
 struct Trust {
@@ -191,7 +186,7 @@ pub(crate) fn updates(
                     &local.maintainers.packages[&kept.name],
                     answer,
                     rebuild,
-                    now,
+                    &trust,
                 )
             });
             if let Some(reason) = local.unbuildable.clone().or(vetting).or(failed) {
@@ -203,6 +198,7 @@ pub(crate) fn updates(
             found.updates.push(update(rules, answer, change, rebuild));
         }
     }
+    found.bar_failing_bases();
     // Each package vetted is now recorded as waiting from now, so that the
     // record written after this plan is whole again.
     local.maintainers.lost = false;
@@ -219,6 +215,26 @@ impl Found {
                 waits_for: kept.name.clone(),
             };
             self.kernels.entry(kernel.to_owned()).or_insert(reason);
+        }
+    }
+
+    /// Has the updates built with one whose build failed wait as it does: the
+    /// same build makes them all.
+    fn bar_failing_bases(&mut self) {
+        let failing: Vec<(String, HoldReason)> = self
+            .updates
+            .iter()
+            .filter_map(|update| {
+                let reason = self.barred.get(&update.name)?;
+                matches!(reason, HoldReason::BuildFailed { .. })
+                    .then(|| (update.base.clone(), reason.clone()))
+            })
+            .collect();
+        for (base, reason) in &failing {
+            for update in self.updates.iter().filter(|update| update.base == *base) {
+                let barred = self.barred.entry(update.name.clone());
+                barred.or_insert_with(|| reason.clone());
+            }
         }
     }
 }
@@ -244,13 +260,18 @@ fn untried(
     !tried
 }
 
-/// Why the AUR's `answer` is not built again for `rebuild` `now`, when the
-/// last build of the same for the same kernel, as `seen`, failed.
-fn failed(seen: &Seen, answer: &AurPackage, rebuild: &Rebuild, now: i64) -> Option<HoldReason> {
+/// Why the AUR's `answer` is not built again for `rebuild` now, when the last
+/// build of the same for the same kernel, as `seen`, failed.
+fn failed(
+    seen: &Seen,
+    answer: &AurPackage,
+    rebuild: &Rebuild,
+    trust: &Trust,
+) -> Option<HoldReason> {
     let failed = seen.failed.as_ref()?;
-    let again = failed.at.min(now).saturating_add(RETRY);
+    let again = failed.again(trust.now);
     let same = failed.version == answer.version && failed.cause == rebuild.cause();
-    (same && now < again).then_some(HoldReason::BuildFailed { again })
+    (same && trust.now < again).then_some(HoldReason::BuildFailed { again })
 }
 
 /// The foreign packages `pending` keeps that update from the AUR: all but
@@ -759,7 +780,7 @@ impl<'p, M: PackageManager> Checks<'p, M> {
     }
 
     fn modules(&self, kept: &Kept) -> Vec<Rebuild> {
-        if !kept.modules {
+        if kept.modules.is_empty() {
             return Vec::new();
         }
         let files = self.manager.files(&kept.name);

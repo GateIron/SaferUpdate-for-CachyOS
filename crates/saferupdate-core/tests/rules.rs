@@ -2418,6 +2418,13 @@ fn no_older_build_leaves_a_module_that_may_not_load() {
             .module("7.3.8-1-linux"),
     );
     let (without_module, _) = arch_machine(pkg("firmware", "1-1"));
+    let (from_the_aur, _) = arch_machine(pkg("r8168", "1-1").module("7.3.8-1-linux"));
+    // Neither has a module for the kernel that waits.
+    let for_others = without_module.clone().installed([
+        pkg("linux-lts", "6.18.3-1").kernel(),
+        pkg("r8168-lts", "1-1").module("6.18.3-1-linux-lts"),
+        pkg("linux-mainline", "7.5.0-1").kernel(),
+    ]);
 
     let (plan, worth_keeping) = settle(&machine, &kept);
 
@@ -2427,10 +2434,21 @@ fn no_older_build_leaves_a_module_that_may_not_load() {
         builds.into_iter().map(|kept| kept.build.name).collect()
     };
     assert_eq!(names(worth_keeping), ["nvidia-utils"]);
-    assert_eq!(
-        archived_versions(&settle(&without_module, &kept).0),
-        [("nvidia-utils", "621-1"), ("linux", "7.4.1-1")]
-    );
+    let of_kernel = |machine| {
+        let (plan, _) = settle(machine, &kept);
+        let builds = archived_versions(&plan).into_iter();
+        let kernel = builds.filter(|(name, _)| *name == "linux");
+        kernel
+            .map(|(_, version)| version.to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(of_kernel(&from_the_aur), [""; 0]);
+    for machine in [without_module, for_others] {
+        assert_eq!(
+            archived_versions(&settle(&machine, &kept).0),
+            [("nvidia-utils", "621-1"), ("linux", "7.4.1-1")]
+        );
+    }
 }
 
 /// Arch's kernel, its graphics module and the driver, each with a new build

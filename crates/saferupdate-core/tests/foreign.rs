@@ -468,14 +468,16 @@ fn network_module() -> Pkg {
     pkg("r8168", "8.055-1").module("7.3-1-linux")
 }
 
-/// `network_module` as seen once its build for `cause` failed.
-fn failed_for(cause: &str, hours_ago: i64) -> Seen {
+/// `network_module` as seen once its build for `cause` has failed this many
+/// `times`, the last of them `hours_ago`.
+fn failed_for(cause: &str, times: u32, hours_ago: i64) -> Seen {
     let recorded = Recorded::new().in_aur("r8168", "8.055-1", &[], &[]);
     Seen {
         failed: Some(FailedBuild {
             version: "8.055-1".to_owned(),
             cause: cause.to_owned(),
             at: CREATED - hours_ago * 3_600,
+            times,
         }),
         ..Seen::of(&recorded.aur.packages[0], "8.055-1")
     }
@@ -504,9 +506,9 @@ fn a_module_is_built_again_with_the_kernel_it_is_for() {
 fn a_kernel_waits_for_a_module_not_built_again_unless_picked() {
     let rules = Rules::default();
     let in_aur = |needs| Recorded::new().in_aur("r8168", "8.055-1", needs, &[]);
-    let failed = |hours_ago: i64| {
+    let failed = |times, hours_ago: i64| {
         let mut local = Local::default();
-        let seen = failed_for("linux 7.4-1", hours_ago);
+        let seen = failed_for("linux 7.4-1", times, hours_ago);
         local.maintainers.packages.insert("r8168".to_owned(), seen);
         local
     };
@@ -525,8 +527,10 @@ fn a_kernel_waits_for_a_module_not_built_again_unless_picked() {
             in_aur(&["libnowhere"]),
             Local::default(),
         ),
-        (true, network_module(), in_aur(&[]), failed(3)),
-        (false, network_module(), in_aur(&[]), failed(24)),
+        (true, network_module(), in_aur(&[]), failed(1, 3)),
+        (false, network_module(), in_aur(&[]), failed(1, 24)),
+        (true, network_module(), in_aur(&[]), failed(2, 6 * 24)),
+        (false, network_module(), in_aur(&[]), failed(3, 7 * 24)),
         (false, with_dkms, Recorded::new(), Local::default()),
     ] {
         let machine = kernel_with(module);
@@ -580,7 +584,7 @@ fn a_module_an_installed_kernel_lacks_is_built_and_holds_no_kernel() {
     ] {
         let mut recorded = Recorded::new().in_aur("r8168", in_aur, &[], &[]);
         let mut local = Local::default();
-        let seen = failed_for(&format!("linux {offered}"), hours_ago);
+        let seen = failed_for(&format!("linux {offered}"), 1, hours_ago);
         local.maintainers.packages.insert("r8168".to_owned(), seen);
 
         let plan = machine(kernel, offered).plan_settled(&rules, &mut recorded, &mut local);
@@ -608,6 +612,26 @@ fn a_module_an_installed_kernel_lacks_is_built_and_holds_no_kernel() {
 
     let plan = machine("7.4-1", "7.5-1").plan_with(&rules, &mut Recorded::new());
     installs(&plan, "linux");
+
+    // The same build makes the tools. It is tried again on the next day, which
+    // began 20 minutes ago an hour east of UTC.
+    let machine = machine("7.4-1", "7.4-1").installed([pkg("r8168-tools", "8.054-1")]);
+    let by_the_day = rules
+        .clone()
+        .counting_days_in(jiff::tz::TimeZone::fixed(jiff::tz::offset(1)));
+    for (rules, builds) in [(rules, 0), (by_the_day, 2)] {
+        let mut recorded = Recorded::new()
+            .in_aur("r8168", "8.055-1", &[], &[])
+            .in_aur("r8168-tools", "8.055-1", &[], &[])
+            .based_on("r8168-tools", "r8168");
+        let mut local = Local::default();
+        let packages = &mut local.maintainers.packages;
+        packages.insert("r8168".to_owned(), failed_for("linux 7.4-1", 1, 3));
+
+        let plan = machine.plan_settled(&rules, &mut recorded, &mut local);
+
+        assert_eq!(plan.foreign_installs().count(), builds);
+    }
 }
 
 /// libfoo 2 installed, with nothing offered, and `app` from the AUR still

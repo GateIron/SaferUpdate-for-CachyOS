@@ -22,14 +22,14 @@ QString kind(const QJsonObject &reason)
 
 // The wait is over as this day begins, whatever the hour: the service counts
 // the same (Rules::counting_days_in).
-QDate endDay(const QJsonObject &reason)
+QDate endDay(const QJsonObject &reason, QStringView field = u"qualifies")
 {
-    return QDateTime::fromSecsSinceEpoch(reason.value(u"qualifies").toInteger()).date();
+    return QDateTime::fromSecsSinceEpoch(reason.value(field).toInteger()).date();
 }
 
-QString day(const QJsonObject &reason)
+QString day(const QJsonObject &reason, QStringView field = u"qualifies")
 {
-    return QLocale().toString(endDay(reason), QLocale::ShortFormat);
+    return QLocale().toString(endDay(reason, field), QLocale::ShortFormat);
 }
 
 // Escaped, for a sentence shown as rich text.
@@ -334,7 +334,7 @@ QString Holds::describe(const QString &name, const QJsonObject &reason, bool awa
     }
     if (kind == u"build_failed") {
         return note(i18nc("@info why a package waits", "Held because it could not be built for the new kernel."),
-                    i18nc("@info %1 is a date", "Trying again %1.", when(reason.value(u"again"))));
+                    i18nc("@info %1 is a date", "Trying again %1.", day(reason, u"again")));
     }
     if (kind == u"unread_news") {
         return i18nc("@info why a package waits; %1 is the title of a news item", "Held pending handling of manual steps from %1.", titled(reason));

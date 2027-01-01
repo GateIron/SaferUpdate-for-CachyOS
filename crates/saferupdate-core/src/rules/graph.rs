@@ -62,7 +62,7 @@ impl<'a> Graph<'a> {
         nodes.sort_by(|a, b| a.name().cmp(b.name()));
         let kept_modules = kept
             .iter()
-            .filter(|kept| kept.modules)
+            .filter(|kept| !kept.modules.is_empty())
             .map(|kept| (kept, Build::installed(&kept.build)))
             .collect();
         let kept: Vec<(&'a str, Build)> = kept
@@ -132,10 +132,12 @@ impl<'a> Graph<'a> {
         }
     }
 
-    /// Whether an installed package that no repository has gives a kernel a
-    /// module. It need not say which kernel it needs.
-    pub(super) fn has_foreign_module(&self) -> bool {
-        self.kept_modules.iter().any(|(module, _)| module.foreign)
+    /// Whether an installed package that no repository has gives `kernel` a
+    /// module. It need not say that it needs that kernel.
+    pub(super) fn has_foreign_module(&self, kernel: &str) -> bool {
+        self.kept_modules
+            .iter()
+            .any(|(module, _)| module.foreign && module.modules.contains(kernel))
     }
 
     /// The installed builds with modules of an installed kernel.

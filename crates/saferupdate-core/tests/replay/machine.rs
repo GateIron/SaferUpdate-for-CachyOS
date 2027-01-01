@@ -348,7 +348,7 @@ fn pending(packages: &[&Package], installed: &BTreeMap<&str, &Build>, at: Timest
                 name: package.name.clone(),
                 build: installed_build(current),
                 foreign: false,
-                modules: false,
+                modules: BTreeSet::new(),
             });
         } else {
             pending.offers.push(offer(package, offered, current));

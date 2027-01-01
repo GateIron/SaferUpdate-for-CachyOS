@@ -36,6 +36,9 @@ pub(super) struct Installing {
     pub(super) removes: Vec<Removal>,
     /// The sonames it takes as installed, as the plan did.
     pub(super) assumed: Vec<String>,
+    /// The packages the run added only to build the updates from the AUR.
+    #[serde(default)]
+    pub(super) build_only: BTreeSet<String>,
     /// Set when the commit finished and this record could not be removed.
     #[serde(default)]
     pub(super) done: bool,
@@ -217,6 +220,7 @@ impl Installing {
     pub(super) fn carry(&mut self, original: &Self) {
         self.started = original.started;
         self.removes.clone_from(&original.removes);
+        self.build_only.clone_from(&original.build_only);
         for add in &mut self.adds {
             if let Some(first) = original.adds.iter().find(|first| first.name == add.name) {
                 add.from.clone_from(&first.from);
@@ -329,6 +333,7 @@ fn whole(entry: &Path, name: &str, version: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{Add, Boot, FileId, Found, Installing, Lock, Process, Removal, Source};
+    use std::collections::BTreeSet;
     use std::fs;
     use std::path::Path;
 
@@ -364,6 +369,7 @@ mod tests {
                 because: None,
             }],
             assumed: Vec::new(),
+            build_only: BTreeSet::new(),
             done: false,
         }
     }

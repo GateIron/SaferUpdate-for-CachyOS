@@ -371,8 +371,20 @@ pub struct FailedBuild {
     /// What it was for, as [`Rebuild::cause`](crate::plan::Rebuild::cause)
     /// gives it.
     pub cause: String,
-    /// When, in seconds since the Unix epoch.
+    /// When the update in which it last did started, in seconds since the Unix
+    /// epoch.
     pub at: i64,
+    /// How many times in a row it has.
+    pub times: u32,
+}
+
+impl FailedBuild {
+    /// When it is tried again, as of `now`: the next day, as what it could not
+    /// download may be there by then, and after that each week.
+    pub(crate) fn again(&self, now: i64) -> i64 {
+        let days = if self.times < 2 { 1 } else { 7 };
+        self.at.min(now).saturating_add(days * 86_400)
+    }
 }
 
 /// Who maintains a package that waits, as first seen, and since when it

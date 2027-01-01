@@ -17,6 +17,7 @@ use alpm::{
     Progress as AlpmProgress, SigLevel, TransFlag,
 };
 use pacmanconf::Config;
+use std::collections::BTreeSet;
 use std::collections::HashSet;
 use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
@@ -603,6 +604,7 @@ impl Transaction<'_> {
         &self,
         dependencies: &[String],
         planned: &[plan::Removal],
+        build_only: BTreeSet<String>,
         started: u64,
     ) -> std::io::Result<Installing> {
         let local = self.localdb();
@@ -667,6 +669,7 @@ impl Transaction<'_> {
                 .iter()
                 .map(ToString::to_string)
                 .collect(),
+            build_only,
             done: false,
         })
     }

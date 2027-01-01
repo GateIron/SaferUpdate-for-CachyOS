@@ -457,10 +457,9 @@ impl<'a> Update<'a> {
     /// record, which it also keeps in [`Target::last_run`].
     #[must_use = "the record says how the run ended"]
     pub fn run(&self, sources: Sources<'_>) -> LastRun {
-        let started = now();
         let mut run = Run::new(self);
         let result = run.apply(sources);
-        let record = run.record(started, &result);
+        let record = run.record(&result);
         if let Err(error) = fs::create_dir_all(&self.target.state_dir)
             .and_then(|()| record.write(&self.target.last_run()))
         {
@@ -477,14 +476,13 @@ impl<'a> Update<'a> {
     /// was cut short, or one is going.
     #[must_use = "the record says what was finished"]
     pub fn finish(&self) -> Option<LastRun> {
-        let started = now();
         let mut run = Run::new(self);
         let result = match run.finish_alone() {
             Ok(None) | Err(Error::Refused(Refusal::Running)) => return None,
             Ok(Some(outcome)) => Ok(outcome),
             Err(error) => Err(error),
         };
-        let record = run.record(started, &result);
+        let record = run.record(&result);
         if let Err(error) = record.write(&self.target.last_run()) {
             self.reporter.send(Progress::Warning(format!(
                 "cannot keep the record in {}: {error}",
@@ -672,6 +670,8 @@ struct Run<'u> {
     picks: Option<&'u [Pick]>,
     shared: Arc<Mutex<Shared>>,
     plan: Option<Plan>,
+    /// When it did, in seconds since the Unix epoch.
+    started: u64,
     /// Where pacman's log was when the run started, and the log.
     log: Option<(PathBuf, u64)>,
     /// The package the running kernel came from.
@@ -706,6 +706,7 @@ impl<'u> Run<'u> {
             shared: Shared::new(update.reporter.clone()),
             plan: None,
             log: None,
+            started: now(),
             running_kernel: None,
             builder: Err(Missing::Account),
             stopped: BTreeMap::new(),
@@ -1061,7 +1062,8 @@ impl<'u> Run<'u> {
                 self.build_each(&mut builds, plan, &last, aur);
             }
         }
-        self.remove_build_only(config, plan, &builds.undone);
+        let names = build_only(plan, &builds.undone);
+        self.remove_build_only(config, names, |handle| handle.begin(TransFlag::NONE, plan));
         if self.cancel.is_requested() {
             return Err(Error::Cancelled);
         }
@@ -1114,10 +1116,11 @@ impl<'u> Run<'u> {
                     }));
                 }
                 Err(BuildError::Failed(error)) => {
-                    if !self.cancel.is_requested() {
-                        self.remember_missing(&base);
+                    if self.cancel.is_requested() {
+                        builds.errors.push(error);
+                    } else {
+                        self.note_failure(builds, &base, error);
                     }
-                    builds.errors.push(error);
                 }
             }
             builds.undone.extend(base);
@@ -1256,69 +1259,38 @@ impl<'u> Run<'u> {
         transaction.mark_dependencies(&new).map_err(Error::Install)
     }
 
-    /// Removes what the plan added only for building the updates from the AUR,
-    /// from the repositories or the AUR itself, and what it added for those in
-    /// turn, unless an update left `undone` still needs it. What anything
-    /// installed has come to need stays.
-    fn remove_build_only(&self, config: &Config, plan: &Plan, undone: &[&ForeignUpdate]) {
-        let runtime: Vec<&String> = plan.builds().flat_map(|update| &update.depends).collect();
-        let from_repositories = plan
-            .packages()
-            .iter()
-            .filter(|entry| entry.status == Status::Install)
-            .filter_map(|entry| match &entry.package.change {
-                Change::Dependency(need) => Some((entry.package.name.as_str(), need)),
-                _ => None,
-            });
-        let built = plan
-            .builds()
-            .filter(|update| !undone.iter().any(|left| left.name == update.name))
-            .filter_map(|update| match &update.change {
-                ForeignChange::Dependency(need) => Some((update.name.as_str(), need)),
-                ForeignChange::Upgrade { .. } => None,
-            });
-        let added: Vec<(&str, &Need)> = from_repositories.chain(built).collect();
-        let mut names: BTreeSet<&str> = added
-            .iter()
-            .filter(|(_, need)| {
-                let for_building = plan.builds().any(|update| {
-                    update.name == need.needed_by && update.make_depends.contains(&need.dependency)
-                });
-                for_building
-                    && !runtime.contains(&&need.dependency)
-                    && !undone.iter().any(|update| update.name == need.needed_by)
-            })
-            .map(|(name, _)| *name)
-            .collect();
-        while let Some(&(name, _)) = added
-            .iter()
-            .find(|(name, need)| names.contains(need.needed_by.as_str()) && !names.contains(name))
-        {
-            names.insert(name);
-        }
+    /// Removes `names`, which a run added only for building updates from the
+    /// AUR, in the transaction `begin` starts. What anything installed has come
+    /// to need stays.
+    fn remove_build_only(
+        &self,
+        config: &Config,
+        mut names: BTreeSet<String>,
+        begin: impl for<'h> FnOnce(&'h mut Handle) -> Result<Transaction<'h>, Error>,
+    ) {
         if names.is_empty() {
             return;
         }
         let removed = Handle::open(config, Path::new(&config.db_path), &self.shared).and_then(
             |mut handle| {
                 let local = handle.alpm().localdb();
-                let required_elsewhere = |name: &str, names: &BTreeSet<&str>| {
+                let required_elsewhere = |name: &str, names: &BTreeSet<String>| {
                     local.pkg(name).map_or(true, |package| {
                         package.required_by().iter().any(|by| !names.contains(by))
                     })
                 };
                 while let Some(kept) = names
                     .iter()
-                    .copied()
                     .find(|name| required_elsewhere(name, &names))
+                    .cloned()
                 {
-                    names.remove(kept);
+                    names.remove(&kept);
                 }
-                let names: Vec<String> = names.iter().map(|&name| name.to_owned()).collect();
+                let names: Vec<String> = names.into_iter().collect();
                 if names.is_empty() {
                     return Ok(());
                 }
-                let mut transaction = handle.begin(TransFlag::NONE, plan)?;
+                let mut transaction = begin(&mut handle)?;
                 transaction.remove_named(&names)?;
                 transaction.prepare(&Expected::removing(&names))?;
                 self.commit(&mut transaction, &[], None)
@@ -1693,8 +1665,10 @@ impl<'u> Run<'u> {
     ) -> Result<(), Error> {
         let path = Installing::path(&self.target.state_dir);
         let removals = self.plan.as_ref().map_or(&[][..], Plan::removals);
+        let build_only = self.plan.as_ref().map(|plan| build_only(plan, &[]));
+        let build_only = build_only.unwrap_or_default();
         let mut installing = transaction
-            .installing(dependencies, removals, now())
+            .installing(dependencies, removals, build_only, now())
             .map_err(|source| Error::State {
                 path: path.clone(),
                 source,
@@ -1807,6 +1781,10 @@ impl<'u> Run<'u> {
                     remove(&lock_path)?;
                 }
                 forget(&path)?;
+                // What was cut short may be a build installed over the same
+                // version, after what it needed to build.
+                let names = installing.build_only.clone();
+                self.remove_build_only(config, names, |handle| handle.begin_again(&installing));
                 self.tell(format!(
                     "An update was cut short on {started} before it changed anything, or the \
                      system was since put back as it was before it. Nothing needed finishing: \
@@ -1838,6 +1816,8 @@ impl<'u> Run<'u> {
                         unfinished(config, Some(installing.started), chain(&error))
                     }
                 })?;
+                let names = installing.build_only.clone();
+                self.remove_build_only(config, names, |handle| handle.begin_again(&installing));
                 self.removed_before = installing
                     .removes
                     .into_iter()
@@ -1965,7 +1945,7 @@ impl<'u> Run<'u> {
         }
     }
 
-    fn record(&self, started: u64, result: &Result<Outcome, Error>) -> LastRun {
+    fn record(&self, result: &Result<Outcome, Error>) -> LastRun {
         let Changes {
             installed,
             mut removed,
@@ -1987,6 +1967,10 @@ impl<'u> Run<'u> {
         removed.extend(self.removed_before.iter().cloned());
         removed.sort_by(|a, b| a.name.cmp(&b.name));
         let outcome = match result {
+            // All it was to build waits after all.
+            Ok(Outcome::Installed) if installed.is_empty() && removed.is_empty() => {
+                Outcome::NothingToInstall
+            }
             Ok(outcome) => *outcome,
             Err(Error::Cancelled) => Outcome::Cancelled,
             Err(Error::Refused(_)) => Outcome::Refused,
@@ -2021,7 +2005,7 @@ impl<'u> Run<'u> {
         });
         LastRun {
             format_version: record::FORMAT_VERSION,
-            started,
+            started: self.started,
             finished: now(),
             outcome,
             installed,
@@ -2083,6 +2067,48 @@ struct Made {
 enum BuildError {
     Held(HoldReason),
     Failed(Error),
+}
+
+/// What `plan` adds only for building the updates from the AUR, from the
+/// repositories or the AUR itself, and what it adds for those in turn, but for
+/// what an update left `undone` still needs.
+fn build_only(plan: &Plan, undone: &[&ForeignUpdate]) -> BTreeSet<String> {
+    let runtime: Vec<&String> = plan.builds().flat_map(|update| &update.depends).collect();
+    let from_repositories = plan
+        .packages()
+        .iter()
+        .filter(|entry| entry.status == Status::Install)
+        .filter_map(|entry| match &entry.package.change {
+            Change::Dependency(need) => Some((entry.package.name.as_str(), need)),
+            _ => None,
+        });
+    let built = plan
+        .builds()
+        .filter(|update| !undone.iter().any(|left| left.name == update.name))
+        .filter_map(|update| match &update.change {
+            ForeignChange::Dependency(need) => Some((update.name.as_str(), need)),
+            ForeignChange::Upgrade { .. } => None,
+        });
+    let added: Vec<(&str, &Need)> = from_repositories.chain(built).collect();
+    let mut names: BTreeSet<&str> = added
+        .iter()
+        .filter(|(_, need)| {
+            let for_building = plan.builds().any(|update| {
+                update.name == need.needed_by && update.make_depends.contains(&need.dependency)
+            });
+            for_building
+                && !runtime.contains(&&need.dependency)
+                && !undone.iter().any(|update| update.name == need.needed_by)
+        })
+        .map(|(name, _)| *name)
+        .collect();
+    while let Some(&(name, _)) = added
+        .iter()
+        .find(|(name, need)| names.contains(need.needed_by.as_str()) && !names.contains(name))
+    {
+        names.insert(name);
+    }
+    names.into_iter().map(str::to_owned).collect()
 }
 
 /// The updates in an order that builds each after the others it needs.

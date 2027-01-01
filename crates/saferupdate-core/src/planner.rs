@@ -140,8 +140,9 @@ pub struct Kept {
     pub build: InstalledBuild,
     /// Whether no repository has it.
     pub foreign: bool,
-    /// Whether it installs modules of a kernel installed now.
-    pub modules: bool,
+    /// The packages of the kernels installed now that it has modules for,
+    /// which is itself when it is a kernel.
+    pub modules: BTreeSet<String>,
 }
 
 /// How a package's new build relates to other packages, as its database

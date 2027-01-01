@@ -224,7 +224,8 @@ impl PackageManager for Pacman {
                     relations: relations(package),
                     installed: installed.map(installed_build),
                     kernel: installed.is_some_and(installs_kernel),
-                    modules: installed.is_some_and(|package| installs_modules(package, &kernels)),
+                    modules: installed
+                        .is_some_and(|package| !modules_for(package, &kernels).is_empty()),
                     firmware: installed.map(firmware).unwrap_or_default(),
                 })
             })
@@ -241,7 +242,7 @@ impl PackageManager for Pacman {
                 name: package.name().to_owned(),
                 build: installed_build(package),
                 foreign: is_foreign(&transaction, package),
-                modules: installs_modules(package, &kernels),
+                modules: modules_for(package, &kernels),
             })
             .collect();
         Ok(Pending { offers, kept })
@@ -768,15 +769,17 @@ pub(crate) fn installs_kernel(package: &Package) -> bool {
         .any(|file| kernel_release(file).is_some())
 }
 
-/// Whether an installed package installs modules of one of `kernels`.
-fn installs_modules(package: &Package, kernels: &Kernels) -> bool {
+/// The packages of those of `kernels` that an installed package has modules
+/// for.
+fn modules_for(package: &Package, kernels: &Kernels) -> BTreeSet<String> {
     let files = package.files();
-    files.files().iter().any(|file| {
-        str::from_utf8(file.name())
-            .ok()
-            .and_then(module_release)
-            .is_some_and(|release| kernels.contains_key(release))
-    })
+    files
+        .files()
+        .iter()
+        .filter_map(|file| module_release(str::from_utf8(file.name()).ok()?))
+        .filter_map(|release| kernels.get(release))
+        .cloned()
+        .collect()
 }
 
 /// The release of the kernel that `path` is a module for, if it is one.

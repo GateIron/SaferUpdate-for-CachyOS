@@ -11,7 +11,7 @@ use super::links;
 use super::verify::Expected;
 use super::{BuildError, Builds, Made, Run};
 use crate::Error;
-use crate::modules::{lacking, served};
+use crate::modules::{Kernels, lacking, served};
 use crate::pacman::{installed_kernels, kernel_release};
 use crate::plan::{ForeignUpdate, HoldReason, Plan, Rebuild, Status};
 use crate::record::Held;
@@ -37,9 +37,9 @@ pub(super) struct Parts {
     kernels: Plan,
     /// The packages of the kernels and what is built from the same sources,
     /// their headers among it, downloaded.
-    files: Vec<PathBuf>,
-    /// The releases of the kernels installed that these replace.
-    replaced: BTreeSet<String>,
+    files: Vec<links::Installing>,
+    /// The kernels installed that these replace.
+    replaced: Kernels,
 }
 
 /// How a plan installs.
@@ -133,13 +133,10 @@ impl Run<'_> {
         let files = downloads
             .iter()
             .filter(|package| beside.contains(package.name.as_str()))
-            .map(|package| package.path.clone())
+            .cloned()
             .collect();
-        let replaced = kernels
-            .keys()
-            .flat_map(|kernel| handle.installed_files(kernel))
-            .filter_map(|file| kernel_release(&file).map(str::to_owned))
-            .collect();
+        let mut replaced = installed_kernels(handle.alpm().localdb());
+        replaced.retain(|_, kernel| beside.contains(kernel.as_str()));
         let (first, kernels_only) = plan.split(&later, module);
 
         let before: Vec<links::Installing> = downloads
@@ -223,10 +220,7 @@ impl Run<'_> {
                 version: failed.version.clone(),
                 reason,
             }),
-            BuildError::Failed(error) => {
-                self.remember_failure(failed);
-                builds.errors.push(error);
-            }
+            BuildError::Failed(error) => self.note_failure(builds, &[failed], error),
         }
     }
 
@@ -362,32 +356,67 @@ impl Run<'_> {
         Ok(())
     }
 
-    /// Remembers that building `base` again for a missing module failed.
-    pub(super) fn remember_missing(&self, base: &[&ForeignUpdate]) {
-        for update in base.iter().filter(|update| missing_for(update).is_some()) {
-            self.remember_failure(update);
+    /// Notes that building `base` failed with `error`. A build for a kernel
+    /// that failed the same way before was told of then, and only waits now.
+    pub(super) fn note_failure(
+        &mut self,
+        builds: &mut Builds<'_>,
+        base: &[&ForeignUpdate],
+        error: Error,
+    ) {
+        if !matches!(error, Error::Build { .. }) {
+            builds.errors.push(error);
+            return;
+        }
+        let for_kernels: Vec<&ForeignUpdate> = base
+            .iter()
+            .copied()
+            .filter(|update| kernel_of(update).or(missing_for(update)).is_some())
+            .collect();
+        let repeated: Vec<Held> = for_kernels
+            .iter()
+            .filter_map(|update| {
+                Some(Held {
+                    name: update.name.clone(),
+                    version: update.version.clone(),
+                    reason: self.remember_failure(update)?,
+                })
+            })
+            .collect();
+        if repeated.is_empty() || repeated.len() < for_kernels.len() {
+            builds.errors.push(error);
+        } else {
+            self.late_holds.extend(repeated);
         }
     }
 
     /// Has the next plans hold the kernel or the build, rather than fail the
-    /// same way each time, until it is worth trying again.
-    fn remember_failure(&self, update: &ForeignUpdate) {
+    /// same way each time, until it is worth trying again. Gives why it waits
+    /// if the same build failed before.
+    fn remember_failure(&self, update: &ForeignUpdate) -> Option<HoldReason> {
         let path = self.target.maintainers();
         let mut maintainers = Maintainers::load(&path);
-        let (Some(seen), Some(rebuild)) =
-            (maintainers.packages.get_mut(&update.name), &update.rebuild)
-        else {
-            return;
+        let seen = maintainers.packages.get_mut(&update.name)?;
+        let (version, cause) = (update.version.clone(), update.rebuild.as_ref()?.cause());
+        let before = seen
+            .failed
+            .as_ref()
+            .filter(|failed| failed.version == version && failed.cause == cause)
+            .map_or(0, |failed| failed.times);
+        let at = self.started.try_into().unwrap_or(i64::MAX);
+        let failed = FailedBuild {
+            version,
+            cause,
+            at,
+            times: before.saturating_add(1),
         };
-        seen.failed = Some(FailedBuild {
-            version: update.version.clone(),
-            cause: rebuild.cause(),
-            at: super::now().try_into().unwrap_or(i64::MAX),
-        });
+        let again = failed.again(at);
+        seen.failed = Some(failed);
         // Unkept, the next update tries again.
         if let Err(error) = maintainers.save(&path) {
             eprintln!("{}: {error}", path.display());
         }
+        (before > 0).then_some(HoldReason::BuildFailed { again })
     }
 }
 
@@ -407,8 +436,10 @@ pub(super) fn bases<'u>(updates: &[&'u ForeignUpdate]) -> Vec<Vec<&'u ForeignUpd
 pub(super) struct KernelTree {
     /// The folder with them.
     dir: PathBuf,
-    /// The releases to install.
-    new: BTreeSet<String>,
+    /// The kernels to install.
+    new: Kernels,
+    /// The kernels installed that those replace.
+    replaced: Kernels,
     /// The other releases installed, which stay.
     others: BTreeSet<String>,
 }
@@ -422,10 +453,13 @@ impl KernelTree {
         let sources = dir.join(SOURCES);
         fs::create_dir_all(&modules)?;
         fs::create_dir_all(&sources)?;
-        for package in &parts.files {
+        let mut new = Kernels::new();
+        for links::Installing { name, path, .. } in &parts.files {
             let files = handle
-                .files_in(package)
-                .map_err(|error| io::Error::other(format!("{}: {error}", package.display())))?;
+                .files_in(path)
+                .map_err(|error| io::Error::other(format!("{}: {error}", path.display())))?;
+            let releases = files.iter().filter_map(|file| kernel_release(file));
+            new.extend(releases.map(|release| (release.to_owned(), name.clone())));
             // bsdtar fails for a folder the package does not have.
             let has = |folder: &&str| files.iter().any(|file| Path::new(file).starts_with(folder));
             let folders: Vec<&str> = [MODULES, SOURCES].into_iter().filter(has).collect();
@@ -434,7 +468,7 @@ impl KernelTree {
             }
             let status = Command::new(BSDTAR)
                 .args(["-x", "-p", "-f"])
-                .arg(package)
+                .arg(path)
                 .arg("-C")
                 .arg(dir)
                 .args(folders)
@@ -443,13 +477,13 @@ impl KernelTree {
             if !status.success() {
                 return Err(io::Error::other(format!(
                     "bsdtar ended with {status} on {}",
-                    package.display()
+                    path.display()
                 )));
             }
         }
-        let new = releases(&modules)?;
         let mut others = releases(&root.join(MODULES))?;
-        others.retain(|release| !new.contains(release) && !parts.replaced.contains(release));
+        others
+            .retain(|release| !new.contains_key(release) && !parts.replaced.contains_key(release));
         for release in &others {
             fs::create_dir(modules.join(release))?;
         }
@@ -464,6 +498,7 @@ impl KernelTree {
         Ok(Self {
             dir: dir.to_owned(),
             new,
+            replaced: parts.replaced.clone(),
             others,
         })
     }
@@ -485,20 +520,25 @@ impl KernelTree {
     }
 
     /// The first release that a package with the files `built` has no module
-    /// for, though it should: each new one, and each other one that the
-    /// package's `installed` files have a module for.
+    /// for, though it should: each that installs in place of one that the
+    /// package's `installed` files have a module for, and each other such one.
     pub(super) fn lacks(&self, built: &[String], installed: &[String]) -> Option<&str> {
         let (built, installed) = (served(built), served(installed));
-        let others = &self.others;
-        self.new
-            .iter()
+        let replaced = self.replaced.iter();
+        let kernels: BTreeSet<&String> = replaced
+            .filter(|(release, _)| installed.contains(release.as_str()))
+            .map(|(_, kernel)| kernel)
+            .collect();
+        let new = self.new.iter();
+        new.filter(|(_, kernel)| kernels.contains(kernel))
+            .map(|(release, _)| release.as_str())
             .chain(
-                others
+                self.others
                     .iter()
-                    .filter(|other| installed.contains(other.as_str())),
+                    .map(String::as_str)
+                    .filter(|other| installed.contains(other)),
             )
-            .find(|release| !built.contains(release.as_str()))
-            .map(String::as_str)
+            .find(|release| !built.contains(release))
     }
 }
 

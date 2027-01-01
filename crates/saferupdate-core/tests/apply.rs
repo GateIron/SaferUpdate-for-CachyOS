@@ -1790,9 +1790,11 @@ fn a_new_package_only_building_needed_is_removed_after() {
 
 /// Kernel 2-1 offered with `installed` there, and `r8168` from the AUR, which
 /// has a module for kernel 1-1, needs headers to build, and packages a module
-/// for `release`.
+/// for `release`. Beside them is another kernel, with a module package of its
+/// own that builds as it should.
 fn kernel_sandbox(installed: &str, release: &str) -> (Sandbox, Recorded, tempfile::TempDir) {
     let kernel = |version: &str| pkg("linux", version).kernel().built(days_ago(60));
+    let lts = |version: &str| pkg("linux-lts", version).kernel().built(days_ago(60));
     let headers = pkg("linux-headers", "2-1")
         .base("linux")
         .file("usr/lib/modules/2-1-linux/build/version", Vec::new())
@@ -1801,10 +1803,15 @@ fn kernel_sandbox(installed: &str, release: &str) -> (Sandbox, Recorded, tempfil
         .installed([
             kernel(installed),
             pkg("r8168", "1-1").module("1-1-linux"),
+            lts(installed),
+            pkg("r8168-lts", "1-1").module(&format!("{installed}-linux-lts")),
             pkg("editor", "1-1"),
         ])
-        .repo("core", [kernel("1-1"), pkg("editor", "1-1")])
-        .mirror("core", [kernel("2-1"), headers, pkg("editor", "2-1")])
+        .repo("core", [kernel("1-1"), lts("1-1"), pkg("editor", "1-1")])
+        .mirror(
+            "core",
+            [kernel("2-1"), lts("2-1"), headers, pkg("editor", "2-1")],
+        )
         .sandbox(&[None], &[]);
     build_account(&sandbox);
     let aur = empty_aur(&mut sandbox);
@@ -1815,13 +1822,23 @@ fn kernel_sandbox(installed: &str, release: &str) -> (Sandbox, Recorded, tempfil
     } else {
         "linux-headers"
     };
-    let rest = format!(
-        "makedepends=({headers})\npackage() {{\n  \
-         install -Dm0644 /dev/null \"$pkgdir/usr/lib/modules/{release}/r8168.ko\"\n}}\n"
-    );
-    in_local_aur_with(aur.path(), "r8168", "1-1", "1-1", &rest);
-    let recorded = Recorded::new().in_aur("r8168", "1-1", &[], &["linux-headers"]);
-    (sandbox, recorded, aur)
+    for (name, needs, release) in [
+        ("r8168", headers, release),
+        ("r8168-lts", "", "2-1-linux-lts"),
+    ] {
+        let rest = format!(
+            "makedepends=({needs})\npackage() {{\n  \
+             install -Dm0644 /dev/null \"$pkgdir/usr/lib/modules/{release}/r8168.ko\"\n}}\n"
+        );
+        in_local_aur_with(aur.path(), name, "1-1", "1-1", &rest);
+    }
+    (sandbox, modules_in_aur(), aur)
+}
+
+fn modules_in_aur() -> Recorded {
+    Recorded::new()
+        .in_aur("r8168", "1-1", &[], &["linux-headers"])
+        .in_aur("r8168-lts", "1-1", &[], &[])
 }
 
 #[test]
@@ -1846,8 +1863,11 @@ fn a_kernel_installs_only_with_the_module_built_for_it() {
         transaction("reinstalled r8168"),
         "{log:#?}"
     );
-    let module = sandbox.root().join("usr/lib/modules/2-1-linux/r8168.ko");
-    assert!(module.exists());
+    for release in ["2-1-linux", "2-1-linux-lts"] {
+        let modules = sandbox.root().join("usr/lib/modules").join(release);
+        assert!(modules.join("r8168.ko").exists(), "{release}");
+        assert!(modules.join("pkgbase").exists(), "{release}");
+    }
     assert_eq!(sandbox.installed("linux-headers"), None);
 
     // A build that finds no other kernel than the one that runs.
@@ -1884,6 +1904,27 @@ fn a_module_an_installed_kernel_lacks_installs_only_if_it_is_for_it() {
         assert_eq!(module.exists(), outcome == Outcome::Installed);
         let next = update(&sandbox, &rules).plan(recorded.sources()).unwrap();
         assert_eq!(next.foreign_installs().count(), 0, "not tried again");
+        if outcome == Outcome::Installed {
+            continue;
+        }
+
+        let path = sandbox.target.maintainers();
+        let mut seen = Maintainers::load(&path);
+        let failed = seen.packages.get_mut("r8168").unwrap();
+        failed.failed.as_mut().unwrap().at -= 86_400;
+        seen.save(&path).unwrap();
+
+        // Told of once.
+        let record = update(&sandbox, &rules).run(recorded.sources());
+
+        assert_eq!(record.outcome, Outcome::NothingToInstall, "{record:#?}");
+        assert_eq!(record.errors, [""; 0]);
+        let held = record.held.iter().find(|held| held.name == "r8168");
+        let HoldReason::BuildFailed { again } = held.unwrap().reason else {
+            panic!("{held:?}");
+        };
+        let week = 7 * 86_400;
+        assert!((again - week).abs_diff(record.finished.try_into().unwrap()) < 60);
     }
 }
 
@@ -2107,6 +2148,9 @@ fn a_wait_whose_start_cannot_be_kept_is_said_to_start_again() {
 const CUT_SHORT: &str = "SAFERUPDATE_TEST_CUT_SHORT";
 /// Set there to the package whose install kills that process as it starts.
 const CUT_AT: &str = "SAFERUPDATE_TEST_CUT_AT";
+/// Set there to where the modules of `kernel_sandbox` are cloned from, if the
+/// sandbox is that.
+const CUT_AUR: &str = "SAFERUPDATE_TEST_CUT_AUR";
 /// Set there when that process finishes a run cut short rather than updates.
 const CUT_FINISHING: &str = "SAFERUPDATE_TEST_CUT_FINISHING";
 
@@ -2171,6 +2215,9 @@ fn cut_short_in(sandbox: &Sandbox, at: Option<&str>, finishing: bool) {
     if finishing {
         child.env(CUT_FINISHING, "1");
     }
+    if let Some(aur) = &sandbox.target.aur_git {
+        child.env(CUT_AUR, aur);
+    }
     let status = child
         .args([
             "cut_short_run",
@@ -2211,11 +2258,17 @@ fn cut_short_run() {
         }
     });
     let rules = Rules::default();
-    let update = Update::new(support::target_in(Path::new(&dir)), &rules).with_progress(sender);
+    let mut target = support::target_in(Path::new(&dir));
+    target.aur_git = std::env::var(CUT_AUR).ok();
+    let mut recorded = match target.aur_git {
+        Some(_) => modules_in_aur(),
+        None => Recorded::new(),
+    };
+    let update = Update::new(target, &rules).with_progress(sender);
     let record = if std::env::var_os(CUT_FINISHING).is_some() {
         update.finish()
     } else {
-        Some(update.run(Recorded::new().sources()))
+        Some(update.run(recorded.sources()))
     };
     panic!("the run was to be cut short, and ended: {record:#?}");
 }
@@ -2227,6 +2280,37 @@ fn finish(sandbox: &Sandbox) -> LastRun {
         .expect("a run was cut short");
     assert_follows_schema(&record);
     record
+}
+
+#[test]
+#[ignore = "installs packages: root in a throwaway container only"]
+fn a_run_finished_after_a_cut_keeps_nothing_only_building_needed() {
+    let _serial = installing();
+    // The second builds only the module, and installs it over its own version.
+    for (installed, cut_after, outcome) in [
+        ("1-1", "linux", Outcome::Finished),
+        ("2-1", "r8168", Outcome::Interrupted),
+    ] {
+        let (sandbox, _, _aur) = kernel_sandbox(installed, "2-1-linux");
+        sandbox.with_shell();
+        sandbox.hook(
+            "00-cut",
+            &format!(
+                "[Trigger]\nType = Package\nOperation = Upgrade\nTarget = {cut_after}\n\n\
+                 [Action]\nWhen = PostTransaction\nExec = /bin/sh -c '{CUT}'\n"
+            ),
+        );
+        cut_short(&sandbox, None);
+        assert!(sandbox.installed("linux-headers").is_some());
+
+        let record = finish(&sandbox);
+
+        assert_eq!(record.outcome, outcome, "{record:#?}");
+        assert_eq!(sandbox.installed("linux").as_deref(), Some("2-1"));
+        let module = "usr/lib/modules/2-1-linux/r8168.ko";
+        assert!(sandbox.root().join(module).exists());
+        assert_eq!(sandbox.installed("linux-headers"), None);
+    }
 }
 
 fn assert_finished(sandbox: &Sandbox, record: &LastRun) {

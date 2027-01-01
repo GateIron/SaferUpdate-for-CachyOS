@@ -444,6 +444,11 @@ impl Rules {
         &self.boot.archive.url
     }
 
+    /// The repositories whose builds it keeps, each in a folder of its name.
+    pub(crate) fn archive_repositories(&self) -> &[String] {
+        &self.boot.archive.repositories
+    }
+
     pub(crate) fn aur_rpc_url(&self) -> &str {
         self.aur.rpc.trim_end_matches('/')
     }

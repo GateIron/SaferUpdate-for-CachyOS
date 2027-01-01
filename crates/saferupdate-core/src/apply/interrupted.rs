@@ -284,6 +284,25 @@ impl Installing {
         if left { Lock::Stale } else { Lock::Held }
     }
 
+    /// The names of the packages it had changed, given the version `installed`
+    /// of each: those it installs again at the same version too, as nothing
+    /// tells whether it had.
+    pub(super) fn changed(&self, installed: impl Fn(&str) -> Option<String>) -> Vec<String> {
+        if self.done {
+            return Vec::new();
+        }
+        let adds = self.adds.iter().filter(|add| {
+            let now = installed(&add.name);
+            now != add.from || now.as_ref() == Some(&add.version)
+        });
+        let removes = self.removes.iter();
+        let removes = removes.filter(|removal| installed(&removal.name).is_none());
+        adds.map(|add| &add.name)
+            .chain(removes.map(|removal| &removal.name))
+            .cloned()
+            .collect()
+    }
+
     /// What its packages show, given the version `installed` of each name, as
     /// libalpm reads pacman's local database in `local`.
     ///

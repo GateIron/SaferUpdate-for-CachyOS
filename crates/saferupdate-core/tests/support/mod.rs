@@ -809,6 +809,7 @@ pub fn target_in(dir: &Path) -> Target {
         // container started with it, and plainly where it does not.
         sandbox: Path::new("/run/systemd/system").is_dir(),
         aur_git: None,
+        archive: None,
     }
 }
 

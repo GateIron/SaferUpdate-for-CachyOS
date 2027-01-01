@@ -427,13 +427,13 @@ impl Service {
         outcome.map(str::to_owned)
     }
 
-    #[zbus(out_args("discarded"))]
+    #[zbus(out_args("discarded", "unfinished"))]
     async fn discard(
         &self,
         #[zbus(header)] header: Header<'_>,
         #[zbus(connection)] connection: &Connection,
         #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
-    ) -> Result<bool, Error> {
+    ) -> Result<(bool, Vec<String>), Error> {
         let _call = self.admit(connection, &header, Action::Discard).await?;
         let rules = self.rules(&emitter).await?;
         let operation = self.begin(State::Updating, &emitter).await?;
@@ -441,7 +441,8 @@ impl Service {
             .work(&operation, &emitter, rules, |update, _| update.discard())
             .await;
         self.end(operation, &emitter).await;
-        Ok(discarded?)
+        let unfinished = discarded?;
+        Ok((unfinished.is_some(), unfinished.unwrap_or_default()))
     }
 
     /// Kept beside, not deleted, since someone wrote them.

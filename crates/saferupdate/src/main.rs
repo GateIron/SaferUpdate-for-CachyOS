@@ -186,11 +186,10 @@ fn run(command: Command) -> Result<()> {
             update(&service, skip_wait)
         }
         Command::Cancel => Ok(service.cancel()?),
-        Command::Finish { discard: true } => print(if service.discard()? {
-            "Discarded the interrupted update. Updates can run again.\n"
-        } else {
-            "No update was interrupted.\n"
-        }),
+        Command::Finish { discard: true } => {
+            let (discarded, unfinished) = service.discard()?;
+            print(&discarded_text(discarded, &unfinished))
+        }
         Command::Finish { discard: false } => {
             operating(&service)?;
             match service.finish()?.as_str() {
@@ -645,6 +644,21 @@ fn updates(count: usize) -> String {
         1 => "1 update".to_owned(),
         _ => format!("{count} updates"),
     }
+}
+
+fn discarded_text(discarded: bool, unfinished: &[String]) -> String {
+    if !discarded {
+        return "No update was interrupted.\n".to_owned();
+    }
+    let discarded = "Discarded the interrupted update. Updates can run again.\n";
+    if unfinished.is_empty() {
+        return discarded.to_owned();
+    }
+    format!(
+        "{discarded}What follows an install, such as rebuilding the boot images, may not have run \
+         for:\n  {}\n",
+        unfinished.join("\n  ")
+    )
 }
 
 /// How a run ended, for a person to read.

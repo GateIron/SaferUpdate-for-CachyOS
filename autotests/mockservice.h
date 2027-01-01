@@ -100,7 +100,7 @@ public Q_SLOTS:
     void InstallSetAside(const QString &shown);
     void Install(const QString &picked);
     QString Finish();
-    bool Discard();
+    bool Discard(QStringList &unfinished);
     void RevertSettings();
     void SetWaits(const QString &waits);
 

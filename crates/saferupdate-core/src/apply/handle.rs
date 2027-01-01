@@ -240,7 +240,7 @@ impl Handle {
 
     /// Starts a transaction that ignores what pacman's configuration
     /// ignores and `held`, and takes the sonames `assumed` as installed.
-    fn begin_with(
+    pub(super) fn begin_with(
         &mut self,
         flags: TransFlag,
         held: &[String],
@@ -497,6 +497,23 @@ impl Transaction<'_> {
                     .map_err(|error| format!("{file}: {error}"))?;
             }
         }
+        self.add_offered(installing)?;
+        for removal in &installing.removes {
+            if let Ok(package) = self.localdb().pkg(removal.name.as_str())
+                && package.version().as_str() == removal.version
+            {
+                self.trans_remove_pkg(package)
+                    .map_err(|error| error.to_string())?;
+            }
+        }
+        let overwritten = self.left_behind(installing);
+        self.set_overwrite_files(overwritten.iter().map(String::as_str))
+            .map_err(|error| error.to_string())
+    }
+
+    /// Adds those that come from a repository: whether there are any.
+    pub(super) fn add_offered(&self, installing: &Installing) -> Result<bool, String> {
+        let mut any = false;
         for add in &installing.adds {
             if let Source::Repository { name: repository } = &add.source {
                 let package = self
@@ -510,19 +527,10 @@ impl Transaction<'_> {
                     })?;
                 self.trans_add_pkg(package)
                     .map_err(|refused| refused.error.to_string())?;
+                any = true;
             }
         }
-        for removal in &installing.removes {
-            if let Ok(package) = self.localdb().pkg(removal.name.as_str())
-                && package.version().as_str() == removal.version
-            {
-                self.trans_remove_pkg(package)
-                    .map_err(|error| error.to_string())?;
-            }
-        }
-        let overwritten = self.left_behind(installing);
-        self.set_overwrite_files(overwritten.iter().map(String::as_str))
-            .map_err(|error| error.to_string())
+        Ok(any)
     }
 
     /// The files of the packages `installing` adds that the database no

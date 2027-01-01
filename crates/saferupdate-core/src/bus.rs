@@ -79,8 +79,9 @@ mod client {
         fn finish(&self) -> zbus::Result<String>;
 
         /// Discards an update cut short that cannot be finished, once the
-        /// system is set right by other means: whether there was one.
-        fn discard(&self) -> zbus::Result<bool>;
+        /// system is set right by other means: whether there was one, and the
+        /// packages it had begun to change.
+        fn discard(&self) -> zbus::Result<(bool, Vec<String>)>;
 
         /// Sets the administrator's settings aside, so that the shipped
         /// ones apply.

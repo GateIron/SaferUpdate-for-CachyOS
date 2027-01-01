@@ -349,9 +349,10 @@ void MockService::setWaitDays(const QVariantMap &days)
     propertiesChanged({{u"Waits"_s, waits()}});
 }
 
-bool MockService::Discard()
+bool MockService::Discard(QStringList &unfinished)
 {
     admit(u"Discard"_s);
+    unfinished.clear();
     return false;
 }
 

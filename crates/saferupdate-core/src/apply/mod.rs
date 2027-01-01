@@ -17,6 +17,7 @@
 //! the plan. The run ends with its record. SaferUpdate's own newest release
 //! can install first, alone.
 
+mod again;
 mod aur;
 mod cancel;
 mod handle;
@@ -116,6 +117,8 @@ pub struct Target {
     /// Where those builds are cloned from in place of the rules' `[aur]
     /// git`, which must be on the web: for tests, which clone from files.
     pub aur_git: Option<String>,
+    /// CachyOS's archive in place of the rules', for tests likewise.
+    pub archive: Option<String>,
 }
 
 impl Default for Target {
@@ -129,6 +132,7 @@ impl Default for Target {
             build_account: "saferupdate-build".to_owned(),
             sandbox: true,
             aur_git: None,
+            archive: None,
         }
     }
 }
@@ -520,13 +524,15 @@ impl<'a> Update<'a> {
 
     /// Discards what a run cut short left that cannot be finished, once the
     /// system is set right by other means, so that updates run again, and
-    /// pacman's lock with it when that run left it: whether there was any.
+    /// pacman's lock with it when that run left it: none when there was
+    /// nothing, or else the packages it had begun to change, as far as can be
+    /// told, for which what follows an install may not have run.
     ///
     /// # Errors
     ///
     /// When another program holds pacman's lock, another run is going, or
     /// what was left cannot be removed.
-    pub fn discard(&self) -> Result<bool, Error> {
+    pub fn discard(&self) -> Result<Option<Vec<String>>, Error> {
         let mut run = Run::new(self);
         let (_lock, config) = run.begin()?;
         run.discard(&config)
@@ -2043,11 +2049,12 @@ impl<'u> Run<'u> {
     }
 
     /// The run's lock must be held.
-    fn discard(&self, config: &Config) -> Result<bool, Error> {
+    fn discard(&self, config: &Config) -> Result<Option<Vec<String>>, Error> {
         let path = Installing::path(&self.target.state_dir);
         if fs::symlink_metadata(&path).is_err() {
-            return Ok(false);
+            return Ok(None);
         }
+        let mut unfinished = Vec::new();
         // A lock beside a record that cannot be read is left, as any lock
         // whose holder cannot be told.
         if let Ok(Some(installing)) = Installing::load(&path) {
@@ -2061,40 +2068,17 @@ impl<'u> Run<'u> {
                 Lock::Stale => remove(&lock_path)?,
                 Lock::Gone => {}
             }
+            // Discarded all the same where the database cannot be read.
+            if let Ok(alpm) = configured_alpm(config, Path::new(&config.db_path)) {
+                let local = alpm.localdb();
+                unfinished = installing.changed(|name| {
+                    let package = local.pkg(name).ok()?;
+                    Some(package.version().to_string())
+                });
+            }
         }
         forget(&path)?;
-        Ok(true)
-    }
-
-    fn again(&self, config: &Config, installing: &Installing) -> Result<(), Error> {
-        let mut handle = Handle::open(config, Path::new(&config.db_path), &self.shared)?;
-        let local = handle.alpm().localdb();
-        let expected = Expected::again(installing, |name, version| {
-            local
-                .pkg(name)
-                .is_ok_and(|package| package.version().as_str() == version)
-        });
-        self.report(Progress::Step(Step::Installing));
-        let _inhibitor = self.inhibit();
-        handle.log("Running 'saferupdate finish'");
-        let mut transaction = handle.begin_again(installing)?;
-        transaction
-            .add_again(installing)
-            .map_err(|why| Error::Refused(Refusal::Unprepared(why)))?;
-        transaction.prepare(&expected)?;
-        let dependencies: Vec<String> = installing
-            .adds
-            .iter()
-            .filter(|add| add.dependency)
-            .map(|add| add.name.clone())
-            .collect();
-        self.commit(&mut transaction, &dependencies, Some(installing))?;
-        if let Err(error) = transaction.keep_reasons(installing) {
-            self.report(Progress::Warning(format!(
-                "cannot mark the packages installed again as they were: {error}"
-            )));
-        }
-        Ok(())
+        Ok(Some(unfinished))
     }
 
     /// Goes in the record as an error, for a person to read.

@@ -37,7 +37,8 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use support::shown::{chosen_from, pick_from};
 use support::{
-    MAINTAINER, Machine, Pkg, Recorded, Sandbox, Signer, keyring, pass_signals, pkg, write_repo,
+    MAINTAINER, Machine, Pkg, Recorded, Sandbox, Signer, keyring, pass_signals, pkg, rules_with,
+    write_repo,
 };
 
 const LAST_RUN_SCHEMA: &str = include_str!("../../../schema/last-run.schema.json");
@@ -3581,23 +3582,42 @@ fn a_run_cut_short_whose_package_cannot_be_had_is_finished_once_it_can() {
     assert_finished(&sandbox, &record);
 }
 
-/// A cut can leave what had just downloaded empty. libalpm deletes such a
-/// file as it refuses it, and it downloads again at the next try.
+/// A cut can leave what had just downloaded empty. It downloads again, from
+/// CachyOS's archive when the mirror has it no more, whether it came from a
+/// repository or from the archive.
 #[test]
 #[ignore = "installs packages: root in a throwaway container only"]
-fn a_run_cut_short_with_a_damaged_download_is_finished_at_the_second_try() {
+fn a_run_cut_short_with_a_damaged_download_is_finished_with_another_copy() {
     let _serial = installing();
-    let sandbox = kernel_machine(editor_2().scriptlet(&format!("pre_upgrade() {{ {CUT}; }}")));
-    cut_short(&sandbox, None);
-    let cached = sandbox.path("cache/editor-2-1-any.pkg.tar.zst");
-    fs::write(&cached, "").unwrap();
+    let rules = rules_with("[boot.archive]\nrepositories = [\"other\", \"core\"]\n");
+    for (mirror_has_it, from_a_repository) in [(true, true), (false, true), (false, false)] {
+        let mut sandbox =
+            kernel_machine(editor_2().scriptlet(&format!("pre_upgrade() {{ {CUT}; }}")));
+        cut_short(&sandbox, None);
+        let file = "editor-2-1-any.pkg.tar.zst";
+        let cached = sandbox.path("cache").join(file);
+        fs::write(&cached, "").unwrap();
+        if !mirror_has_it {
+            let archive = sandbox.path("archive/core");
+            fs::create_dir_all(&archive).unwrap();
+            fs::rename(sandbox.path("mirror/core").join(file), archive.join(file)).unwrap();
+            let archive = sandbox.path("archive");
+            sandbox.target.archive = Some(format!("file://{}/", archive.display()));
+        }
+        if !from_a_repository {
+            let path = sandbox.path("state/installing.json");
+            let mut kept: serde_json::Value =
+                serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            let mut adds = kept["adds"].as_array_mut().unwrap().iter_mut();
+            adds.find(|add| add["name"] == "editor").unwrap()["source"] =
+                serde_json::json!({"kind": "file", "path": cached, "checked": "remote"});
+            fs::write(&path, kept.to_string()).unwrap();
+        }
 
-    refused(&sandbox);
-    assert!(!cached.exists());
-    assert_eq!(boot_image(&sandbox), None);
-    let record = finish(&sandbox);
+        let record = update(&sandbox, &rules).finish().unwrap();
 
-    assert_finished(&sandbox, &record);
+        assert_finished(&sandbox, &record);
+    }
 }
 
 /// Cut short in its first package, one not installed before, a run leaves
@@ -3620,9 +3640,13 @@ fn a_run_cut_short_in_a_new_package_is_finished_at_the_second_try() {
         .sandbox(&[None], &[]);
     cut_short(&sandbox, Some("spelling"));
     assert!(sandbox.db().join("local/spelling-1-1").exists());
-    fs::write(sandbox.path("cache/editor-2-1-any.pkg.tar.zst"), "").unwrap();
+    fs::remove_file(sandbox.path("cache/editor-2-1-any.pkg.tar.zst")).unwrap();
+    let offered = sandbox.path("mirror/core/editor-2-1-any.pkg.tar.zst");
+    let aside = sandbox.path("editor-2-1-any.pkg.tar.zst");
+    fs::rename(&offered, &aside).unwrap();
 
     refused(&sandbox);
+    fs::rename(&aside, &offered).unwrap();
     let record = finish(&sandbox);
 
     assert_eq!(record.outcome, Outcome::Finished, "{record:#?}");
@@ -3812,7 +3836,7 @@ fn a_record_that_cannot_be_read_is_refused_and_can_be_discarded() {
     assert!(said.contains("cannot be finished safely"), "{said}");
     assert!(said.contains("saferupdate finish --discard"), "{said}");
     assert!(!said.contains("1970"), "{said}");
-    assert!(discarded);
+    assert_eq!(discarded, Some(Vec::new()));
     assert!(!sandbox.path("state/installing.json").exists());
     assert!(
         sandbox.db().join("db.lck").exists(),
@@ -3843,7 +3867,7 @@ fn a_package_moved_to_a_third_version_is_refused_and_can_be_discarded() {
         said.contains("linux is at 3-1, which it was neither before nor to be"),
         "{said}"
     );
-    assert!(discarded);
+    assert_eq!(discarded, Some(vec!["linux".to_owned()]));
     assert_eq!(sandbox.locks_left(), Vec::<std::path::PathBuf>::new());
     assert!(update(&sandbox, &rules).finish().is_none());
 }

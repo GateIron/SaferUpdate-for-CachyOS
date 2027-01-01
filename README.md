@@ -237,13 +237,16 @@ the release waits.
 
 Leave the computer on while packages install. If a power cut stops an update,
 `saferupdate-finish.service` finishes it at the next start from pacman's cache,
-before sign-in, which waits half an hour at most. A configuration file you
-changed stays, with the package's own beside it as `.pacnew`.
+before sign-in, which waits half an hour at most. A file damaged there is
+downloaded again, from CachyOS's archive if the mirrors no longer have it. A
+configuration file you changed stays, with the package's own beside it as
+`.pacnew`.
 
 If it cannot be finished, the window names the snapshot to start from in the
 boot menu, which `sudo limine-snapper-restore` then keeps. It is tried again at
 each start, and no other update runs meanwhile. Once the system is put right by
-other means, `saferupdate finish --discard` lets updates run.
+other means, `saferupdate finish --discard` lets updates run, and names the
+packages for which hooks may not have run.
 
 ## Configuration
 

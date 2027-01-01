@@ -93,6 +93,7 @@ fn serve(args: Args) -> Result<()> {
             build_account: args.build_account,
             sandbox: true,
             aur_git: None,
+            archive: None,
         },
         config: args.config,
         releases: args.releases,

@@ -16,12 +16,16 @@ ecm_add_test(windowtest.cpp tst_window.qml
 target_compile_definitions(windowtest PRIVATE QUICK_TEST_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
 
 # Each look: light and dark, at 100% and 200%. The renders go to renders/
-# beside the test.
+# beside the test. The first shows what a change to the window could break; the
+# others are tier 2, as ci/test.sh has them.
 add_executable(windowrender windowrender.cpp)
 target_link_libraries(windowrender PRIVATE mockservice SaferUpdateTray SaferUpdateTrayplugin Qt::Widgets KF6::I18nQml)
 foreach(look RANGE 1 4)
     add_test(NAME windowrender${look} COMMAND windowrender --out ${CMAKE_CURRENT_BINARY_DIR}/renders --look ${look})
     set_tests_properties(windowrender${look} PROPERTIES TIMEOUT 300)
+    if(look GREATER 1)
+        set_tests_properties(windowrender${look} PROPERTIES LABELS tier2)
+    endif()
 endforeach()
 
 ecm_add_test(choicetest.cpp

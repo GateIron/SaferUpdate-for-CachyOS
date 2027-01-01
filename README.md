@@ -253,18 +253,19 @@ is read again at each call, so the next check after it is put right runs.
 The version is `version` in `Cargo.toml`, 0.x until 1.0.
 
 1. Set the version there and in `ci/aur/` (`pkgver` in `PKGBUILD`, and
-   `.SRCINFO`), commit, and once CI is green, tag that commit `v<version>`
-   and push the tag. The Release workflow fails unless the tag names the
-   version, builds and checks the package in a clean Arch container, signs
-   it with GateIron's release key, and drafts a release with it as
-   `saferupdate.pkg.tar.zst`.
+   `.SRCINFO`), commit, and once `sh ci/test.sh 1` passes, tag that commit
+   `v<version>` and push both together. The Release workflow fails unless the
+   tag names the version, runs the same tests, builds and checks the package in
+   a clean Arch container, signs it with GateIron's release key, and drafts a
+   release with it as `saferupdate.pkg.tar.zst`. What breaks only by rare
+   chance is tested every week instead (`sh ci/test.sh 2`).
 2. Read the draft over and publish it:
    `gh release edit v<version> --draft=false`.
 3. For the AUR, in `ci/aur/`: run `updpkgsums` (pacman-contrib) and
    `makepkg --printsrcinfo > .SRCINFO`, and commit. Copy `PKGBUILD`,
    `.SRCINFO` and `LICENSE` from there into a clone of `ssh://aur@aur.archlinux.org/saferupdate.git`, commit, and push
-   to master; the first push makes the package. CI builds that PKGBUILD
-   from every commit, so it is checked before it is published.
+   to master; the first push makes the package. Each release is built
+   from that PKGBUILD, so it is checked before it is published.
 
 ## AI Statement
 

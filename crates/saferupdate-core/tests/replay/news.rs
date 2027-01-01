@@ -67,11 +67,6 @@ fn every_item_has_a_verdict() {
     assert_eq!(items, verdicts);
 }
 
-#[test]
-fn the_news_is_held_as_recorded() {
-    as_recorded("news-table.txt", &table(&Rules::default()));
-}
-
 /// A count for each feed, then a line for each item the rule holds or that
 /// asks for steps. An item that asks for steps with packages a desktop lacks
 /// is read on a desktop without them too, where holding it is wrong.
@@ -184,5 +179,14 @@ impl News for OneItem<'_> {
             .clone()
             .filter(|_| url == self.0.link)
             .ok_or_else(|| Unavailable::new(url, "not in the corpus"))
+    }
+}
+
+mod tier2 {
+    use super::*;
+
+    #[test]
+    fn the_news_is_held_as_recorded() {
+        as_recorded("news-table.txt", &table(&Rules::default()));
     }
 }

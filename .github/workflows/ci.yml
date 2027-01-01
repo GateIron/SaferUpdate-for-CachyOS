@@ -3,19 +3,22 @@
 
 name: CI
 
+# The Release workflow runs it for each tag, and nothing for the push to main
+# beside that, which is the same commit. Every week it runs as a spot check,
+# with the second tier of the tests: Arch moves on though nothing here does.
 on:
-  push:
-    branches: [main]
   pull_request:
+  schedule:
+    - cron: '23 11 * * 1'
+  workflow_dispatch:
   workflow_call:
 
 permissions:
   contents: read
 
-# On a pull request, a newer push cancels the run before it. On main every
-# commit's run finishes, because a release has to be a commit with CI green:
-# each gets a group of its own, since the next run queued in a group cancels
-# the one waiting, whatever cancel-in-progress says.
+# On a pull request, a newer push cancels the run before it. Any other run
+# finishes: each gets a group of its own, since the next run queued in a group
+# cancels the one waiting, whatever cancel-in-progress says.
 concurrency:
   group: ${{ github.workflow }}-${{ github.head_ref || github.run_id }}
   cancel-in-progress: true
@@ -77,10 +80,6 @@ jobs:
       - name: cargo clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
-      - name: cargo test
-        # The install tests are ignored outside a throwaway container, which this is
-        run: cargo test --workspace --locked -- --include-ignored
-
       - name: cargo deny
         run: cargo deny --locked check
 
@@ -98,8 +97,8 @@ jobs:
       - name: clang-format
         run: cmake --build build --target clang-format && git diff --exit-code
 
-      - name: ctest
-        run: ctest --test-dir build --output-on-failure
+      - name: Tests
+        run: sh ci/test.sh ${{ contains(fromJSON('["schedule", "workflow_dispatch"]'), github.event_name) && '1 2' || '1' }}
 
       # .qmllint.ini makes any warning fail it.
       - name: qmllint

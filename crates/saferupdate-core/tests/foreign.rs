@@ -570,13 +570,24 @@ fn a_library_waits_for_a_program_not_built_again_unless_picked_or_under_attack()
 #[test]
 fn a_package_left_on_the_python_before_holds_no_update_of_this_one() {
     let thing = pkg("thing", "1.0-1").file("usr/lib/python3.13/a.py", Vec::new());
-    let machine = Machine::new()
-        .installed([pkg("python", "3.14.0-1"), thing])
-        .repo("core", [pkg("python", "3.14.1-1")]);
+    let of_both = thing.clone().file("usr/lib/python3.14/a.py", Vec::new());
+    for (thing, offered, goes) in [
+        (&thing, "3.14.1-1", true),
+        (&thing, "3.15.0-1", true),
+        (&of_both, "3.15.0-1", false),
+    ] {
+        let machine = Machine::new()
+            .installed([pkg("python", "3.14.0-1"), thing.clone()])
+            .repo("core", [pkg("python", offered)]);
 
-    let plan = machine.plan_with(&Rules::default(), &mut Recorded::new());
+        let plan = machine.plan_with(&Rules::default(), &mut Recorded::new());
 
-    installs(&plan, "python");
+        if goes {
+            installs(&plan, "python");
+        } else {
+            holds(&plan, "python");
+        }
+    }
 }
 
 /// A kernel with an update, and `module`, which no repository has.
@@ -944,7 +955,7 @@ fn a_package_for_the_python_before_is_built_again() {
             package: "python".to_owned(),
             from: "3.13".to_owned(),
             to: "3.14".to_owned(),
-            installed: false,
+            left: false,
         })
     );
 }

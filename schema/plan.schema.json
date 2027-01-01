@@ -1798,13 +1798,13 @@
               "description": "The version its files are for, such as `3.13`.",
               "type": "string"
             },
-            "installed": {
-              "description": "Whether that one is installed already, so that nothing waits for this.",
-              "type": "boolean"
-            },
             "kind": {
               "type": "string",
               "const": "language"
+            },
+            "left": {
+              "description": "Whether they are not for the version installed either, so that nothing waits for this.",
+              "type": "boolean"
             },
             "package": {
               "description": "The language's package, such as `python`.",

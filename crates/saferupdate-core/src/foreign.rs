@@ -814,9 +814,9 @@ struct Checks<'p, M> {
     dropped: Vec<Dropped<'p>>,
     /// The file names of every library installed, and of those installing.
     libraries: BTreeSet<String>,
-    /// Each language's version installed, or installing, and whether it is
-    /// installed already.
-    languages: Vec<(&'static Language, String, bool)>,
+    /// Each language's version installed, or installing, and the one installed
+    /// now.
+    languages: Vec<(&'static Language, String, Option<String>)>,
     kernels: Kernels,
     /// What installs in place of a kernel installed, by its release.
     replaced: BTreeMap<String, &'p PendingUpgrade>,
@@ -858,8 +858,7 @@ impl<'p, M: PackageManager> Checks<'p, M> {
             .filter_map(|language| {
                 let to = language::series(&version(language.package)?)?;
                 let now = installed(language.package).and_then(|now| language::series(&now));
-                let is_installed = now.as_ref() == Some(&to);
-                Some((language, to, is_installed))
+                Some((language, to, now))
             })
             .collect();
         let kernels = manager.kernels();
@@ -940,16 +939,16 @@ impl<'p, M: PackageManager> Checks<'p, M> {
 
     fn languages(&self, kept: &Kept) -> Vec<Rebuild> {
         let files = self.manager.files(&kept.name);
-        let other_version = |(language, to, is_installed): &(&Language, String, bool)| {
-            let from = files
-                .iter()
-                .filter_map(|file| language.version_of(file))
-                .find(|from| from != to)?;
+        let other_version = |(language, to, now): &(&Language, String, Option<String>)| {
+            let versions = || files.iter().filter_map(|file| language.version_of(file));
+            let is_now = |from: &&str| now.as_deref() == Some(*from);
+            let works = versions().find(|from| from != to && is_now(from));
+            let from = works.or_else(|| versions().find(|from| from != to))?;
             Some(Rebuild::Language {
                 package: language.package.to_owned(),
                 from: from.to_owned(),
                 to: to.clone(),
-                installed: *is_installed,
+                left: works.is_none(),
             })
         };
         self.languages.iter().filter_map(other_version).collect()

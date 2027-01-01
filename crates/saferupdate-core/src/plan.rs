@@ -1755,10 +1755,10 @@ pub enum Rebuild {
         from: String,
         /// The version installed, or installing.
         to: String,
-        /// Whether that one is installed already, so that nothing waits for
-        /// this.
+        /// Whether they are not for the version installed either, so that
+        /// nothing waits for this.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        installed: bool,
+        left: bool,
     },
     /// It has modules built for the installed build of a kernel that is
     /// replaced.
@@ -1788,7 +1788,7 @@ impl Rebuild {
             Self::Dropped { library, .. } => Some(library),
             Self::Language {
                 package,
-                installed: false,
+                left: false,
                 ..
             }
             | Self::Kernel { package, .. } => Some(package),

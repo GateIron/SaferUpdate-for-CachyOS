@@ -148,6 +148,7 @@ pub(crate) fn released(
         provides: Vec::new(),
         rebuild: None,
         also_for: Vec::new(),
+        against: BTreeMap::new(),
         maintainer: None,
         comaintainers: BTreeSet::new(),
         last_modified: 0,

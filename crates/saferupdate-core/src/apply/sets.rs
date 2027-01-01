@@ -16,13 +16,14 @@ use super::verify::Expected;
 use super::{BuildError, Builds, Made, Run, build_only, links};
 use crate::Error;
 use crate::conflicts::FileConflict;
+use crate::failed_build::FailedBuild;
 use crate::modules::{lacking, served};
 use crate::pacman::installed_kernels;
 use crate::plan::{
     Change, Dependents, ForeignUpdate, HoldReason, Plan, PlanEntry, Rebuild, Status,
 };
 use crate::record::Held;
-use crate::sources::{Aur, FailedBuild, Maintainers};
+use crate::sources::{Aur, Maintainers};
 use alpm::{Dep, Depend, TransFlag};
 use alpm_utils::depends::{satisfies_dep, satisfies_provide};
 use pacmanconf::Config;
@@ -118,16 +119,9 @@ fn installing_made(plan: &Plan) -> impl Iterator<Item = (&String, &String)> {
     packages.chain(plan.gateiron_installs().map(|u| (&u.name, &u.version)))
 }
 
-/// Those of `programs`, each after those it needs, that are built again and go
-/// unbuilt as `failed` does.
-fn unbuilt_with<'u>(
-    failed: &'u ForeignUpdate,
-    programs: &[&'u ForeignUpdate],
-) -> Vec<&'u ForeignUpdate> {
-    let is_again = |update: &&ForeignUpdate| update.rebuild.is_some();
-    if is_again(&failed) {
-        return vec![failed];
-    }
+/// Those of `programs`, each after those it needs, that go unbuilt as `failed`
+/// does.
+fn needing<'u>(failed: &ForeignUpdate, programs: &[&'u ForeignUpdate]) -> Vec<&'u ForeignUpdate> {
     let mut unbuilt: Vec<&ForeignUpdate> = Vec::new();
     for &program in programs {
         let mut needs = program.needs().map(|need| Depend::new(need.as_str()));
@@ -137,21 +131,29 @@ fn unbuilt_with<'u>(
             unbuilt.push(program);
         }
     }
-    unbuilt.retain(is_again);
+    unbuilt
+}
+
+/// Those of them that are built again.
+fn unbuilt_with<'u>(
+    failed: &'u ForeignUpdate,
+    programs: &[&'u ForeignUpdate],
+) -> Vec<&'u ForeignUpdate> {
+    if failed.rebuild.is_some() {
+        return vec![failed];
+    }
+    let mut unbuilt = needing(failed, programs);
+    unbuilt.retain(|update| update.rebuild.is_some());
     unbuilt
 }
 
 /// What `update` is built again for, or else the first of `programs` that needs
-/// it, if it is installed: one new to the machine is not kept a record of.
+/// it.
 fn built_again_for<'u>(
     update: &'u ForeignUpdate,
     programs: &[&'u ForeignUpdate],
 ) -> Option<&'u Rebuild> {
-    let needed_for = || {
-        update.installed()?;
-        unbuilt_with(update, programs).first()?.rebuild.as_ref()
-    };
-    update.rebuild.as_ref().or_else(needed_for)
+    unbuilt_with(update, programs).first()?.rebuild.as_ref()
 }
 
 impl Run<'_> {
@@ -606,9 +608,8 @@ impl Run<'_> {
         Ok(())
     }
 
-    /// Notes that building `base` failed with `error`. One built again, or that
-    /// one of `programs` built again needs, that failed the same way before was
-    /// told of then, and only waits now.
+    /// Notes that building `base`, of the `programs`, failed with `error`. What
+    /// failed the same way before was told of then, and only waits now.
     pub(super) fn note_failure(
         &mut self,
         builds: &mut Builds<'_>,
@@ -620,21 +621,28 @@ impl Run<'_> {
             builds.errors.push(error);
             return;
         }
-        let again: Vec<(&ForeignUpdate, &Rebuild)> = base
+        // One new to the machine is not kept a record of, so what needs it is.
+        let needing = base
             .iter()
-            .filter_map(|update| Some((*update, built_again_for(update, programs)?)))
-            .collect();
-        let repeated: Vec<Held> = again
+            .filter(|update| update.installed().is_none())
+            .flat_map(|update| needing(update, programs));
+        let mut unbuilt: Vec<&ForeignUpdate> = Vec::new();
+        for update in base.iter().copied().chain(needing) {
+            if update.installed().is_some() && !unbuilt.iter().any(|u| u.name == update.name) {
+                unbuilt.push(update);
+            }
+        }
+        let repeated: Vec<Held> = unbuilt
             .iter()
-            .filter_map(|(update, rebuild)| {
+            .filter_map(|update| {
                 Some(Held {
                     name: update.name.clone(),
                     version: update.version.clone(),
-                    reason: self.remember_failure(update, rebuild)?,
+                    reason: self.remember_failure(update, built_again_for(update, programs))?,
                 })
             })
             .collect();
-        if repeated.is_empty() || repeated.len() < again.len() {
+        if repeated.is_empty() || repeated.len() < unbuilt.len() {
             builds.errors.push(error);
         } else {
             self.late_holds.extend(repeated);
@@ -644,30 +652,22 @@ impl Run<'_> {
     /// Has the next plans hold the set or the build, rather than fail the
     /// same way each time, until it is worth trying again. Gives why it waits
     /// if the same build failed before.
-    fn remember_failure(&self, update: &ForeignUpdate, rebuild: &Rebuild) -> Option<HoldReason> {
+    fn remember_failure(
+        &self,
+        update: &ForeignUpdate,
+        rebuild: Option<&Rebuild>,
+    ) -> Option<HoldReason> {
         let path = self.target.maintainers();
         let mut maintainers = Maintainers::load(&path);
         let seen = maintainers.packages.get_mut(&update.name)?;
-        let (version, cause) = (update.version.clone(), rebuild.cause());
-        let before = seen
-            .failed
-            .as_ref()
-            .filter(|failed| failed.version == version && failed.cause == cause)
-            .cloned();
         let at = self.started.try_into().unwrap_or(i64::MAX);
-        let failed = FailedBuild {
-            version,
-            cause,
-            at,
-            times: before.as_ref().map_or(1, |before| before.times_by(at)),
-        };
-        let again = failed.again(at);
+        let (failed, waits) = FailedBuild::after(seen.failed.as_ref(), update, rebuild, at);
         seen.failed = Some(failed);
         // Unkept, the next update tries again.
         if let Err(error) = maintainers.save(&path) {
             eprintln!("{}: {error}", path.display());
         }
-        before.map(|_| rebuild.failed(again))
+        waits
     }
 }
 

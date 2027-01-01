@@ -200,6 +200,9 @@ planned.
   without the package, check the update in the window. A library or language that
   fixes a flaw used in attacks does not wait for the package. What the build
   needs is not installed, so no install script of it runs.
+- **Failed builds:** an update that does not build is reported once, and tried
+  again the next day, then once a week. It is tried at the next update once its
+  build in the AUR changes, or a package it names as needed has a new version.
 - **Kernel modules:** a module that an installed kernel lacks is built at the
   next update. A build that reads the kernel's version from `uname -r` finds the
   old one.

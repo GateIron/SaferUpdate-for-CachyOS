@@ -4,7 +4,7 @@
 //! On how many days no plan could be made since the last one that could.
 
 use crate::atomic;
-use crate::sources::is_another_day;
+use crate::failed_build::is_another_day;
 use serde::{Deserialize, Serialize};
 use std::io;
 use std::path::Path;

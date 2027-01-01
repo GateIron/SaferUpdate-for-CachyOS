@@ -873,6 +873,25 @@
           ]
         },
         {
+          "description": "Its new version could not be built.",
+          "type": "object",
+          "properties": {
+            "again": {
+              "description": "When it is tried again, in seconds since the Unix epoch.",
+              "type": "integer",
+              "format": "int64"
+            },
+            "kind": {
+              "type": "string",
+              "const": "update_build_failed"
+            }
+          },
+          "required": [
+            "kind",
+            "again"
+          ]
+        },
+        {
           "description": "Every other package is built on one that waits.",
           "type": "object",
           "properties": {

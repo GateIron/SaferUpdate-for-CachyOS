@@ -1275,7 +1275,10 @@ impl<'u> Run<'u> {
             match result {
                 Ok(()) => continue,
                 Err(BuildError::Held(reason)) => {
-                    self.late_holds.extend(base.iter().map(|update| Held {
+                    let told = self.late_holds.iter().map(|held| held.name.clone());
+                    let told: BTreeSet<String> = told.collect();
+                    let untold = base.iter().filter(|update| !told.contains(&update.name));
+                    self.late_holds.extend(untold.map(|update| Held {
                         name: update.name.clone(),
                         version: update.version.clone(),
                         reason: reason.clone(),
@@ -2512,6 +2515,7 @@ mod tests {
     use super::{build_order, changed_in_aur};
     use crate::plan::{Built, ForeignChange, ForeignUpdate, HoldReason, Origin};
     use crate::sources::AurPackage;
+    use std::collections::BTreeMap;
 
     fn update(name: &str, depends: &[&str], make_depends: &[&str]) -> ForeignUpdate {
         let list = |items: &[&str]| items.iter().map(|&item| item.to_owned()).collect();
@@ -2529,6 +2533,7 @@ mod tests {
             provides: Vec::new(),
             rebuild: None,
             also_for: Vec::new(),
+            against: BTreeMap::new(),
             maintainer: None,
             comaintainers: std::collections::BTreeSet::new(),
             last_modified: 0,

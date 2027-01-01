@@ -15,6 +15,7 @@
 //! one maintains, or that is new to the machine waits the rules' days, unless
 //! a person installs it sooner.
 
+use crate::failed_build;
 use crate::language::{self, LANGUAGES, Language};
 use crate::learned::Learned;
 use crate::modules::{Kernels, lacking, served};
@@ -212,15 +213,7 @@ pub(crate) fn updates(
         let vetting = vetting(kept, answer, &mut local.maintainers, &trust, updates, aur)
             .filter(|reason| !local.approves(&kept.name, &answer.version, reason));
         if updates {
-            let failed = rebuild.as_ref().and_then(|rebuild| {
-                failed(
-                    &local.maintainers.packages[&kept.name],
-                    answer,
-                    rebuild,
-                    &trust,
-                )
-            });
-            if let Some(reason) = local.unbuildable.clone().or(vetting).or(failed) {
+            if let Some(reason) = local.unbuildable.clone().or(vetting) {
                 found.barred.insert(kept.name.clone(), reason);
             }
             let from = kept.build.version.clone();
@@ -231,12 +224,11 @@ pub(crate) fn updates(
             });
         }
     }
-    found.bar_failed_needs(&local.maintainers, &trust);
-    found.bar_failing_bases();
     // Each package vetted is now recorded as waiting from now, so that the
     // record written after this plan is whole again.
     local.maintainers.lost = false;
     add_new_dependencies(&mut found, pending, manager, rules, aur, local, &trust);
+    failed_build::hold(&mut found, pending, manager, &local.maintainers, now);
     found
 }
 
@@ -321,53 +313,6 @@ impl Found {
             self.held.entry(package.to_owned()).or_insert(reason);
         }
     }
-
-    /// Has an update wait whose build failed for a program built again that
-    /// needs it, for as long as the program is.
-    fn bar_failed_needs(&mut self, maintainers: &Maintainers, trust: &Trust) {
-        for update in self
-            .updates
-            .iter()
-            .filter(|update| update.rebuild.is_none())
-        {
-            let seen = maintainers.packages.get(&update.name);
-            let Some(failed) = seen.and_then(|seen| seen.failed.as_ref()) else {
-                continue;
-            };
-            let mut rebuilds = self
-                .updates
-                .iter()
-                .filter_map(|other| other.rebuild.as_ref());
-            let again = failed.again(trust.now);
-            if let Some(rebuild) = rebuilds.find(|rebuild| rebuild.cause() == failed.cause)
-                && failed.version == update.version
-                && trust.now < again
-            {
-                let barred = self.barred.entry(update.name.clone());
-                barred.or_insert_with(|| rebuild.failed(again));
-            }
-        }
-    }
-
-    /// Has the updates built with one whose build failed wait as it does: the
-    /// same build makes them all.
-    fn bar_failing_bases(&mut self) {
-        let failing: Vec<(String, HoldReason)> = self
-            .updates
-            .iter()
-            .filter_map(|update| {
-                let reason = self.barred.get(&update.name)?;
-                matches!(reason, HoldReason::BuildFailed { .. })
-                    .then(|| (update.base.clone(), reason.clone()))
-            })
-            .collect();
-        for (base, reason) in &failing {
-            for update in self.updates.iter().filter(|update| update.base == *base) {
-                let barred = self.barred.entry(update.name.clone());
-                barred.or_insert_with(|| reason.clone());
-            }
-        }
-    }
 }
 
 /// Whether `rebuild` may cure `kept`: not when the build installed, `seen`
@@ -389,20 +334,6 @@ fn untried(
         ));
     }
     !tried
-}
-
-/// Why the AUR's `answer` is not built again for `rebuild` now, when the last
-/// build of the same for the same, as `seen`, failed.
-fn failed(
-    seen: &Seen,
-    answer: &AurPackage,
-    rebuild: &Rebuild,
-    trust: &Trust,
-) -> Option<HoldReason> {
-    let failed = seen.failed.as_ref()?;
-    let again = failed.again(trust.now);
-    let same = failed.version == answer.version && failed.cause == rebuild.cause();
-    (same && trust.now < again).then(|| rebuild.failed(again))
 }
 
 /// The foreign packages `pending` keeps that update from the AUR: all but
@@ -493,6 +424,7 @@ fn update(
         provides: answer.provides.clone(),
         rebuild,
         also_for: Vec::new(),
+        against: BTreeMap::new(),
         maintainer: answer.maintainer.clone(),
         comaintainers: answer.comaintainers.clone(),
         last_modified: answer.last_modified,

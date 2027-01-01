@@ -9,13 +9,14 @@
 mod support;
 
 use saferupdate_core::conflicts::FileConflict;
+use saferupdate_core::failed_build::FailedBuild;
 use saferupdate_core::plan::{
     Built, Change, ForeignChange, HoldReason, KeptFor, Missing, Need, Plan, Rebuild, Status,
 };
 use saferupdate_core::planner::Local;
 use saferupdate_core::record::Held;
 use saferupdate_core::rules::Rules;
-use saferupdate_core::sources::{FailedBuild, Seen, Upkeep, Waiting};
+use saferupdate_core::sources::{Seen, Upkeep, Waiting};
 use std::collections::BTreeSet;
 use support::shown::pick_from;
 use support::{
@@ -451,6 +452,7 @@ fn with_failed_build(name: &str, cause: &str) -> Local {
             cause: cause.to_owned(),
             at: CREATED - 3_600,
             times: 1,
+            ..FailedBuild::default()
         }),
         ..Seen::of(&recorded.aur.packages[0], "1.0-1")
     };
@@ -565,6 +567,99 @@ fn a_library_waits_for_a_program_not_built_again_unless_picked_or_under_attack()
     }
 }
 
+/// It is tried again the next night, then each week, or as soon as the AUR or
+/// what it is built against has something new. What it needs new from the AUR
+/// is not installed meanwhile.
+#[test]
+fn an_update_that_did_not_build_waits_until_it_may() {
+    const SAME: [&str; 5] = ["2-1", "6.0-1", "15.1-1", "1-1", "0"];
+    let against = [("qt", "6.0"), ("gcc", "15.1"), ("helper", "1-1 0")];
+    for (what, [version, qt, gcc, helper, pushed], times, hours_ago, builds) in [
+        ("the same night", SAME, 1, 3, false),
+        ("the next night", SAME, 1, 23, true),
+        ("the night after", SAME, 2, 24, false),
+        ("the next week", SAME, 2, 7 * 24, true),
+        (
+            "version",
+            ["3-1", "6.0-1", "15.1-1", "1-1", "0"],
+            2,
+            3,
+            true,
+        ),
+        (
+            "revision",
+            ["2-1", "6.0-1", "15.1-1", "1-1", "9"],
+            2,
+            3,
+            true,
+        ),
+        (
+            "library",
+            ["2-1", "6.1-1", "15.1-1", "1-1", "0"],
+            2,
+            3,
+            true,
+        ),
+        (
+            "rebuild",
+            ["2-1", "6.0-2", "15.1-1", "1-1", "0"],
+            2,
+            3,
+            false,
+        ),
+        (
+            "compiler",
+            ["2-1", "6.0-1", "15.2-1", "1-1", "0"],
+            2,
+            3,
+            true,
+        ),
+        ("helper", ["2-1", "6.0-1", "15.1-1", "1-2", "0"], 2, 3, true),
+    ] {
+        let machine = Machine::new()
+            .installed([pkg("app", "1-1"), pkg("qt", qt), pkg("editor", "1-1")])
+            .repo("extra", [pkg("gcc", gcc), pkg("editor", "2-1")]);
+        let mut recorded = Recorded::new()
+            .in_aur("app", version, &["qt", "helper"], &["gcc"])
+            .pushed("app", pushed.parse().unwrap())
+            .in_aur("helper", helper, &[], &[]);
+        let failed = FailedBuild {
+            version: "2-1".to_owned(),
+            against: against
+                .map(|(name, version)| (name.to_owned(), version.to_owned()))
+                .into(),
+            at: CREATED - hours_ago * 3_600,
+            times,
+            ..FailedBuild::default()
+        };
+        let seen = Seen {
+            failed: Some(failed),
+            ..Seen::of(&recorded.aur.packages[0], "1-1")
+        };
+        let waiting = Waiting::of(&recorded.aur.packages[1], None, 0);
+        let mut local = Local::default();
+        let maintainers = &mut local.maintainers;
+        maintainers.packages.insert("app".to_owned(), seen);
+        maintainers.new.insert("helper".to_owned(), waiting);
+
+        let plan = machine.plan_settled(&Rules::default(), &mut recorded, &mut local);
+
+        installs(&plan, "editor");
+        let built = plan.foreign_installs().count();
+        assert_eq!(built, if builds { 2 } else { 0 }, "{what}: {plan:#?}");
+        if !builds {
+            let reason = &foreign(&plan, "app").status;
+            let is_told = matches!(
+                reason,
+                Status::Hold {
+                    reason: HoldReason::UpdateBuildFailed { .. }
+                }
+            );
+            assert!(is_told, "{what}: {reason:?}");
+        }
+    }
+}
+
 /// A person who had Python install without it is not asked again at Python's
 /// next update.
 #[test]
@@ -612,6 +707,7 @@ fn failed_for(cause: &str, times: u32, hours_ago: i64) -> Seen {
             cause: cause.to_owned(),
             at: CREATED - hours_ago * 3_600,
             times,
+            ..FailedBuild::default()
         }),
         ..Seen::of(&recorded.aur.packages[0], "8.055-1")
     }

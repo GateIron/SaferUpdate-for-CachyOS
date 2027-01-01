@@ -2795,6 +2795,44 @@ fn a_program_that_could_not_be_tried_is_not_tried_again_that_night() {
     }
 }
 
+/// Whether it is its own build that fails or that of a package new to the
+/// machine that it needs.
+#[test]
+#[ignore = "installs packages: root in a throwaway container only"]
+fn an_update_that_keeps_failing_to_build_is_told_of_once() {
+    let _serial = installing();
+    let rules = Rules::default();
+    for (depends, app, helper) in [(&[][..], "false", "true"), (&["helper"], "true", "false")] {
+        let (sandbox, _, _, aur) = needing_helper(depends, &[], 0);
+        for (name, version, build) in [("app", "2-1", app), ("helper", "1-1", helper)] {
+            fs::rename(
+                aur.path().join(format!("{name}.git")),
+                aur.path().join(format!("{name}.replaced")),
+            )
+            .unwrap();
+            in_local_aur(aur.path(), name, version, version, build);
+        }
+        let run = |pushed: i64| {
+            let mut recorded = Recorded::new()
+                .in_aur("app", "2-1", depends, &[])
+                .pushed("app", pushed)
+                .in_aur("helper", "1-1", &[], &[]);
+            let record = update(&sandbox, &rules).run(recorded.sources());
+            assert_follows_schema(&record);
+            fail_earlier(&sandbox);
+            let held = record.held.iter().filter(|held| held.name == "app");
+            let reasons: Vec<&HoldReason> = held.map(|held| &held.reason).collect();
+            let waits = matches!(reasons[..], [HoldReason::UpdateBuildFailed { .. }]);
+            (record.outcome, waits)
+        };
+
+        assert_eq!(run(0), (Outcome::Failed, false));
+        assert_eq!(run(0), (Outcome::NothingToInstall, true));
+        assert_eq!(sandbox.installed("editor").as_deref(), Some("2-1"));
+        assert_eq!(run(1), (Outcome::Failed, false), "a new revision");
+    }
+}
+
 #[test]
 #[ignore = "installs packages: root in a throwaway container only"]
 fn a_build_of_another_version_than_its_srcinfo_says_waits() {

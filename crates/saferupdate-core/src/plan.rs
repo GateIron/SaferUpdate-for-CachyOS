@@ -999,6 +999,11 @@ pub enum HoldReason {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         built_for: Option<String>,
     },
+    /// Its new version could not be built.
+    UpdateBuildFailed {
+        /// When it is tried again, in seconds since the Unix epoch.
+        again: i64,
+    },
     /// Every other package is built on one that waits.
     EverythingWaits {
         /// The package it waits for.
@@ -1378,14 +1383,15 @@ impl fmt::Display for HoldReason {
                 let built_for = built_for.as_deref().unwrap_or("kernel");
                 write!(
                     f,
-                    "Held because it could not be built for the new {built_for}. Trying again "
-                )?;
-                if is_over(*again) {
-                    write!(f, "at the next check.")
-                } else {
-                    write!(f, "{}.", Moment(*again))
-                }
+                    "Held because it could not be built for the new {built_for}. {}",
+                    TryingAgain(*again)
+                )
             }
+            Self::UpdateBuildFailed { again } => write!(
+                f,
+                "Held because it could not be built. {}",
+                TryingAgain(*again)
+            ),
             Self::UnreadNews { title, link } => write!(
                 f,
                 "Held pending handling of manual steps from {title} ({link})."
@@ -1583,6 +1589,19 @@ fn is_over(qualifies: i64) -> bool {
     qualifies <= Timestamp::now().as_second()
 }
 
+/// When a build is tried again, in seconds since the Unix epoch.
+struct TryingAgain(i64);
+
+impl fmt::Display for TryingAgain {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if is_over(self.0) {
+            f.write_str("Trying again at the next check.")
+        } else {
+            write!(f, "Trying again {}.", Moment(self.0))
+        }
+    }
+}
+
 /// A moment in seconds since the Unix epoch, shown in local time as the
 /// minute by which it has come.
 struct Moment(i64);
@@ -1668,6 +1687,12 @@ pub struct ForeignUpdate {
     /// Why else it is: one build is for everything that installs.
     #[serde(skip)]
     pub also_for: Vec<Rebuild>,
+    /// The packages it is built against, which may cure a build of it that
+    /// failed, each with what would change when they do: those it names, as
+    /// they are before the update, and those it is built again for, as the
+    /// update brings them.
+    #[serde(skip)]
+    pub against: BTreeMap<String, String>,
     /// Its maintainer in the AUR, or none when it is orphaned.
     #[serde(default)]
     pub maintainer: Option<String>,

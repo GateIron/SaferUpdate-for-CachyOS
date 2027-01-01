@@ -186,7 +186,7 @@ mod tests {
     use crate::plan::{Built, ForeignChange, ForeignUpdate, Origin};
     use crate::sources::Unavailable;
     use std::cell::RefCell;
-    use std::collections::BTreeSet;
+    use std::collections::{BTreeMap, BTreeSet};
 
     fn update(base: &str, version: &str, last_modified: i64) -> ForeignUpdate {
         ForeignUpdate {
@@ -203,6 +203,7 @@ mod tests {
             provides: Vec::new(),
             rebuild: None,
             also_for: Vec::new(),
+            against: BTreeMap::new(),
             maintainer: None,
             comaintainers: BTreeSet::new(),
             last_modified,

@@ -178,9 +178,35 @@ fn a_build_cachyos_made_since_the_report_closed_installs() {
     assert!(!waits_once_closed("cachyos", (2, 2), 3));
 }
 
+/// Its fix may not have reached the repository or the mirror yet.
 #[test]
-fn a_build_made_as_arch_s_installs_once_the_report_closes() {
-    assert!(!waits_once_closed("core", (13, 13), 0));
+fn a_build_with_the_fault_waits_seven_days_after_the_report_closes() {
+    assert!(waits_once_closed("core", (13, 13), 0));
+    assert!(waits_once_closed("core", (13, 13), 6));
+    assert!(!waits_once_closed("core", (13, 13), 7));
+}
+
+#[test]
+fn the_build_with_arch_s_fix_installs_once_the_report_closes() {
+    assert!(!waits_once_closed("core", (4, 4), 3));
+}
+
+#[test]
+fn one_built_again_waits_after_the_report_closes_unless_it_names_the_release_before() {
+    let waits = |version: &str, title: &str| {
+        let machine = Machine::new().installed([pkg("viewer", "1.0-1")]).repo(
+            "cachyos-extra-v3",
+            [pkg("viewer", version)
+                .built(days_ago(10))
+                .published(days_ago(10))],
+        );
+        let report = Recorded::new().reported("viewer", title, "", days_ago(12));
+        let plan = plan(&machine, &mut report.closed(days_ago(1)));
+        plan.package("viewer").unwrap().status != Status::Install
+    };
+
+    assert!(waits("2.0-1.1", "viewer 2.0-1 deletes files"));
+    assert!(!waits("2.0-2.1", "viewer 2.0-1 deletes files"));
 }
 
 #[test]

@@ -29,7 +29,8 @@ pub(super) struct ReportRules {
     /// Days a report counts, from when it was opened.
     pub(super) days: u32,
     /// Days a later version than the one reported is out before it may install,
-    /// and a build CachyOS made itself before Arch closed the report.
+    /// and a build CachyOS made itself before Arch closed the report. For as many
+    /// after that, the report counts against a build that has the fault.
     pub(super) later_version_days: u32,
     /// A package made again within this many days of a report, or within
     /// [`Self::later_version_days`] where those are more, counts as the build
@@ -328,7 +329,6 @@ impl OpenProblems<'_> {
                 .max(self.rules.later_version_days),
         );
         let filed = filed.into_iter().flatten();
-        let filed = filed.filter(move |report| !self.is_over(report, node, version, published));
         let filed = filed.filter_map(move |report| {
             let named = named(report).collect::<Vec<_>>();
             let of_build = |was_out| bearing(&named, installed, version, was_out, true);
@@ -336,7 +336,15 @@ impl OpenProblems<'_> {
                 let may_be_same = is_again && published <= report.opened + lag;
                 (may_be_same && of_build(true).is_some()).then_some(Bearing::EarlierBuild)
             })?;
-            Some((report, bearing))
+            let has_it = match bearing {
+                Bearing::ThisBuild => true,
+                // One that names the release before it is fixed in this one.
+                Bearing::EarlierBuild => {
+                    is_again && !named.iter().any(|name| is_earlier_release(name, version))
+                }
+                Bearing::EarlierVersion => false,
+            };
+            (!self.is_over(report, node, version, published, has_it)).then_some((report, bearing))
         });
         let titled = self.titled.iter().filter_map(move |report| {
             let title = report.title.to_lowercase();
@@ -361,15 +369,27 @@ impl OpenProblems<'_> {
     /// Whether `report`, filed with Arch, was closed and so counts no more
     /// against `version` of the package `node` offers, out since `published`.
     /// Arch closes one once its own package is fixed, which leaves the fault in
-    /// an older build that was out by then. A build that CachyOS made before may
-    /// lack the fix, so against that it counts a while longer.
-    fn is_over(&self, report: &Report, node: &Node<'_>, version: &str, published: i64) -> bool {
+    /// an older build that was out by then. The fix may not have arrived yet, so
+    /// the report counts a while longer against the build offered when that
+    /// `has_it`, as it does against one that CachyOS made before.
+    fn is_over(
+        &self,
+        report: &Report,
+        node: &Node<'_>,
+        version: &str,
+        published: i64,
+        has_it: bool,
+    ) -> bool {
         let Some(closed) = report.closed else {
             return false;
         };
         let offered = &node.offer().package;
         if self.rules.is_arch_s(node) {
-            return offered.version == version || published > closed;
+            return if offered.version == version {
+                !has_it || closed + days(self.rules.later_version_days) <= self.now
+            } else {
+                published > closed
+            };
         }
         // When an older build was made is not known.
         let is_made_since = offered.version == version && offered.build_date > closed;
@@ -597,6 +617,14 @@ fn is_built_again(version: &str) -> bool {
     version
         .rsplit_once('-')
         .is_some_and(|(_, release)| release != "1")
+}
+
+/// Whether `named` is of the same version as `version`, and of an earlier
+/// release that Arch made of it.
+fn is_earlier_release(named: &str, version: &str) -> bool {
+    let ((named, its_release), (version, release)) = (parts(named), parts(version));
+    let releases = its_release.zip(release);
+    named == version && releases.is_some_and(|(its, own)| vercmp(its, own) == Ordering::Less)
 }
 
 /// How a report that names the versions `named`, if any, bears on the build

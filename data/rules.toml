@@ -120,7 +120,8 @@ labels = ["scope::regression", "severity::1-critical", "severity::2-high"]
 # Where a fix Arch made is in the next build. CachyOS makes the packages in its
 # other repositories itself, and a build there waits until the report closes. If
 # it was made before then, it waits until it has also been out for
-# later_version_days since.
+# later_version_days since. So does a build reported that is still the newest
+# when its report closes: the fix has yet to arrive.
 repositories = [
     "core",
     "extra",

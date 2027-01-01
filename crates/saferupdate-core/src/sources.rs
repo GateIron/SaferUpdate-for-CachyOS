@@ -421,11 +421,12 @@ pub struct FailedBuild {
 }
 
 impl FailedBuild {
-    /// When it is tried again, as of `now`: the next day, as what it could not
-    /// download may be there by then, and after that each week.
+    /// When it is tried again, as of `now`: the next night, as what it could
+    /// not download may be there by then, and after that each week. Early
+    /// enough for that night's update when this one ran in the evening.
     pub(crate) fn again(&self, now: i64) -> i64 {
         let days = if self.times < 2 { 1 } else { 7 };
-        self.at.min(now).saturating_add(days * 86_400)
+        self.at.min(now).saturating_add(days * 86_400 - 18 * 3_600)
     }
 }
 

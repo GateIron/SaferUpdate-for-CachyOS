@@ -556,7 +556,7 @@ fn a_kernel_waits_for_a_module_not_built_again_unless_picked() {
             Local::default(),
         ),
         (true, network_module(), in_aur(&[]), failed(1, 3)),
-        (false, network_module(), in_aur(&[]), failed(1, 24)),
+        (false, network_module(), in_aur(&[]), failed(1, 9)),
         (true, network_module(), in_aur(&[]), failed(2, 6 * 24)),
         (false, network_module(), in_aur(&[]), failed(3, 7 * 24)),
         (false, with_dkms, Recorded::new(), Local::default()),

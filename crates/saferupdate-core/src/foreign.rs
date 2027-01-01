@@ -93,6 +93,9 @@ pub(crate) struct Found {
     /// them, for a foreign package that is not built again for them now, by
     /// name, and why.
     pub held: BTreeMap<String, HoldReason>,
+    /// Those of them that one of GateIron's packages would not run without,
+    /// which wait even when they fix a flaw under attack.
+    pub held_for_gateiron: BTreeSet<String>,
     pub dropped: BTreeSet<DroppedSoname>,
     pub warnings: Vec<String>,
     /// What to warn of a library, by name, should it install all the same as
@@ -256,7 +259,11 @@ pub(crate) fn tie_releases(
             release.rebuild = cured.next();
             release.also_for = cured.collect();
         }
-        found.hold_for(&undeclared(kept_back), kept);
+        // One it declares too: libalpm does not refuse to drop what another
+        // package is built again for.
+        found.hold_for(&kept_back, kept);
+        let libraries = kept_back.iter().filter_map(Rebuild::built_for);
+        found.held_for_gateiron.extend(libraries.map(str::to_owned));
     }
 }
 

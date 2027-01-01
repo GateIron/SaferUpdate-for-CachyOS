@@ -116,39 +116,75 @@ fn a_release_the_installed_build_of_a_held_package_does_for_installs() {
 }
 
 /// As pacman does to SaferUpdate, which links its library and does not say so.
+/// A fix for a flaw under attack is no exception, though it installs without
+/// `bar-app`, which the AUR does not have: of that fix, only what does not need
+/// the library goes ahead.
 #[test]
 fn a_library_waits_for_a_release_of_what_links_it() {
-    let signer = Signer::new();
-    let libfoo = |version: u32| {
-        pkg("libfoo", &format!("{version}-1")).provides(&format!("libfoo.so={version}-64"))
+    let (signer, stranger) = (Signer::new(), Signer::new());
+    let library = |name: &str, version: u32| {
+        let soname = format!("{name}.so={version}-64");
+        pkg(name, &format!("{version}-1")).provides(&soname)
     };
-    let (program, _) = program_linking(&["foo"], 1);
-    let installed = pkg("logout-screen-plus", "0.7.0-1").file("usr/bin/lsp", program);
+    let tools = |version| pkg("foo-tools", version).base("libfoo");
+    let user = pkg("user", "2-1")
+        .depends("libfoo=2-1")
+        .depends("libbar=2-1");
+    let linking = |library| program_linking(&[library], 1).0;
+    let installed = pkg("logout-screen-plus", "0.7.0-1").file("usr/bin/lsp", linking("foo"));
     let declared = installed.clone().depends("libfoo.so=1-64");
     let package = pkg("logout-screen-plus", "0.8.0-1");
     let needs_old = package.clone().depends("libfoo.so=1-64");
-    for (installed, mut recorded, releases, goes) in [
+    let needs_more = package.clone().depends("gone");
+    for (installed, recorded, releases, goes) in [
         (&installed, signed(&package, &signer), 1, true),
         (&declared, signed(&package, &signer), 1, true),
         (&installed, signed(&needs_old, &signer), 1, false),
+        (&installed, signed(&needs_more, &signer), 0, false),
+        (&installed, signed(&package, &stranger), 0, false),
         (&installed, release(&package), 0, false),
         (&installed, Recorded::new(), 0, false),
+        (&declared, Recorded::new(), 0, false),
     ] {
         let machine = Machine::new()
-            .installed([libfoo(1), installed.clone()])
-            .repo("extra", [libfoo(2)]);
+            .installed([library("libfoo", 1), library("libbar", 1), tools("1-1")])
+            .installed([pkg("user", "1-1"), pkg("apart", "1-1"), installed.clone()])
+            .installed([
+                pkg("foo-app", "1-1").depends("libfoo.so=1-64"),
+                pkg("bar-app", "1-1").file("usr/bin/bar", linking("bar")),
+            ])
+            .repo("extra", [library("libfoo", 2), library("libbar", 2)])
+            .repo("fixes", [tools("2-1"), user.clone(), pkg("apart", "2-1")]);
+        let mut recorded = recorded.in_aur("foo-app", "1-1", &[], &[]);
+        for is_attacked in [false, true] {
+            if is_attacked {
+                for fixed in ["libfoo", "user", "apart"] {
+                    recorded = recorded.flaw("CVE-2026-1", true, fixed, "1-1", "2-1");
+                }
+            }
 
-        let plan = machine.plan_with(&signer.rules(), &mut recorded);
+            let plan = machine.plan_with(&signer.rules(), &mut recorded);
 
-        assert_eq!(plan.gateiron_installs().count(), releases);
-        if goes {
-            installs(&plan, "libfoo");
-        } else {
-            let reason = HoldReason::NeededByHeld {
-                waits_for: "logout-screen-plus".to_owned(),
-                dependency: "libfoo.so=1-64".to_owned(),
-            };
-            assert_eq!(holds(&plan, "libfoo"), &reason);
+            assert_eq!(plan.gateiron_installs().count(), releases);
+            installs(&plan, "apart");
+            if goes {
+                installs(&plan, "libfoo");
+                installs(&plan, "foo-tools");
+            } else {
+                let reason = HoldReason::NeededByHeld {
+                    waits_for: "logout-screen-plus".to_owned(),
+                    dependency: "libfoo.so=1-64".to_owned(),
+                };
+                assert_eq!(holds(&plan, "libfoo"), &reason);
+                holds(&plan, "foo-tools");
+            }
+            for name in ["libbar", "user"] {
+                if goes && is_attacked {
+                    installs(&plan, name);
+                } else {
+                    holds(&plan, name);
+                }
+            }
         }
     }
 }

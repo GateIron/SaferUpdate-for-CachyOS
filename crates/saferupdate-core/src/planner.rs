@@ -679,14 +679,7 @@ impl<M: PackageManager> Planning<'_, '_, M> {
         let names = self.offers.iter().map(|offer| &offer.package.name);
         let mut held = self.local.stopped.clone();
         held.extend(ignored(names, self.manager));
-        if let Choice::Recommended | Choice::Trying(_) = choice {
-            for (package, reason) in &self.found.held {
-                if !self.is_urgent(package, &held) {
-                    held.entry(package.clone())
-                        .or_insert_with(|| reason.clone());
-                }
-            }
-        }
+        held.extend(self.held_for_programs(choice, &held));
         if let Choice::Picked { rest, .. } = choice {
             for (name, reason) in rest {
                 held.entry(name.clone()).or_insert_with(|| reason.clone());
@@ -716,6 +709,7 @@ impl<M: PackageManager> Planning<'_, '_, M> {
                     let learned = &self.local.learned;
                     let mut unmet = resolution.unmet(learned, self.offers, self.kept, &installs);
                     unmet.extend(self.conflicting(&resolution, &installs));
+                    unmet.extend(self.held_for_programs(choice, &resolution.holds));
                     let foreign = rules::foreign(
                         self.graph,
                         &resolution.holds,
@@ -724,7 +718,9 @@ impl<M: PackageManager> Planning<'_, '_, M> {
                         choice.deciding().ties(),
                     );
                     let unbuilt = unbuilt(&foreign, &resolution.holds, |program, package| {
-                        choice.leaves(program) || self.is_urgent(package, &resolution.holds)
+                        choice.leaves(program)
+                            || !self.rules.is_gateiron(program)
+                                && self.is_urgent(package, &resolution.holds)
                     });
                     let unfit = resolution.may_unfit(&decisions, self.offers)
                         || choice.is_a_persons()
@@ -773,6 +769,22 @@ impl<M: PackageManager> Planning<'_, '_, M> {
         Err(refused.map_or(Error::Unsettled(MAX_ATTEMPTS), Error::Unresolved))
     }
 
+    /// The libraries, languages and kernels not in `holds` that wait for a
+    /// foreign package, by name, and why.
+    fn held_for_programs(
+        &self,
+        choice: &Choice,
+        holds: &BTreeMap<String, HoldReason>,
+    ) -> BTreeMap<String, HoldReason> {
+        if choice.is_a_persons() {
+            return BTreeMap::new();
+        }
+        let held = self.found.held.iter();
+        held.filter(|(package, _)| !holds.contains_key(*package) && !self.is_urgent(package, holds))
+            .map(|(package, reason)| (package.clone(), reason.clone()))
+            .collect()
+    }
+
     /// Whether a library or a language installs whatever program cannot be built
     /// for it, as a fix for a flaw under attack installs only with it, with what
     /// waits in `holds`.
@@ -795,11 +807,14 @@ impl<M: PackageManager> Planning<'_, '_, M> {
         if libraries.is_empty() {
             return BTreeMap::new();
         }
-        let fixing = rules::fixing_attacked(self.graph, self.sources.flaws, warnings);
+        let mut fixing = rules::fixing_attacked(self.graph, self.sources.flaws, warnings);
         if fixing.is_empty() {
             return BTreeMap::new();
         }
         let needs = rules::together(self.graph, self.rules, &self.needs_without(&[]));
+        let for_gateiron = self.found.held_for_gateiron.iter().map(String::as_str);
+        let waiting = rules::needing(for_gateiron, &needs);
+        fixing.retain(|fix| !waiting.contains(fix));
         libraries
             .into_iter()
             .map(|library| {

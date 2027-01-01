@@ -2593,10 +2593,15 @@ fn a_report_on_any_part_or_its_wait_holds_the_whole_set() {
 
     assert_eq!(older(Recorded::new(), ""), set.len());
     for (name, version, ..) in set {
-        let reported = Recorded::new()
-            .reported(name, "black screen", "", days_ago(3))
-            .about_versions(&[version]);
-        assert_eq!(older(reported, ""), 0, "{name}");
+        let reported = || {
+            Recorded::new()
+                .reported(name, "black screen", "", days_ago(3))
+                .about_versions(&[version])
+        };
+        assert_eq!(older(reported(), ""), 0, "{name}");
+        // Arch closes it once the next version has the fix.
+        let fixed_since = reported().closed(days_ago(2));
+        assert_eq!(older(fixed_since, ""), 0, "{name}");
         assert_eq!(older(Recorded::new(), name), 0, "{name}");
     }
 }

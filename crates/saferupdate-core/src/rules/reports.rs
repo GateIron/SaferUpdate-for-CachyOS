@@ -360,17 +360,21 @@ impl OpenProblems<'_> {
 
     /// Whether `report`, filed with Arch, was closed and so counts no more
     /// against `version` of the package `node` offers, out since `published`.
-    /// Arch closes one once its own package is fixed. A build that CachyOS
-    /// made before may lack the fix, so against that it counts a while longer.
+    /// Arch closes one once its own package is fixed, which leaves the fault in
+    /// an older build that was out by then. A build that CachyOS made before may
+    /// lack the fix, so against that it counts a while longer.
     fn is_over(&self, report: &Report, node: &Node<'_>, version: &str, published: i64) -> bool {
         let Some(closed) = report.closed else {
             return false;
         };
-        // When an older build was made is not known.
         let offered = &node.offer().package;
+        if self.rules.is_arch_s(node) {
+            return offered.version == version || published > closed;
+        }
+        // When an older build was made is not known.
         let is_made_since = offered.version == version && offered.build_date > closed;
         let ends = closed.max(published) + days(self.rules.later_version_days);
-        self.rules.is_arch_s(node) || is_made_since || ends <= self.now
+        is_made_since || ends <= self.now
     }
 
     /// Whether a change to the package since `report`, and before the build out

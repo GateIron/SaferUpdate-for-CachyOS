@@ -103,6 +103,11 @@ to be safe.*</ins>
 A fix for a flaw in CISA's catalog of those used in attacks installs at once,
 unless a problem is reported in that build.
 
+The window's How Long Updates Wait page changes these waits, up to 60 days
+each, and its Revert to Defaults button puts back the recommended ones. An
+update with an open report of a serious problem waits whatever they are, and a
+security fix never waits longer than another kernel or driver.
+
 A wait counts from when the update reached its repository, or for an AUR
 package from when the change was first seen and its build was pushed, whichever
 is later. It ends as its last day begins, local time. The window shows that
@@ -211,8 +216,9 @@ the shipped one whole. A key the rules do not know is ignored, with a
 warning in each plan. While the file holds a value the rules refuse, or a key
 twice, updates and checks are paused, and the window, the tray, the command and
 the last run say which and why; the window offers to revert to the shipped
-settings, which keeps the file as `saferupdate.conf.old`. The file is read again
-at each call, so the next check after it is put right runs.
+settings, which keeps the file as `saferupdate.conf.old`. The waits set in the
+window are written there too, with all else in the file left as it is. The file
+is read again at each call, so the next check after it is put right runs.
 
 ## Releasing
 

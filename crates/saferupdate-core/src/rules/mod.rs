@@ -27,6 +27,7 @@ mod nvidia;
 mod release;
 mod reports;
 mod values;
+mod waits;
 mod walkback;
 
 pub(crate) use flaws::FlawRules;
@@ -34,6 +35,7 @@ pub(crate) use foreign::foreign;
 pub(crate) use graph::{Graph, Ties};
 pub(crate) use needs::{Needs, built_on, needing, needs, sets};
 pub(crate) use reports::ArchReports;
+pub use waits::{Wait, WaitFor, set_waits};
 
 use crate::Error;
 use crate::kept::{Kept, KeptBuild};
@@ -240,17 +242,19 @@ impl Rules {
     /// As for [`Self::with_overrides`], and when `defaults` does not
     /// describe the rules.
     pub fn layered(defaults: &str, overrides: &Path) -> Result<Self, Error> {
+        let text = read(overrides)?.unwrap_or_default();
+        Self::reading(defaults, overrides, &text)
+    }
+
+    /// As [`Self::layered`], with `text` as what is in `overrides`.
+    fn reading(defaults: &str, overrides: &Path, text: &str) -> Result<Self, Error> {
         let shipped = Path::new("rules.toml");
         let defaults_table = parse(shipped, defaults)?;
-        let rules =
-            Self::deserialize(defaults_table.clone()).map_err(|error| Error::RulesInvalid {
-                path: shipped.to_owned(),
-                why: error.message().to_owned(),
-            })?;
-        let Some(text) = read(overrides)? else {
-            return Ok(rules);
-        };
-        let mut overriding = parse(overrides, &text)?;
+        Self::deserialize(defaults_table.clone()).map_err(|error| Error::RulesInvalid {
+            path: shipped.to_owned(),
+            why: error.message().to_owned(),
+        })?;
+        let mut overriding = parse(overrides, text)?;
         let mut unrecognized = Vec::new();
         loop {
             let mut table = defaults_table.clone();
@@ -316,6 +320,7 @@ impl Rules {
         rules.boot.replacement_wait_days = 0;
         rules.boot.urgent_wait_days = 0;
         rules.releases.series_wait_days = 0;
+        rules.releases.foundation_wait_days = None;
         rules.releases.build_wait_days = 0;
         rules.reports.later_version_days = 0;
         rules

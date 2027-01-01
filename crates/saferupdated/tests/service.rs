@@ -1050,6 +1050,37 @@ fn invalid_settings_are_set_aside_when_asked() {
 }
 
 #[test]
+fn a_wait_is_set_in_the_settings_and_told() {
+    let running = Running::idle(Policy::Allow);
+    let config = running.dir.path().join("saferupdate.conf");
+    fs::write(&config, "[news]\nrecent_days = 9\n").unwrap();
+    let service = running.service();
+    let desktop = || {
+        let waits: serde_json::Value = serde_json::from_str(&service.waits().unwrap()).unwrap();
+        waits[2].clone()
+    };
+    let told = |days: u32| {
+        serde_json::json!({
+            "name": "desktop", "days": days, "recommended": 7, "least": 1, "most": 60,
+        })
+    };
+
+    assert_eq!(desktop(), told(7));
+    service.set_waits(r#"{"desktop": 10}"#).unwrap();
+    assert_eq!(desktop(), told(10));
+    let too_long = service.set_waits(r#"{"desktop": 61}"#);
+
+    assert_eq!(
+        error_name(too_long),
+        "org.freedesktop.DBus.Error.InvalidArgs"
+    );
+    assert_eq!(
+        fs::read_to_string(&config).unwrap(),
+        "[news]\nrecent_days = 9\n\n[releases]\nseries_wait_days = 10\nfoundation_wait_days = 7\n"
+    );
+}
+
+#[test]
 fn the_command_line_turns_the_schedule_on_and_off() {
     let running = Running::idle(Policy::Allow);
     let said = |out: &str| (Some(0), out.to_owned(), String::new());

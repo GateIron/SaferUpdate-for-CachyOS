@@ -7,6 +7,7 @@
 #include <QDateTime>
 #include <QObject>
 #include <QStringList>
+#include <QVariantList>
 #include <QVariantMap>
 #include <qqmlintegration.h>
 
@@ -33,6 +34,9 @@ class ServiceClient : public QObject
     Q_PROPERTY(bool scheduleEnabled READ scheduleEnabled NOTIFY scheduleChanged)
     // Minutes after midnight, local time.
     Q_PROPERTY(int scheduleTime READ scheduleTime NOTIFY scheduleChanged)
+    // The waits a person may set, each as the service gives it: its name, days,
+    // recommended, least and most. Empty while the settings are not valid.
+    Q_PROPERTY(QVariantList waits READ waits NOTIFY waitsChanged)
     Q_PROPERTY(QDateTime countdownEnds READ countdownEnds NOTIFY countdownEndsChanged)
     // The computer runs older builds than are installed until it restarts.
     Q_PROPERTY(bool restartNeeded READ restartNeeded NOTIFY restartNeededChanged)
@@ -81,6 +85,7 @@ public:
         AcknowledgeNews,
         Install,
         RevertSettings,
+        SetWaits,
     };
     Q_ENUM(Operation)
 
@@ -94,6 +99,7 @@ public:
     QString lastRun() const;
     bool scheduleEnabled() const;
     int scheduleTime() const;
+    QVariantList waits() const;
     QDateTime countdownEnds() const;
     bool restartNeeded() const;
     bool servicesOutdated() const;
@@ -114,6 +120,8 @@ public:
     Q_INVOKABLE void acknowledgeNews(const QStringList &ids);
     // Sets /etc/saferupdate.conf aside, so that the shipped settings apply.
     Q_INVOKABLE void revertSettings();
+    // Sets the days of each wait named, then checks again.
+    Q_INVOKABLE void setWaits(const QVariantMap &waits);
     // Installs only what is picked, an UpdateChoice's picked().
     Q_INVOKABLE void install(const QString &picked);
     // Installs SaferUpdate's own newest release, if there is a newer one, and
@@ -129,6 +137,7 @@ Q_SIGNALS:
     void planChanged();
     void lastRunChanged();
     void scheduleChanged();
+    void waitsChanged();
     void countdownEndsChanged();
     void restartNeededChanged();
     void servicesOutdatedChanged();
@@ -166,6 +175,7 @@ private:
     QString m_lastRun;
     bool m_scheduleEnabled = false;
     int m_scheduleTime = 0;
+    QVariantList m_waits;
     QDateTime m_countdownEnds;
     bool m_restartNeeded = false;
     bool m_servicesOutdated = false;

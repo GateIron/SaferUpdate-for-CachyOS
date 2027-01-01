@@ -483,14 +483,18 @@ fn a_report_that_names_no_version_is_about_what_is_built_again_soon_after() {
     let mut recorded = Recorded::new().reported("rabbitmq", "it crashes", "", days_ago(9));
 
     let soon = plan(&machine(days_ago(8)), &mut recorded);
+    let unwaited = Rules::default().without_time_waits();
+    let skipped = machine(days_ago(8)).plan_with(&unwaited, &mut recorded);
     let later = plan(&machine(days_ago(1)), &mut recorded);
     let mut recorded = recorded.changed("4.3.1-1: Fix #1", days_ago(8));
     let fixed = plan(&machine(days_ago(8)), &mut recorded);
 
-    assert!(matches!(
-        holds(&soon, "rabbitmq"),
-        HoldReason::ReportedProblem { .. }
-    ));
+    for held in [&soon, &skipped] {
+        assert!(matches!(
+            holds(held, "rabbitmq"),
+            HoldReason::ReportedProblem { .. }
+        ));
+    }
     installs(&later, "rabbitmq");
     installs(&fixed, "rabbitmq");
 

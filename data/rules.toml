@@ -96,7 +96,8 @@ repositories = ["cachyos", "cachyos-v3", "cachyos-v4"]
 # earlier version, newer than the one installed, holds a later version until
 # that has been out later_version_days. One that names no version is about the
 # build that was out when it was opened, and about that build made again, as
-# CachyOS makes Arch's again, within later_version_days after.
+# CachyOS makes Arch's again, within made_again_days after, or within
+# later_version_days where those are more.
 #
 # A report whose title names packages that have nothing but firmware counts
 # where a driver may load it: the files the kernel's own messages in the report
@@ -105,6 +106,7 @@ repositories = ["cachyos", "cachyos-v3", "cachyos-v4"]
 [reports]
 days = 60
 later_version_days = 7
+made_again_days = 7
 fresh_minutes = 60
 
 # Arch has a project for each source package, in this group of its GitLab. A
@@ -202,7 +204,9 @@ fresh_minutes = 360
 # A new series of one of the packages below waits series_wait_days, and any new
 # build of one build_wait_days, from when it reached the repository it comes
 # from, as that repository's database dates it. Days in a testing repository do
-# not count. One that [boot] names too waits until both waits are over.
+# not count. One that [boot] names too waits until both waits are over. With
+# foundation_wait_days set here, a new series of one marked foundation, which
+# the rest of the system runs on, waits that long instead of series_wait_days.
 [releases]
 series_wait_days = 7
 build_wait_days = 1
@@ -226,12 +230,12 @@ sddm = { series = 2 }
 mesa = { series = 2 }
 # The bootloaders. Arch packages snapshots of GRUB between its releases, so
 # three parts tell one from the next (2.06.r322 of 2.06.r322.gd9b4638c5).
-grub = { series = 3 }
-limine = { series = 2 }
-refind = { series = 2 }
-glibc = { series = 2, holds = "everything" }
-systemd = { series = 1 }
-mkinitcpio = { series = 1 }
+grub = { series = 3, foundation = true }
+limine = { series = 2, foundation = true }
+refind = { series = 2, foundation = true }
+glibc = { series = 2, foundation = true, holds = "everything" }
+systemd = { series = 1, foundation = true }
+mkinitcpio = { series = 1, foundation = true }
 
 # NVIDIA drops older cards from new driver series, and chwd lists in `ids` the
 # cards each older series was the last to support. A new series of one of the

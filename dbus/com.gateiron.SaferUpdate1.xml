@@ -153,6 +153,15 @@ Cancel. Both changes come with PropertiesChanged.
     <!-- Sets /etc/saferupdate.conf aside, as saferupdate.conf.old beside it,
          so that the settings SaferUpdate ships apply. -->
     <method name="RevertSettings"/>
+    <!-- Sets how many days each of these waits is, given as a JSON object of
+         names in Waits and days, and leaves the others and all else in
+         /etc/saferupdate.conf as they were. One set to the days recommended is
+         taken out of the file. The next Check plans by them. Fails with
+         org.freedesktop.DBus.Error.InvalidArgs when a name is not in Waits or
+         a wait is over 60 days. -->
+    <method name="SetWaits">
+      <arg name="waits" type="s" direction="in"/>
+    </method>
 
     <!-- What runs: "idle", "checking", "countdown", "updating",
          "updating_itself", "ranking_mirrors", "testing_mirrors" or
@@ -170,6 +179,15 @@ Cancel. Both changes come with PropertiesChanged.
     <property name="ScheduleEnabled" type="b" access="read"/>
     <!-- When the scheduled update runs, local, as HH:MM. -->
     <property name="ScheduleTime" type="s" access="read"/>
+    <!-- The waits a person may set, as a JSON list of objects, each the name
+         of a wait, the days it is, the days recommended, and the least and the
+         most it can be: "kernels", graphics drivers with them; "foundation"
+         and "desktop", new series of the packages the system or the desktop
+         runs on; "aur", packages from the AUR that are new here or changed
+         maintainers; "security_fixes" to what starts the machine; and
+         "later_versions", after one with a reported problem. Empty while the
+         rules are not valid. A change to the file by hand is not signalled. -->
+    <property name="Waits" type="s" access="read"/>
     <!-- When the countdown ends, in seconds since the Unix epoch, or 0. -->
     <property name="CountdownEnds" type="t" access="read"/>
     <!-- Whether the machine must restart to run what is installed: the

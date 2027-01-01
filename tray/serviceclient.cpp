@@ -12,6 +12,8 @@
 #include <QDBusServiceWatcher>
 #include <QDBusVariant>
 #include <QHash>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QLoggingCategory>
 #include <QTime>
 
@@ -175,6 +177,11 @@ int ServiceClient::scheduleTime() const
     return m_scheduleTime;
 }
 
+QVariantList ServiceClient::waits() const
+{
+    return m_waits;
+}
+
 QDateTime ServiceClient::countdownEnds() const
 {
     return m_countdownEnds;
@@ -255,6 +262,14 @@ void ServiceClient::acknowledgeNews(const QStringList &ids)
 void ServiceClient::revertSettings()
 {
     call(Operation::RevertSettings, m_service->RevertSettings(), [this] {
+        check();
+    });
+}
+
+void ServiceClient::setWaits(const QVariantMap &waits)
+{
+    const QByteArray json = QJsonDocument(QJsonObject::fromVariantMap(waits)).toJson(QJsonDocument::Compact);
+    call(Operation::SetWaits, m_service->SetWaits(QString::fromUtf8(json)), [this] {
         check();
     });
 }
@@ -341,6 +356,12 @@ void ServiceClient::apply(const QVariantMap &properties)
             if (time.isValid() && time.msecsSinceStartOfDay() / 60000 != m_scheduleTime) {
                 m_scheduleTime = time.msecsSinceStartOfDay() / 60000;
                 Q_EMIT scheduleChanged();
+            }
+        } else if (name == u"Waits") {
+            const QVariantList waits = QJsonDocument::fromJson(value.toString().toUtf8()).toVariant().toList();
+            if (waits != m_waits) {
+                m_waits = waits;
+                Q_EMIT waitsChanged();
             }
         } else if (name == u"RestartNeeded" && value.toBool() != m_restartNeeded) {
             m_restartNeeded = value.toBool();

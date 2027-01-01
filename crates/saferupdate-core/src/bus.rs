@@ -87,6 +87,11 @@ mod client {
         #[zbus(allow_interactive_auth)]
         fn revert_settings(&self) -> zbus::Result<()>;
 
+        /// Sets how many days each of these waits is, as a JSON object of
+        /// their names in `Waits` and the days.
+        #[zbus(allow_interactive_auth)]
+        fn set_waits(&self, waits: &str) -> zbus::Result<()>;
+
         /// Installs now the updates from the AUR that wait to be trusted and
         /// were `shown`, as a JSON list of them as the plan or the last run
         /// gives them.
@@ -116,6 +121,10 @@ mod client {
         /// When the scheduled update runs, local, as `HH:MM`.
         #[zbus(property)]
         fn schedule_time(&self) -> zbus::Result<String>;
+
+        /// The waits a person may set, as JSON, or empty.
+        #[zbus(property)]
+        fn waits(&self) -> zbus::Result<String>;
 
         /// Why updates are paused, or empty.
         #[zbus(property)]

@@ -154,6 +154,22 @@ const QList<State> states{
          mock.setSettingsProblem(
              u"Invalid settings prevented our updates. The config is at /etc/saferupdate.conf if you intended manual edits. (line 3: expected `=`)"_s);
      }},
+    {"waits",
+     [](MockService &mock) {
+         mock.setPlan(u"ready.plan.json"_s);
+         mock.setWaitDays({{u"kernels"_s, 3}, {u"desktop"_s, 21}, {u"security_fixes"_s, 3}});
+     },
+     [](QQuickWindow *window) {
+         invoke(window, "openWaits", "click");
+     }},
+    {"waits-narrow",
+     [](MockService &mock) {
+         mock.setPlan(u"ready.plan.json"_s);
+     },
+     [](QQuickWindow *window) {
+         window->setWidth(window->minimumWidth());
+         invoke(window, "openWaits", "click");
+     }},
     {"refused",
      [](MockService &mock) {
          mock.setPlan(u"ready.plan.json"_s);

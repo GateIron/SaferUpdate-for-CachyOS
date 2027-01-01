@@ -841,6 +841,38 @@ TestCase {
         tryCompare(mock, "calls", ["RevertSettings", "Check"]);
     }
 
+    function test_waitsAreSavedAndReverted() {
+        mouseClick(scrollTo(item("openWaits")));
+        tryVerify(() => window.pageStack.layers.depth === 2);
+        const rows = item("waitRows");
+        const wait = name => rows.itemAt(backend.client.waits.findIndex(wait => wait.name === name)).box;
+        tryCompare(window.pageStack.layers, "busy", false);
+        verify(!item("saveWaits").enabled && !item("revertWaits").enabled, "nothing is changed yet");
+
+        wait("kernels").value = 3;
+        wait("kernels").valueModified();
+        compare(wait("security_fixes").value, 3, "a security fix never waits longer than another build");
+        mock.refuseNext("org.freedesktop.DBus.Error.AccessDenied");
+        mouseClick(item("saveWaits"));
+        tryCompare(mock, "calls", ['SetWaits({"kernels":3})']);
+        tryCompare(item("waitsError"), "visible", true);
+        compare(wait("kernels").value, 3, "what was chosen stays, to try again");
+        tryCompare(backend.client, "pending", false);
+
+        mock.reset();
+        mouseClick(item("saveWaits"));
+        tryCompare(mock, "calls", ['SetWaits({"kernels":3})', "Check"]);
+        mock.finish();
+        tryCompare(item("saveWaits"), "enabled", false);
+        tryCompare(item("revertWaits"), "enabled", true);
+
+        mock.reset();
+        mock.setWaitDays({ kernels: 3 });
+        mouseClick(item("revertWaits"));
+        // The rows are made again when the waits change.
+        tryVerify(() => wait("kernels")?.value === 14);
+    }
+
     function test_serviceWarnings() {
         const warnings = item("serviceWarnings");
         verify(!warnings.visible);

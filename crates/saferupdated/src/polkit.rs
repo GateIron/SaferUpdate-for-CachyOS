@@ -31,6 +31,7 @@ pub enum Action {
     Finish,
     Discard,
     RevertSettings,
+    SetWaits,
 }
 
 impl Action {
@@ -51,6 +52,7 @@ impl Action {
             Self::Finish => "com.gateiron.saferupdate.finish",
             Self::Discard => "com.gateiron.saferupdate.discard",
             Self::RevertSettings => "com.gateiron.saferupdate.revert-settings",
+            Self::SetWaits => "com.gateiron.saferupdate.set-waits",
         }
     }
 }
@@ -184,6 +186,7 @@ mod tests {
             Action::Finish,
             Action::Discard,
             Action::RevertSettings,
+            Action::SetWaits,
         ]
         .into_iter()
         .map(Action::id)

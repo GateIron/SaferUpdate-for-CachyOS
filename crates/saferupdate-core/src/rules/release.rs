@@ -19,6 +19,8 @@ use std::num::NonZeroUsize;
 #[serde(deny_unknown_fields)]
 pub(super) struct ReleaseRules {
     pub(super) series_wait_days: u32,
+    /// For the system's foundation: [`Self::series_wait_days`] unless given.
+    pub(super) foundation_wait_days: Option<u32>,
     pub(super) build_wait_days: u32,
     /// Groups whose members are released together.
     pub(super) groups: Vec<GroupPattern>,
@@ -32,6 +34,10 @@ pub(super) struct Watched {
     series: NonZeroUsize,
     #[serde(default)]
     holds: Scope,
+    /// Whether it is of the system's foundation, whose series have a wait of
+    /// their own.
+    #[serde(default)]
+    foundation: bool,
 }
 
 /// What waits while a watched package does.
@@ -45,6 +51,10 @@ pub(super) enum Scope {
 }
 
 impl ReleaseRules {
+    pub(super) fn foundation_wait_days(&self) -> u32 {
+        self.foundation_wait_days.unwrap_or(self.series_wait_days)
+    }
+
     pub(super) fn holds_everything(&self, package: &str) -> bool {
         self.packages
             .get(package)
@@ -115,7 +125,12 @@ impl ReleaseRules {
         let build_qualifies = since(version) + days(self.build_wait_days);
         let offered = series(version, parts);
         if offered != series(installed, parts) {
-            let qualifies = since(&counted_as(version, parts)) + days(self.series_wait_days);
+            let wait = if watched.foundation {
+                self.foundation_wait_days()
+            } else {
+                self.series_wait_days
+            };
+            let qualifies = since(&counted_as(version, parts)) + days(wait);
             if qualifies >= build_qualifies {
                 return Some(HoldReason::NewSeries {
                     series: offered,

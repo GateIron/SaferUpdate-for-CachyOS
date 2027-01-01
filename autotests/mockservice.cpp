@@ -91,6 +91,30 @@ QString MockService::settingsProblem() const
     return m_settingsProblem;
 }
 
+QString MockService::waits() const
+{
+    static const QList<std::pair<QString, int>> recommended{
+        {u"kernels"_s, 14},
+        {u"foundation"_s, 7},
+        {u"desktop"_s, 7},
+        {u"aur"_s, 14},
+        {u"security_fixes"_s, 7},
+        {u"later_versions"_s, 7},
+    };
+    QJsonArray waits;
+    for (const auto &[name, days] : recommended) {
+        const bool isSeries = name == u"foundation" || name == u"desktop";
+        waits.append(QJsonObject{
+            {u"name"_s, name},
+            {u"days"_s, m_waitDays.value(name, days).toInt()},
+            {u"recommended"_s, days},
+            {u"least"_s, isSeries ? 1 : 0},
+            {u"most"_s, 60},
+        });
+    }
+    return QString::fromUtf8(QJsonDocument(waits).toJson(QJsonDocument::Compact));
+}
+
 QStringList MockService::calls() const
 {
     return m_calls;
@@ -110,6 +134,7 @@ void MockService::reset()
     setPlan({});
     setLastRun({});
     setScheduleState(false, u"03:00"_s);
+    setWaitDays({});
     m_countdownEnds = 0;
     m_restartNeeded = false;
     m_servicesOutdated = false;
@@ -307,6 +332,21 @@ void MockService::RevertSettings()
 {
     m_settingsProblem.clear();
     admit(u"RevertSettings"_s);
+}
+
+void MockService::SetWaits(const QString &waits)
+{
+    if (admit(u"SetWaits(%1)"_s.arg(waits))) {
+        QVariantMap days = m_waitDays;
+        days.insert(QJsonDocument::fromJson(waits.toUtf8()).toVariant().toMap());
+        setWaitDays(days);
+    }
+}
+
+void MockService::setWaitDays(const QVariantMap &days)
+{
+    m_waitDays = days;
+    propertiesChanged({{u"Waits"_s, waits()}});
 }
 
 bool MockService::Discard()

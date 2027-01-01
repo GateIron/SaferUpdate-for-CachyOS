@@ -25,6 +25,7 @@ class MockService : public QObject, protected QDBusContext
     Q_PROPERTY(bool RestartNeeded READ restartNeeded)
     Q_PROPERTY(bool ServicesOutdated READ servicesOutdated)
     Q_PROPERTY(QString SettingsProblem READ settingsProblem)
+    Q_PROPERTY(QString Waits READ waits)
 
     // Each call it was sent, such as "Update(true)", oldest first.
     Q_PROPERTY(QStringList calls READ calls NOTIFY callsChanged)
@@ -44,6 +45,7 @@ public:
     bool restartNeeded() const;
     bool servicesOutdated() const;
     QString settingsProblem() const;
+    QString waits() const;
     QStringList calls() const;
 
     // Idle, with no plan, no record, no restart needed, the schedule off at
@@ -65,6 +67,8 @@ public:
     // signal says so.
     Q_INVOKABLE void editSettings(const QString &problem);
     Q_INVOKABLE void setScheduleState(bool enabled, const QString &time);
+    // Each wait at the days recommended, but those in days, by name.
+    Q_INVOKABLE void setWaitDays(const QVariantMap &days);
     Q_INVOKABLE void startCountdown(int seconds);
     Q_INVOKABLE void emitStep(const QString &step);
     Q_INVOKABLE void emitDownload(qulonglong bytes, qulonglong totalBytes, uint files, uint totalFiles, qulonglong bytesPerSecond);
@@ -98,6 +102,7 @@ public Q_SLOTS:
     QString Finish();
     bool Discard();
     void RevertSettings();
+    void SetWaits(const QString &waits);
 
 Q_SIGNALS:
     void callsChanged();
@@ -127,6 +132,7 @@ private:
     bool m_updatesItself = false;
     bool m_asks = false;
     QString m_settingsProblem;
+    QVariantMap m_waitDays;
     QStringList m_calls;
     QString m_refusal;
     QDBusMessage m_running;

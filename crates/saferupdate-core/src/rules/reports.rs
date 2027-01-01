@@ -30,9 +30,11 @@ pub(super) struct ReportRules {
     pub(super) days: u32,
     /// Days a later version than the one reported is out before it may install,
     /// and a build CachyOS made itself before Arch closed the report.
-    /// A package made again within as many days of a report counts as the build
-    /// reported.
     pub(super) later_version_days: u32,
+    /// A package made again within this many days of a report, or within
+    /// [`Self::later_version_days`] where those are more, counts as the build
+    /// reported.
+    pub(super) made_again_days: u32,
     pub(super) fresh_minutes: FreshMinutes,
     pub(super) arch: ArchReports,
     pub(super) cachyos: CachyReports,
@@ -320,7 +322,11 @@ impl OpenProblems<'_> {
         // machine with an earlier build of the version has the problem now.
         let has_version = installed.is_some_and(|installed| parts(installed).0 == parts(version).0);
         let is_again = !has_version && (!self.rules.is_arch_s(node) || is_built_again(version));
-        let lag = days(self.rules.later_version_days);
+        let lag = days(
+            self.rules
+                .made_again_days
+                .max(self.rules.later_version_days),
+        );
         let filed = filed.into_iter().flatten();
         let filed = filed.filter(move |report| !self.is_over(report, node, version, published));
         let filed = filed.filter_map(move |report| {

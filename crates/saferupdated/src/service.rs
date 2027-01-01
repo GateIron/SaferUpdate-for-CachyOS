@@ -15,16 +15,19 @@ use futures_lite::future;
 use jiff::ZonedDateTime;
 use jiff::tz::TimeZone;
 use saferupdate_core::apply::{Progress, Step, Target, Update, services_outdated};
+use saferupdate_core::atomic;
 use saferupdate_core::plan::{HoldReason, Plan};
 use saferupdate_core::planner::Pick;
 use saferupdate_core::record::{Held, LastRun, Outcome};
-use saferupdate_core::rules::Rules;
+use saferupdate_core::rules::{self, Rules, Wait, WaitFor};
 use saferupdate_core::sources::Acknowledged;
 use saferupdate_core::web::Web;
 use serde::Deserialize;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::error;
 use std::fs;
 use std::io;
+use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -49,6 +52,18 @@ impl Settings {
         Rules::with_overrides(&self.config).map(|rules| rules.counting_days_in(TimeZone::system()))
     }
 
+    /// Writes `wanted` in the administrator's changes to the rules, through a
+    /// link when that is what the file is.
+    fn set_waits(
+        &self,
+        wanted: &BTreeMap<WaitFor, u32>,
+    ) -> Result<(), Box<dyn error::Error + Send + Sync>> {
+        let text = rules::set_waits(&self.config, wanted)?;
+        let path = fs::canonicalize(&self.config).unwrap_or_else(|_| self.config.clone());
+        let mode = fs::metadata(&path).map_or(0o644, |file| file.permissions().mode() & 0o777);
+        Ok(atomic::write(&path, text.as_bytes(), mode)?)
+    }
+
     fn web(&self, rules: &Rules) -> Web {
         Web::new(rules)
             .keeping_in(&self.target.cache_dir)
@@ -71,6 +86,8 @@ pub struct Service {
     paused: Mutex<String>,
     /// Held while SaferUpdate's newest release is looked for.
     looking: async_lock::Mutex<()>,
+    /// Held while the administrator's settings are changed.
+    changing: async_lock::Mutex<()>,
 }
 
 #[interface(name = "com.gateiron.SaferUpdate1")]
@@ -407,6 +424,7 @@ impl Service {
         let _call = self
             .admit(connection, &header, Action::RevertSettings)
             .await?;
+        let _changing = self.changing.lock().await;
         let config = self.settings.config.clone();
         blocking::unblock(move || {
             let mut aside = config.clone().into_os_string();
@@ -419,7 +437,34 @@ impl Service {
             })
         })
         .await?;
+        self.waits_changed(&emitter).await?;
         self.rules(&emitter).await.map(drop)
+    }
+
+    async fn set_waits(
+        &self,
+        waits: &str,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] connection: &Connection,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+    ) -> Result<(), Error> {
+        let _call = self.admit(connection, &header, Action::SetWaits).await?;
+        let wanted: BTreeMap<WaitFor, u32> = serde_json::from_str(waits)
+            .map_err(|error| Error::InvalidArgs(format!("not a list of waits: {error}")))?;
+        if let Some(days) = wanted.values().find(|days| **days > Wait::MOST_DAYS) {
+            return Err(Error::InvalidArgs(format!(
+                "a wait is {} days at most, not {days}",
+                Wait::MOST_DAYS
+            )));
+        }
+        let _changing = self.changing.lock().await;
+        self.rules(&emitter).await?;
+        let settings = Arc::clone(&self.settings);
+        blocking::unblock(move || settings.set_waits(&wanted))
+            .await
+            .map_err(|error| Error::failed("cannot change the settings", error))?;
+        self.waits_changed(&emitter).await?;
+        Ok(())
     }
 
     #[zbus(property)]
@@ -449,6 +494,20 @@ impl Service {
     async fn schedule_time(&self) -> String {
         let settings = Arc::clone(&self.settings);
         blocking::unblock(move || settings.timer.setting().time.to_string()).await
+    }
+
+    /// Empty while the settings are not valid.
+    #[zbus(property)]
+    async fn waits(&self) -> String {
+        let settings = Arc::clone(&self.settings);
+        blocking::unblock(move || {
+            let waits = settings.rules().map(|rules| rules.waits());
+            waits.map_or_else(
+                |_| String::new(),
+                |waits| serde_json::to_string(&waits).unwrap_or_default(),
+            )
+        })
+        .await
     }
 
     #[zbus(property)]
@@ -536,6 +595,7 @@ impl Service {
             activity,
             paused: Mutex::new(String::new()),
             looking: async_lock::Mutex::new(()),
+            changing: async_lock::Mutex::new(()),
         }
     }
 

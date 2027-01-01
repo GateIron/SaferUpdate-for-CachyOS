@@ -22,6 +22,7 @@ ecm_target_qml_sources(SaferUpdateTray SOURCES
     InstallBar.qml
     PackageRows.qml
     ScheduleRow.qml
+    WaitsPage.qml
     PackageListDialog.qml
     SelfUpdateDialog.qml
 )

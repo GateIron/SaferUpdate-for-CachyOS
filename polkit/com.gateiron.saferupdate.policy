@@ -122,6 +122,16 @@ SPDX-License-Identifier: GPL-3.0-or-later
     </defaults>
   </action>
 
+  <action id="com.gateiron.saferupdate.set-waits">
+    <description>Change how long updates wait</description>
+    <message>Authentication is required to change how long updates wait.</message>
+    <defaults>
+      <allow_any>auth_admin_keep</allow_any>
+      <allow_inactive>auth_admin_keep</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+  </action>
+
   <action id="com.gateiron.saferupdate.rank-mirrors">
     <description>Rank the mirrors</description>
     <message>Authentication is required to rank the mirrors.</message>

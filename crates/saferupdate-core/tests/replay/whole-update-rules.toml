@@ -51,6 +51,7 @@ mkinitcpio = { series = 1, holds = "everything" }
 [reports]
 days = 60
 later_version_days = 7
+made_again_days = 7
 fresh_minutes = 60
 
 [reports.arch]

@@ -194,6 +194,15 @@ Kirigami.ScrollablePage {
         }
     }
 
+    Component {
+        id: waitsPage
+
+        WaitsPage {
+            objectName: "waitsPage"
+            client: page.client
+        }
+    }
+
     PackageListDialog {
         id: listDialog
 
@@ -345,6 +354,13 @@ Kirigami.ScrollablePage {
             Layout.fillWidth: true
             visible: page.idle
             client: page.client
+        }
+        QQC2.Button {
+            objectName: "openWaits"
+            visible: page.idle && page.client.waits.length > 0
+            text: KI18n.i18nc("@action:button opens the page of that name", "How Long Updates Wait")
+            icon.name: "chronometer"
+            onClicked: (page.Kirigami.PageStack.pageStack as Kirigami.PageRow).layers.push(waitsPage)
         }
     }
 }

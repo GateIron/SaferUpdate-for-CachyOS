@@ -36,9 +36,23 @@ Kirigami.ScrollablePage {
     function revert() {
         chosen = {};
         if (!allRecommended) {
-            const waits = {};
-            client.waits.forEach(wait => waits[wait.name] = wait.recommended);
-            client.setWaits(waits);
+            setRecommended();
+        }
+    }
+
+    function setRecommended() {
+        const waits = {};
+        client.waits.forEach(wait => waits[wait.name] = wait.recommended);
+        client.setWaits(waits);
+    }
+
+    function save() {
+        // All of them, so that none stays fixed in the settings at today's
+        // recommendation.
+        if (client.waits.every(wait => days(wait.name) === wait.recommended)) {
+            setRecommended();
+        } else {
+            client.setWaits(chosen);
         }
     }
 
@@ -121,7 +135,7 @@ Kirigami.ScrollablePage {
                 highlighted: true
                 // Plasma's style draws the highlight only of a default button.
                 Accessible.defaultButton: true
-                onClicked: page.client.setWaits(page.chosen)
+                onClicked: page.save()
             }
         }
     }

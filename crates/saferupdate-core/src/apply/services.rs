@@ -10,9 +10,10 @@
 //! whole a moment later. Only what reached that limit is started again. A
 //! service that failed any other way may have been stopped on purpose, by a
 //! package's own script among others, and one that is not running harms less
-//! than one that should not be.
+//! than one that should not be. So is one left alone that was turned off
+//! meanwhile, or that would end another that runs now.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -33,9 +34,9 @@ const STARTING: Duration = Duration::from_secs(30);
 const SETTLING: Duration = Duration::from_secs(2);
 
 /// The sockets and services of the system that were running before packages
-/// installed.
+/// installed, each with whether it was enabled, as systemd puts it.
 #[derive(Debug, Default)]
-pub(super) struct Running(BTreeSet<String>);
+pub(super) struct Running(BTreeMap<String, String>);
 
 impl Running {
     /// Those that run now: none where systemd does not run `root`, as in a
@@ -52,9 +53,24 @@ impl Running {
     }
 
     fn on(connection: &Connection) -> zbus::Result<Self> {
-        let units = units(connection)?.into_iter();
-        let running = units.filter(|unit| unit.active == "active");
-        Ok(Self(running.map(|unit| unit.name).collect()))
+        let mut running = BTreeMap::new();
+        for unit in units(connection)? {
+            if unit.active == "active" && (unit.is_socket() || unit.is_service()) {
+                let state = file_state(connection, &unit.name)?;
+                running.insert(unit.name, state);
+            }
+        }
+        Ok(Self(running))
+    }
+
+    /// Whether the unit `name` was enabled and is no more.
+    fn was_turned_off(&self, connection: &Connection, name: &str) -> zbus::Result<bool> {
+        let was_enabled = |state: &String| state.starts_with("enabled");
+        if !self.0.get(name).is_some_and(was_enabled) {
+            return Ok(false);
+        }
+        let now = file_state(connection, name)?;
+        Ok(now == "disabled" || now.starts_with("masked"))
     }
 
     /// Starts again those systemd gave up on since, and returns those that
@@ -77,35 +93,51 @@ impl Running {
             .filter(|unit| unit.active == "failed" && unit.load == "loaded")
             .filter(|unit| unit.was_given_up(connection).unwrap_or(false))
             .collect();
-        let (again, others): (Vec<&Unit>, Vec<&Unit>) = given_up
+        let mut again = Vec::new();
+        for unit in given_up
             .iter()
-            .partition(|unit| self.0.contains(&unit.name));
+            .filter(|unit| self.0.contains_key(&unit.name))
+        {
+            // Starting a service may start the socket it came from with it.
+            let mut from = unit.names(connection, "TriggeredBy")?;
+            from.push(unit.name.clone());
+            let mut turned_off = false;
+            for name in &from {
+                turned_off |= self.was_turned_off(connection, name)?;
+            }
+            if !turned_off {
+                again.push(unit);
+            }
+        }
         if again.is_empty() {
             return Ok(Vec::new());
         }
-        // One started by its socket may not have run before the update: it
-        // would reach its limit again at the first connection.
-        let started_by = |unit: &&&Unit| {
-            again
-                .iter()
-                .any(|socket| socket.triggers(connection).contains(&unit.name))
-        };
-        let reset = again.iter().chain(others.iter().filter(started_by));
-        for unit in reset {
-            manager.call::<_, _, ()>("ResetFailedUnit", &(&unit.name))?;
-        }
         // A socket does not start once its service has.
-        let (sockets, services): (Vec<&Unit>, Vec<&Unit>) =
-            again.iter().partition(|unit| unit.is_socket());
+        again.sort_by_key(|unit| !unit.is_socket());
         let mut refused = Vec::new();
-        for unit in sockets.into_iter().chain(services) {
+        for unit in &again {
+            if unit.would_end_another(connection).unwrap_or(true) {
+                eprintln!(
+                    "{} is not started again: another runs in its place",
+                    unit.name
+                );
+                refused.push(unit.name.clone());
+                continue;
+            }
             eprintln!(
                 "starting {} again: it stopped as packages installed",
                 unit.name
             );
-            // "fail" leaves alone whatever else systemd is about to do.
-            let started: zbus::Result<OwnedObjectPath> =
-                manager.call("StartUnit", &(&unit.name, "fail"));
+            // What a socket starts may not have run before the update: it
+            // would reach its limit again at the first connection.
+            let starts = unit.names(connection, "Triggers").unwrap_or_default();
+            let starts = given_up.iter().filter(|other| starts.contains(&other.name));
+            let mut reset = starts.chain([*unit]);
+            let started = reset
+                .try_for_each(|unit| manager.call("ResetFailedUnit", &(&unit.name)))
+                // "fail" leaves alone whatever else systemd is about to do.
+                .and_then(|()| manager.call("StartUnit", &(&unit.name, "fail")))
+                .map(|_: OwnedObjectPath| ());
             if let Err(error) = started {
                 eprintln!("{}: {error}", unit.name);
                 refused.push(unit.name.clone());
@@ -132,7 +164,7 @@ impl Running {
     }
 }
 
-/// A socket or a service.
+/// A unit that systemd has loaded.
 #[derive(Debug)]
 struct Unit {
     name: String,
@@ -146,6 +178,14 @@ impl Unit {
         self.name.ends_with(".socket")
     }
 
+    fn is_service(&self) -> bool {
+        self.name.ends_with(".service")
+    }
+
+    fn runs(&self) -> bool {
+        self.active != "inactive" && self.active != "failed"
+    }
+
     /// Whether systemd starts it no more, as it failed too often in too short
     /// a time, or as its service did.
     fn was_given_up(&self, connection: &Connection) -> zbus::Result<bool> {
@@ -156,6 +196,9 @@ impl Unit {
             let result = property("org.freedesktop.systemd1.Socket", "Result")?;
             return Ok(is(&result, "service-start-limit-hit"));
         }
+        if !self.is_service() {
+            return Ok(false);
+        }
         // One that only does a job has done it or not, and one made for the
         // moment, as by systemd-run, is its maker's to start.
         Ok(is(&property(SERVICE, "Result")?, "start-limit-hit")
@@ -163,11 +206,33 @@ impl Unit {
             && !bool::try_from(property(UNIT, "Transient")?)?)
     }
 
-    /// What it starts.
-    fn triggers(&self, connection: &Connection) -> Vec<String> {
-        let unit = self.proxy(connection, UNIT);
-        unit.and_then(|unit| unit.get_property("Triggers"))
-            .unwrap_or_default()
+    /// Whether starting it, and what it needs started with it, would have
+    /// systemd stop a unit that runs: a sign-in screen ends the session of a
+    /// person who signed in on its terminal meanwhile.
+    fn would_end_another(&self, connection: &Connection) -> zbus::Result<bool> {
+        let units = units(connection)?;
+        let find = |name: &String| units.iter().find(|unit| unit.name == *name);
+        let mut starting = vec![self];
+        let mut seen = BTreeSet::from([self.name.as_str()]);
+        while let Some(unit) = starting.pop() {
+            for conflicts in ["Conflicts", "ConflictedBy"] {
+                let names = unit.names(connection, conflicts)?;
+                if names.iter().filter_map(find).any(Self::runs) {
+                    return Ok(true);
+                }
+            }
+            for needs in ["Requires", "BindsTo", "Wants", "Upholds"] {
+                let names = unit.names(connection, needs)?;
+                let others = names.iter().filter_map(find).filter(|other| !other.runs());
+                starting.extend(others.filter(|other| seen.insert(&other.name)));
+            }
+        }
+        Ok(false)
+    }
+
+    /// The units it names as `property`.
+    fn names(&self, connection: &Connection, property: &str) -> zbus::Result<Vec<String>> {
+        self.proxy(connection, UNIT)?.get_property(property)
     }
 
     fn proxy<'c>(&'c self, connection: &Connection, interface: &'c str) -> zbus::Result<Proxy<'c>> {
@@ -192,6 +257,15 @@ fn manager(connection: &Connection) -> zbus::Result<Proxy<'_>> {
     )
 }
 
+/// Whether the unit `name` is enabled, as systemd puts it: nothing for one
+/// without a file.
+fn file_state(connection: &Connection, name: &str) -> zbus::Result<String> {
+    match manager(connection)?.call("GetUnitFileState", &(name)) {
+        Err(zbus::Error::MethodError(..)) => Ok(String::new()),
+        state => state,
+    }
+}
+
 /// A unit as systemd lists it: its name, description, load, active and sub
 /// states, what it follows, its path, and its job's ID, type and path.
 type Listed = (
@@ -207,7 +281,7 @@ type Listed = (
     OwnedObjectPath,
 );
 
-/// The sockets and services systemd has loaded.
+/// The units systemd has loaded.
 fn units(connection: &Connection) -> zbus::Result<Vec<Unit>> {
     let listed: Vec<Listed> = manager(connection)?.call("ListUnits", &())?;
     let units = listed
@@ -217,15 +291,14 @@ fn units(connection: &Connection) -> zbus::Result<Vec<Unit>> {
             load,
             active,
             path,
-        })
-        .filter(|unit| unit.is_socket() || unit.name.ends_with(".service"));
+        });
     Ok(units.collect())
 }
 
 #[cfg(test)]
 mod tests {
     use super::{Listed, OwnedObjectPath, Running};
-    use std::collections::BTreeSet;
+    use std::collections::BTreeMap;
     use std::os::unix::net::UnixStream;
     use std::sync::{Arc, Mutex};
     use zbus::blocking::Connection;
@@ -241,7 +314,9 @@ mod tests {
         result: &'static str,
         kind: &'static str,
         transient: bool,
-        triggers: &'static str,
+        file_state: &'static str,
+        /// The units it names, each with the property that does.
+        names: &'static [(&'static str, &'static str)],
         /// Whether it fails each time it is started.
         broken: bool,
     }
@@ -253,7 +328,8 @@ mod tests {
         result: "start-limit-hit",
         kind: "notify",
         transient: false,
-        triggers: "",
+        file_state: "enabled",
+        names: &[],
         broken: false,
     };
     const SOCKET: Fake = Fake {
@@ -298,6 +374,15 @@ mod tests {
             listed.collect()
         }
 
+        fn get_unit_file_state(&self, name: &str) -> &str {
+            let mut units = self.units.iter();
+            units
+                .find(|(unit, _)| unit.name == name)
+                .unwrap()
+                .0
+                .file_state
+        }
+
         fn reset_failed_unit(&self, name: &str) {
             self.asked.lock().unwrap().push(format!("reset {name}"));
         }
@@ -314,6 +399,14 @@ mod tests {
 
     struct Unit(Fake);
 
+    impl Unit {
+        fn names(&self, property: &str) -> Vec<&str> {
+            let names = self.0.names.iter();
+            let names = names.filter(|(named_as, _)| *named_as == property);
+            names.map(|(_, name)| *name).collect()
+        }
+    }
+
     #[zbus::interface(name = "org.freedesktop.systemd1.Unit")]
     impl Unit {
         #[zbus(property)]
@@ -323,7 +416,42 @@ mod tests {
 
         #[zbus(property)]
         fn triggers(&self) -> Vec<&str> {
-            vec![self.0.triggers]
+            self.names("Triggers")
+        }
+
+        #[zbus(property)]
+        fn triggered_by(&self) -> Vec<&str> {
+            self.names("TriggeredBy")
+        }
+
+        #[zbus(property)]
+        fn conflicts(&self) -> Vec<&str> {
+            self.names("Conflicts")
+        }
+
+        #[zbus(property)]
+        fn conflicted_by(&self) -> Vec<&str> {
+            self.names("ConflictedBy")
+        }
+
+        #[zbus(property)]
+        fn requires(&self) -> Vec<&str> {
+            self.names("Requires")
+        }
+
+        #[zbus(property)]
+        fn binds_to(&self) -> Vec<&str> {
+            self.names("BindsTo")
+        }
+
+        #[zbus(property)]
+        fn wants(&self) -> Vec<&str> {
+            self.names("Wants")
+        }
+
+        #[zbus(property)]
+        fn upholds(&self) -> Vec<&str> {
+            self.names("Upholds")
         }
     }
 
@@ -379,94 +507,137 @@ mod tests {
         (client, server.join().unwrap())
     }
 
+    const UNITS: [Fake; 19] = [
+        Fake {
+            name: "users.service",
+            ..SERVICE
+        },
+        Fake {
+            name: "users.socket",
+            names: &[("Triggers", "users.service")],
+            ..SOCKET
+        },
+        Fake {
+            name: "idle.service",
+            ..SERVICE
+        },
+        Fake {
+            name: "idle.socket",
+            names: &[("Triggers", "idle.service")],
+            ..SOCKET
+        },
+        Fake {
+            name: "broken.service",
+            broken: true,
+            ..SERVICE
+        },
+        Fake {
+            name: "failed-before.service",
+            ..SERVICE
+        },
+        Fake {
+            name: "stopped.service",
+            result: "exit-code",
+            ..SERVICE
+        },
+        Fake {
+            name: "stopped.socket",
+            result: "resources",
+            ..SOCKET
+        },
+        Fake {
+            name: "ended.service",
+            active: "inactive",
+            ..SERVICE
+        },
+        Fake {
+            name: "job.service",
+            kind: "oneshot",
+            ..SERVICE
+        },
+        Fake {
+            name: "run-7.service",
+            transient: true,
+            ..SERVICE
+        },
+        Fake {
+            name: "removed.service",
+            load: "not-found",
+            ..SERVICE
+        },
+        Fake {
+            name: "disabled.service",
+            file_state: "disabled",
+            ..SERVICE
+        },
+        Fake {
+            name: "masked.socket",
+            active: "inactive",
+            file_state: "masked",
+            ..SOCKET
+        },
+        Fake {
+            name: "of-masked.service",
+            file_state: "static",
+            names: &[("TriggeredBy", "masked.socket")],
+            ..SERVICE
+        },
+        Fake {
+            name: "console.service",
+            active: "active",
+            ..SERVICE
+        },
+        Fake {
+            name: "screen.service",
+            names: &[("Conflicts", "console.service")],
+            ..SERVICE
+        },
+        Fake {
+            name: "needs-screen.service",
+            names: &[("Wants", "stopped-screen.service")],
+            ..SERVICE
+        },
+        Fake {
+            name: "stopped-screen.service",
+            active: "inactive",
+            names: &[("ConflictedBy", "console.service")],
+            ..SERVICE
+        },
+    ];
+
     #[test]
     fn only_what_ran_and_systemd_gave_up_on_starts_again() {
-        let units = [
-            Fake {
-                name: "users.service",
-                ..SERVICE
-            },
-            Fake {
-                name: "users.socket",
-                triggers: "users.service",
-                ..SOCKET
-            },
-            Fake {
-                name: "idle.service",
-                ..SERVICE
-            },
-            Fake {
-                name: "idle.socket",
-                triggers: "idle.service",
-                ..SOCKET
-            },
-            Fake {
-                name: "broken.service",
-                broken: true,
-                ..SERVICE
-            },
-            Fake {
-                name: "failed-before.service",
-                ..SERVICE
-            },
-            Fake {
-                name: "stopped.service",
-                result: "exit-code",
-                ..SERVICE
-            },
-            Fake {
-                name: "stopped.socket",
-                result: "resources",
-                ..SOCKET
-            },
-            Fake {
-                name: "ended.service",
-                active: "inactive",
-                ..SERVICE
-            },
-            Fake {
-                name: "job.service",
-                kind: "oneshot",
-                ..SERVICE
-            },
-            Fake {
-                name: "run-7.service",
-                transient: true,
-                ..SERVICE
-            },
-            Fake {
-                name: "removed.service",
-                load: "not-found",
-                ..SERVICE
-            },
-        ];
         let did_not_run = ["idle.service", "failed-before.service"];
-        let names = units.iter().map(|unit| unit.name);
-        let ran: BTreeSet<String> = names
+        let names = UNITS.iter().map(|unit| unit.name);
+        let ran: BTreeMap<String, String> = names
             .filter(|name| !did_not_run.contains(name))
-            .map(str::to_owned)
+            .map(|name| (name.to_owned(), "enabled".to_owned()))
             .collect();
         let asked = Asked::default();
         let systemd = Systemd {
-            units: units.map(|unit| (unit, false)).to_vec(),
+            units: UNITS.map(|unit| (unit, false)).to_vec(),
             asked: Arc::clone(&asked),
         };
         let (client, _server) = serve(systemd);
 
         let failed = Running(ran).start_again_on(&client).unwrap();
 
-        assert_eq!(failed, ["broken.service"]);
+        assert_eq!(
+            failed,
+            ["broken.service", "needs-screen.service", "screen.service"]
+        );
         assert_eq!(
             *asked.lock().unwrap(),
             [
                 "reset users.service",
                 "reset users.socket",
-                "reset idle.socket",
-                "reset broken.service",
-                "reset idle.service",
                 "start users.socket",
+                "reset idle.service",
+                "reset idle.socket",
                 "start idle.socket",
+                "reset users.service",
                 "start users.service",
+                "reset broken.service",
                 "start broken.service",
             ]
         );

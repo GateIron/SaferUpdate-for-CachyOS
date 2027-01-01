@@ -30,7 +30,7 @@ use crate::plan::{
 };
 use crate::record::Held;
 use crate::rules::{self, Deciding, Decisions, Graph, Needs, Rules, Ties};
-use crate::sources::{Maintainers, Sources};
+use crate::sources::{Acknowledged, Maintainers, Sources};
 use alpm::{Dep, Depend, Version, vercmp};
 use alpm_utils::depends::satisfies_dep;
 use std::cmp::Ordering;
@@ -276,8 +276,8 @@ pub struct Satisfiers {
 /// What the machine and the person settle that the rules do not.
 #[derive(Clone, Debug, Default)]
 pub struct Local {
-    /// The news items acknowledged, which hold nothing.
-    pub acknowledged: BTreeSet<String>,
+    /// The news items acknowledged, which hold nothing until they change.
+    pub acknowledged: Acknowledged,
     /// The kernels this run found it cannot install, by name, and why: they
     /// wait whatever a person picked.
     pub stopped: BTreeMap<String, HoldReason>,
@@ -386,7 +386,14 @@ pub fn plan(
     found.barred.extend(ignored(names, manager));
     let mut warnings = std::mem::take(&mut found.warnings);
     warnings.extend(released.warnings);
-    let (news, unread) = unread_news(rules, &mut sources, now, local, &pending, &found.updates);
+    let (news, unread) = unread_news(
+        rules,
+        &mut sources,
+        now,
+        &mut local.acknowledged,
+        &pending,
+        &found.updates,
+    );
     warnings.extend(unread);
     local.learned.apply(&mut pending, &mut found.updates);
     local.conflicts.keep(|name, version| {
@@ -1788,7 +1795,7 @@ fn unread_news(
     rules: &Rules,
     sources: &mut Sources<'_>,
     now: i64,
-    local: &Local,
+    acknowledged: &mut Acknowledged,
     pending: &Pending,
     updates: &[ForeignUpdate],
 ) -> (Vec<Notice>, Vec<String>) {
@@ -1816,8 +1823,9 @@ fn unread_news(
         .map(|kept| kept.name.as_str())
         .chain(updates.iter().map(|(known_as, _)| *known_as))
         .collect();
-    let (items, warnings) = rules.unread_news(sources.news, now, &local.acknowledged, &packages);
+    let (items, warnings) = rules.unread_news(sources.news, now, acknowledged, &packages);
     let notices = items.into_iter().map(|(item, about)| Notice {
+        digest: item.digest(),
         item,
         holds_everything: about.is_none(),
         packages: updates

@@ -40,9 +40,10 @@ saferupdate check                 what an update would install now, and what wai
 saferupdate update [--skip-wait]  install it; --skip-wait lets new packages in early
 saferupdate schedule on [HH:MM]   update every night, at 03:00 unless given
 saferupdate schedule off
-saferupdate acknowledge [--update]
-                                  answer the news that holds updates; --update
-                                  acknowledges it and updates now
+saferupdate acknowledge [--allow | --update]
+                                  show the news that holds updates and ask what
+                                  to do; --allow lets them install on the next
+                                  automatic update, --update now
 saferupdate approve [PACKAGE...]  install now what is held for your approval
 saferupdate finish [--discard]    finish an update cut short, as each start does;
                                   --discard gives up on one that cannot be finished

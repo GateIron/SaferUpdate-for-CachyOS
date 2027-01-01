@@ -120,6 +120,7 @@ Kirigami.Dialog {
                 }
                 QQC2.Label {
                     Layout.fillWidth: true
+                    visible: text !== ""
                     text: notice.modelData.holds
                     textFormat: Text.PlainText
                     wrapMode: Text.Wrap

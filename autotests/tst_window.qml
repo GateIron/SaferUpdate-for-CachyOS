@@ -544,7 +544,7 @@ TestCase {
     }
 
     function test_newsIsAnsweredInItsDialog_data() {
-        const acknowledged = "AcknowledgeNews(https://archlinux.org/news/example-20-requires-manual-intervention/, local-odd)";
+        const acknowledged = "AcknowledgeNews(5a1c09e2-118, c03f7b64-33)";
         return [
             { tag: "cancelled", button: "cancelNews", calls: [] },
             { tag: "allowed", button: "allowNews", calls: [acknowledged, "Check"] },

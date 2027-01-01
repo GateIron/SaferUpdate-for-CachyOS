@@ -463,6 +463,15 @@ fn only_the_plan_s_news_is_acknowledged_and_old_news_is_forgotten() {
         BTreeSet::from([id.to_owned()]),
         "the item past its window is forgotten, and one not in the plan never kept"
     );
+
+    let (code, shown, _) = running.saferupdate(&["acknowledge"]);
+    assert_eq!(code, Some(1));
+    assert!(shown.contains("Local & odd"), "{shown}");
+    assert_eq!(Acknowledged::load(&path).ids().len(), 1, "only shown");
+
+    let (code, _, error) = running.saferupdate(&["acknowledge", "--allow"]);
+    assert_eq!(code, Some(0), "{error}");
+    assert_eq!(Acknowledged::load(&path).ids().len(), 2);
 }
 
 /// What the kept plan set aside, as the window sends it back to install.

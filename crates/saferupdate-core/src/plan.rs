@@ -467,6 +467,11 @@ pub struct Notice {
     /// The item.
     #[serde(flatten)]
     pub item: NewsItem,
+    /// What changes with its title, link or text, and acknowledges it as it
+    /// is here: empty in a plan from 0.9.3 or before, which does not say what
+    /// it holds either.
+    #[serde(default)]
+    pub digest: String,
     /// Whether every update waits, as it does not say which packages it is
     /// about.
     #[serde(default)]
@@ -478,6 +483,16 @@ pub struct Notice {
 }
 
 impl Notice {
+    /// What the service's `AcknowledgeNews` takes for it.
+    #[must_use]
+    pub fn key(&self) -> &str {
+        if self.digest.is_empty() {
+            &self.item.id
+        } else {
+            &self.digest
+        }
+    }
+
     /// Whether the update of `package` waits for this.
     pub(crate) fn holds(&self, package: &str) -> bool {
         self.holds_everything || self.packages.contains(package)

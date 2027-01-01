@@ -13,7 +13,7 @@ use saferupdate_core::offered::FirstOffered;
 use saferupdate_core::plan::{ArchivedBuild, HoldReason, Plan, Status};
 use saferupdate_core::planner::Local;
 use saferupdate_core::rules::Rules;
-use saferupdate_core::sources::NewsItem;
+use saferupdate_core::sources::{Acknowledged, NewsItem};
 use support::{Machine, Pkg, Recorded, days_ago, foreign, holds, installs, pkg, rules_with};
 
 const DAY: i64 = 86_400;
@@ -2064,18 +2064,35 @@ fn news_asking_for_manual_steps_holds_what_it_names_until_acknowledged() {
     };
     assert_eq!(notice.packages, ["mkinitcpio".to_owned()].into());
 
-    let mut acknowledged = Local {
-        acknowledged: ["mkinitcpio-42".to_owned()].into(),
-        ..Local::default()
-    };
-    let plan = with_mkinitcpio().plan_settled(
-        &Rules::default(),
-        &mut mkinitcpio_news(days_ago(2)),
-        &mut acknowledged,
-    );
+    let mut acknowledged = Acknowledged::default();
+    acknowledged.add([notice]);
+    let before_digests: Acknowledged =
+        serde_json::from_str(r#"{"ids": {"mkinitcpio-42": 0}}"#).unwrap();
+    for acknowledged in [acknowledged, before_digests] {
+        let mut local = Local {
+            acknowledged,
+            ..Local::default()
+        };
+        let mut recorded = mkinitcpio_news(days_ago(2));
+        let plan = with_mkinitcpio().plan_settled(&Rules::default(), &mut recorded, &mut local);
 
-    installs(&plan, "mkinitcpio");
-    assert_eq!(plan.news(), []);
+        installs(&plan, "mkinitcpio");
+        assert_eq!(plan.news(), []);
+
+        let mut revised = news_item(
+            "mkinitcpio-42",
+            "Mkinitcpio >=42 requires manual intervention for TPM2-based unlocking",
+            days_ago(2),
+        );
+        revised.body = "Editor needs it too.".to_owned();
+        let mut recorded =
+            Recorded::new()
+                .feed(ARCH_NEWS, vec![revised])
+                .in_aur("aur-tool", "2-1", &[], &[]);
+        let plan = with_mkinitcpio().plan_settled(&Rules::default(), &mut recorded, &mut local);
+
+        assert_eq!(holds(&plan, "mkinitcpio"), &unread, "its text changed");
+    }
 }
 
 #[test]

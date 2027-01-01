@@ -5,7 +5,7 @@
 //! so that planning runs the same on recorded answers as on live ones, which
 //! [`crate::web`] and [`crate::hardware`] read.
 
-use crate::plan::ArchivedBuild;
+use crate::plan::{ArchivedBuild, Notice};
 use crate::planner::Relations;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -253,13 +253,27 @@ impl NewsItem {
         let local = published.to_zoned_datetime(jiff::tz::TimeZone::system());
         Some(local.strftime("%Y-%m-%d").to_string())
     }
+
+    /// What changes with its title, link or text.
+    pub(crate) fn digest(&self) -> String {
+        let mut sum = flate2::Crc::new();
+        for part in [&self.title, &self.link, &self.body] {
+            sum.update(part.as_bytes());
+            sum.update(&[0]);
+        }
+        format!("{:08x}-{}", sum.sum(), sum.amount())
+    }
 }
 
 /// The news items a person has acknowledged, by their IDs, with when each
-/// was published, kept between runs.
+/// was published and its digest as it was shown, kept between runs.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Acknowledged {
     ids: BTreeMap<String, i64>,
+    /// None for an item acknowledged by 0.9.3 or before, until it is read
+    /// again.
+    #[serde(default)]
+    digests: BTreeMap<String, String>,
 }
 
 impl Acknowledged {
@@ -283,19 +297,37 @@ impl Acknowledged {
         crate::atomic::write(path, &json, 0o644)
     }
 
-    /// Adds these items.
-    pub fn add<'i>(&mut self, items: impl IntoIterator<Item = &'i NewsItem>) {
-        self.ids.extend(
-            items
-                .into_iter()
-                .map(|item| (item.id.clone(), item.published)),
-        );
+    /// Adds these, as they were shown.
+    pub fn add<'n>(&mut self, notices: impl IntoIterator<Item = &'n Notice>) {
+        for Notice { item, digest, .. } in notices {
+            self.ids.insert(item.id.clone(), item.published);
+            if digest.is_empty() {
+                self.digests.remove(&item.id);
+            } else {
+                self.digests.insert(item.id.clone(), digest.clone());
+            }
+        }
+    }
+
+    /// Whether `item` is acknowledged as it is now. One with no digest is,
+    /// and gets this one's.
+    pub(crate) fn covers(&mut self, item: &NewsItem) -> bool {
+        if !self.ids.contains_key(&item.id) {
+            return false;
+        }
+        let digest = item.digest();
+        *self
+            .digests
+            .entry(item.id.clone())
+            .or_insert_with(|| digest.clone())
+            == digest
     }
 
     /// Forgets the items published before `time`, which the news rules no
     /// longer read.
     pub fn forget_before(&mut self, time: i64) {
         self.ids.retain(|_, published| *published >= time);
+        self.digests.retain(|id, _| self.ids.contains_key(id));
     }
 
     /// The IDs.

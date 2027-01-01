@@ -812,11 +812,12 @@ impl<'u> Run<'u> {
         );
         let learned = Learned::load(&target.learned());
         let conflicts = FileConflicts::load(&target.conflicts());
+        let acknowledged = Acknowledged::load(&target.acknowledged());
         let mut local = Local {
             learned: learned.clone(),
             maintainers: Maintainers::load(&target.maintainers()),
             first_offered: FirstOffered::load(&target.first_offered()),
-            acknowledged: Acknowledged::load(&target.acknowledged()).ids(),
+            acknowledged: acknowledged.clone(),
             stopped: self.stopped.clone(),
             unbuildable: self
                 .builder
@@ -861,6 +862,14 @@ impl<'u> Run<'u> {
             plan.warn(format!(
                 "cannot keep which packages conflict in {}: {error}",
                 target.conflicts().display()
+            ));
+        }
+        if local.acknowledged != acknowledged
+            && let Err(error) = local.acknowledged.save(&target.acknowledged())
+        {
+            plan.warn(format!(
+                "cannot keep the news acknowledged in {}: {error}",
+                target.acknowledged().display()
             ));
         }
         for (repository, server) in cache_servers(&target.pacman_conf) {

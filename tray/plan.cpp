@@ -122,9 +122,13 @@ QVariantList conflictsIn(const QJsonObject &plan)
     return conflicts;
 }
 
-// What waits until a news item is acknowledged.
+// What waits until a news item is acknowledged, or empty for a plan from
+// 0.9.3 or before, which does not say.
 QString held(const QJsonObject &notice)
 {
+    if (!notice.contains(u"packages")) {
+        return {};
+    }
     if (notice.value(u"holds_everything").toBool()) {
         return i18nc("@info of a news item", "Holds every update.");
     }
@@ -145,7 +149,7 @@ QVariantList newsIn(const QJsonObject &plan)
         // program's own scheme.
         const QString page = link.startsWith("https://"_L1) ? link : QString();
         news << QVariantMap{
-            {u"id"_s, value[u"id"].toString()},
+            {u"id"_s, value[u"digest"].toString(value[u"id"].toString())},
             {u"publisher"_s, link.startsWith("https://cachyos.org/"_L1) ? u"CachyOS"_s : u"Arch Linux"_s},
             {u"day"_s, QLocale().toString(QDateTime::fromSecsSinceEpoch(value[u"published"].toInteger()).date(), QLocale::LongFormat)},
             {u"heading"_s, page.isEmpty() ? title : u"<a href=\"%1\">%2</a>"_s.arg(page.toHtmlEscaped(), title)},

@@ -77,11 +77,13 @@ enum Command {
     /// Download the kernels and graphics drivers held for safety validation,
     /// so that each can install once it is validated.
     Keep,
-    /// Answer the news that holds updates, having taken its steps. On a
-    /// terminal it shows the news and asks what to do; otherwise it
-    /// acknowledges the news and checks again.
+    /// Show the news that holds updates and, on a terminal, ask what to do
+    /// about it.
     Acknowledge {
-        /// Acknowledge the news and update now, without asking.
+        /// Allow the updates on the next automatic update, without asking.
+        #[arg(long, conflicts_with = "update")]
+        allow: bool,
+        /// Allow the updates and update now, without asking.
         #[arg(long)]
         update: bool,
     },
@@ -197,7 +199,14 @@ fn run(command: Command) -> Result<()> {
             }
         }
         Command::Schedule { action } => schedule(&service, action),
-        Command::Acknowledge { update } => acknowledge(&service, update),
+        Command::Acknowledge { allow, update } => {
+            let answer = match (allow, update) {
+                (_, true) => Some(NewsAnswer::Update),
+                (true, _) => Some(NewsAnswer::Allow),
+                _ => None,
+            };
+            acknowledge(&service, answer)
+        }
         Command::Approve { names } => {
             let set_aside = shown_set_aside(&service)?;
             let unknown: Vec<&str> = names
@@ -310,28 +319,28 @@ impl NewsAnswer {
     }
 }
 
-fn acknowledge(service: &SaferUpdate<'static>, update_now: bool) -> Result<()> {
+/// Does what `answer` says about the news, or asks when there is none.
+fn acknowledge(service: &SaferUpdate<'static>, answer: Option<NewsAnswer>) -> Result<()> {
     let plan = read_plan(service)?;
-    let ids: Vec<&str> = plan
-        .news()
-        .iter()
-        .map(|notice| notice.item.id.as_str())
-        .collect();
-    if ids.is_empty() {
+    let shown: Vec<&str> = plan.news().iter().map(Notice::key).collect();
+    if shown.is_empty() && answer != Some(NewsAnswer::Update) {
         return print("No news holds the update.\n");
     }
-    let answer = if update_now {
-        NewsAnswer::Update
+    let answer = if let Some(answer) = answer {
+        answer
     } else if io::stdin().is_terminal() && io::stdout().is_terminal() {
         let choices = "[c] Cancel  [a] Allow on Next Automatic Update  [u] Update Now: ";
         NewsAnswer::read(&ask(&(news_text(&plan) + choices))?)
     } else {
-        NewsAnswer::Allow
+        print(&news_text(&plan))?;
+        bail!("Nothing was allowed. To allow these updates: saferupdate acknowledge --allow");
     };
     if answer == NewsAnswer::Cancel {
         return print("Not now.\n");
     }
-    service.acknowledge_news(&ids)?;
+    if !shown.is_empty() {
+        service.acknowledge_news(&shown)?;
+    }
     operating(service)?;
     if answer == NewsAnswer::Update {
         return update(service, false);
@@ -354,20 +363,21 @@ fn news_text(plan: &Plan) -> String {
     let notices = plan.news().iter().map(|notice| {
         let item = &notice.item;
         let day = item.day().unwrap_or_default();
-        format!("{}\n  {day} {}\n  {}", item.title, item.link, holds(notice))
+        let holds = holds(notice).map_or_else(String::new, |holds| format!("\n  {holds}"));
+        format!("{}\n  {day} {}{holds}", item.title, item.link)
     });
     let parts: Vec<String> = iter::once(asks).chain(notices).collect();
     parts.join("\n\n") + "\n\n"
 }
 
-/// What waits until `notice` is acknowledged.
-fn holds(notice: &Notice) -> String {
+/// What waits until `notice` is acknowledged, when its plan says.
+fn holds(notice: &Notice) -> Option<String> {
     let names: Vec<&str> = notice.packages.iter().map(String::as_str).collect();
-    match names.as_slice() {
+    (!notice.digest.is_empty()).then(|| match names.as_slice() {
         _ if notice.holds_everything => "Holds every update.".to_owned(),
         [] => "Holds no update.".to_owned(),
         names => format!("Holds {}.", names.join(", ")),
-    }
+    })
 }
 
 /// A person's answer to `question`, on a terminal.
@@ -739,11 +749,10 @@ fn plan_text(plan: &Plan) -> String {
     }
     lines.extend(plan.conflicts().iter().map(conflict_text));
     for notice in plan.news() {
+        let holds = holds(notice).map_or_else(String::new, |holds| format!(" {holds}"));
         lines.push(format!(
-            "news: {} ({}). {}",
-            notice.item.title,
-            notice.item.link,
-            holds(notice)
+            "news: {} ({}).{holds}",
+            notice.item.title, notice.item.link
         ));
     }
     if !plan.news().is_empty() {

@@ -2209,7 +2209,7 @@ fn news_acknowledged_holds_the_update_no_more() {
         HoldReason::UnreadNews { .. }
     ));
     let mut acknowledged = saferupdate_core::sources::Acknowledged::default();
-    acknowledged.add([&item]);
+    acknowledged.add(plan.news());
     acknowledged.save(&sandbox.target.acknowledged()).unwrap();
 
     let plan = update(&sandbox, &rules).plan(recorded().sources()).unwrap();

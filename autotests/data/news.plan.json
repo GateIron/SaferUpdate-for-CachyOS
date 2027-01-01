@@ -87,6 +87,7 @@
       "id": "https://archlinux.org/news/example-20-requires-manual-intervention/",
       "title": "Example 2.0 requires manual intervention",
       "link": "https://archlinux.org/news/example-20-requires-manual-intervention/",
+      "digest": "5a1c09e2-118",
       "published": 1798100000,
       "holds_everything": false,
       "packages": [
@@ -99,6 +100,7 @@
       "id": "local-odd",
       "title": "Local & odd",
       "link": "file:///etc/hostname",
+      "digest": "c03f7b64-33",
       "published": 1798100000,
       "holds_everything": false,
       "packages": []

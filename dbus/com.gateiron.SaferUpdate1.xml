@@ -88,9 +88,10 @@ Cancel. Both changes come with PropertiesChanged.
          kept yet, so that each can install as its own wait ends, and deletes
          those that can install no more. Any other operation stops it. -->
     <method name="KeepWaiting"/>
-    <!-- Acknowledges the news items with these ids, from the plan's news,
-         so that they hold the update no more; an id not in the plan's news
-         is left out. The next Check plans without them. -->
+    <!-- Acknowledges the items of the plan's news with these digests, so
+         that they hold the update no more until they change; one that is not
+         in the plan's news is left out. An item is also known by its id, for
+         a plan that gives no digest. The next Check plans without them. -->
     <method name="AcknowledgeNews">
       <arg name="ids" type="as" direction="in"/>
     </method>

@@ -1396,6 +1396,11 @@
       "description": "A news item that asks for manual steps, and what waits until it is acknowledged. What is built on that waits too.",
       "type": "object",
       "properties": {
+        "digest": {
+          "description": "What changes with its title, link or text, and acknowledges it as it is here: empty in a plan from 0.9.3 or before, which does not say what it holds either.",
+          "type": "string",
+          "default": ""
+        },
         "holds_everything": {
           "description": "Whether every update waits, as it does not say which packages it is about.",
           "type": "boolean",

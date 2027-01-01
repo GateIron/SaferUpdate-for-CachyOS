@@ -10,7 +10,7 @@
 use super::boot::in_word;
 use super::days;
 use super::values::{HttpsUrl, Phrase};
-use crate::sources::{News, NewsItem};
+use crate::sources::{Acknowledged, News, NewsItem};
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -70,7 +70,7 @@ impl NewsRules {
         &self,
         news: &mut dyn News,
         now: i64,
-        acknowledged: &BTreeSet<String>,
+        acknowledged: &mut Acknowledged,
         packages: &BTreeSet<&str>,
     ) -> (Vec<Asking>, Vec<String>) {
         let mut items = Vec::new();
@@ -89,7 +89,7 @@ impl NewsRules {
             };
             let pages = self.pages.iter().find(|pages| *pages.feed == **feed);
             for item in read {
-                if item.published + self.window() < now || acknowledged.contains(&item.id) {
+                if item.published + self.window() < now || acknowledged.covers(&item) {
                     continue;
                 }
                 match pages {

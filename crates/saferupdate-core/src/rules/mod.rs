@@ -42,7 +42,7 @@ use crate::kept::{Kept, KeptBuild};
 use crate::offered::FirstOffered;
 use crate::plan::{ArchivedBuild, HoldReason, Notice, Upcoming};
 use crate::planner::Replacement;
-use crate::sources::{News, Sources, Unavailable};
+use crate::sources::{Acknowledged, News, Sources, Unavailable};
 use boot::BootRules;
 use flaws::Fixes;
 use graph::Keeps;
@@ -528,7 +528,7 @@ impl Rules {
         &self,
         news: &mut dyn News,
         now: i64,
-        acknowledged: &BTreeSet<String>,
+        acknowledged: &mut Acknowledged,
         packages: &BTreeSet<&str>,
     ) -> (Vec<Asking>, Vec<String>) {
         self.news.unread(news, now, acknowledged, packages)

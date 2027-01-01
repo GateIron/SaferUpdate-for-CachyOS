@@ -641,7 +641,14 @@ impl OwnRelease {
         let held = self.dir.path().join("held");
         fs::rename(self.signature(), &held).unwrap();
         self.arrive();
-        fs::write(held, "no signature").unwrap();
+        // Open to read as well, so that it does not wait for a reader: on a
+        // busy computer none may have come before the rename.
+        let mut held = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(held)
+            .unwrap();
+        held.write_all(b"no signature").unwrap();
     }
 }
 

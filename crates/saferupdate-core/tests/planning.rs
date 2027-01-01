@@ -213,6 +213,30 @@ fn an_upgrade_that_newly_needs_one_of_several_packages_waits() {
     );
 }
 
+#[test]
+fn what_an_installed_package_provides_is_no_choice() {
+    let plan = Machine::new()
+        .installed([
+            pkg("dejavu", "1-1").provides("font"),
+            pkg("browser", "1-1").depends("font"),
+            pkg("viewer", "1-1"),
+        ])
+        .repo(
+            "extra",
+            [
+                pkg("browser", "2-1").depends("font"),
+                pkg("viewer", "2-1").depends("noto"),
+                pkg("dejavu", "1-1").provides("font"),
+                pkg("noto", "1-1").provides("font"),
+            ],
+        )
+        .plan();
+
+    for name in ["browser", "viewer", "noto"] {
+        installs(&plan, name);
+    }
+}
+
 /// A rebuilt repository lags another: the new build needs an exact version of
 /// a library that is not published yet.
 #[test]

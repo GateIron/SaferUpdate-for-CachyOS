@@ -767,7 +767,64 @@ impl<M: PackageManager> Planning<'_, '_, M> {
                     .extend(needed.into_iter().map(str::to_owned));
             }
         }
+        for (name, brings) in self.sharing(recommended) {
+            needs.entry(name).or_default().insert(brings);
+        }
         needs
+    }
+
+    /// Each update that installs with `recommended` only as another brings in
+    /// a package new to the machine, with that other: by itself it would wait
+    /// for a person to choose one of several.
+    fn sharing(&self, recommended: &Settled) -> Vec<(String, String)> {
+        let added: BTreeMap<&str, &Need> = recommended.added().collect();
+        let new: BTreeMap<&str, Relations> = added
+            .keys()
+            .filter_map(|&name| Some((name, self.manager.relations(name)?.1)))
+            .collect();
+        if new.is_empty() {
+            return Vec::new();
+        }
+        let parse = |depends: &[String]| -> Vec<Depend> {
+            depends.iter().map(|d| Depend::new(d.as_str())).collect()
+        };
+        let upgrades = self
+            .offers
+            .iter()
+            .map(|offer| (offer.package.name.as_str(), &offer.relations))
+            .filter(|(name, _)| !recommended.resolution.holds.contains_key(*name));
+        let users: Vec<(&str, Vec<Depend>)> = upgrades
+            .chain(new.iter().map(|(name, relations)| (*name, relations)))
+            .map(|(name, relations)| (name, parse(&relations.depends)))
+            .collect();
+        let mut sharing = Vec::new();
+        for (user, depends) in &users {
+            for wanted in depends {
+                let provides = |relations: &Relations| {
+                    let provided = parse(&relations.provides);
+                    provided.iter().any(|it| it.name() == wanted.name())
+                };
+                let shared = new
+                    .iter()
+                    .find(|(name, relations)| *name != user && provides(relations));
+                let Some((shared, _)) = shared else {
+                    continue;
+                };
+                let is_met = !self
+                    .graph
+                    .installed_for(&[Depend::new(wanted.to_string())])
+                    .is_empty();
+                if is_met || self.new_for(wanted).is_some() {
+                    continue;
+                }
+                let bringing_it = bringing(shared, &added, &users);
+                for update in bringing(user, &added, &users).difference(&bringing_it) {
+                    let other = bringing_it.iter().next();
+                    sharing.extend(other.map(|&other| ((*update).to_owned(), other.to_owned())));
+                }
+            }
+        }
+        sharing
     }
 
     /// The repository package that would come in for `dependency`, its version
@@ -1228,6 +1285,32 @@ impl<M: PackageManager> Planning<'_, '_, M> {
             Status::Install => None,
         }
     }
+}
+
+/// The updates that bring in `package`, if it is among those `added`, or else
+/// itself. `users` has what each package that installs depends on.
+fn bringing<'n>(
+    package: &'n str,
+    added: &BTreeMap<&str, &'n Need>,
+    users: &[(&'n str, Vec<Depend>)],
+) -> BTreeSet<&'n str> {
+    let mut updates = BTreeSet::new();
+    // Packages new to the machine may need each other.
+    let mut seen = BTreeSet::new();
+    let mut next = vec![package];
+    while let Some(name) = next.pop() {
+        let Some(need) = added.get(name) else {
+            updates.insert(name);
+            continue;
+        };
+        if seen.insert(name) {
+            let names_it = |depends: &[Depend]| depends.iter().any(|d| d.name() == name);
+            let naming = users.iter().filter(|(_, depends)| names_it(depends));
+            next.extend(naming.map(|(user, _)| *user));
+            next.push(&need.needed_by);
+        }
+    }
+    updates
 }
 
 /// Adds to `stays` each of `picks` built on a library in it.

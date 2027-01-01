@@ -267,20 +267,41 @@ impl PackageManager for Pacman {
             .flat_map(answers_for)
             .chain(assumed.iter().map(|soname| Depend::new(soname.as_str())))
             .collect();
-        let mut transaction = Transaction::begin(&mut self.alpm, &ignored, &assumed)?;
-        transaction.sysupgrade()?;
-        transaction.add(added.keys())?;
-        let replaced = archived.iter().map(|replacement| &replacement.build.name);
-        transaction.remove(replaced.chain(removed))?;
-        let targets: BTreeSet<String> = transaction
-            .trans_add()
-            .iter()
-            .map(|package| package.name().to_owned())
-            .collect();
-        let Some(refusals) = transaction.prepare()? else {
-            let chosen = chosen_unasked(&transaction, &targets);
-            if !chosen.is_empty() {
-                return Ok(Attempt::Refused(chosen));
+        let mut settled = BTreeSet::new();
+        loop {
+            let mut transaction = Transaction::begin(&mut self.alpm, &ignored, &assumed)?;
+            transaction.sysupgrade()?;
+            transaction.add(added.keys())?;
+            let replaced = archived.iter().map(|replacement| &replacement.build.name);
+            transaction.remove(replaced.chain(removed))?;
+            let targets: BTreeSet<String> = transaction
+                .trans_add()
+                .iter()
+                .map(|package| package.name().to_owned())
+                .collect();
+            transaction.add(settled.iter())?;
+            if let Some(refusals) = transaction.prepare()? {
+                return Ok(Attempt::Refused(
+                    refusals
+                        .into_iter()
+                        .map(|refusal| refusal.into_problem(&transaction, &targets, removed))
+                        .collect(),
+                ));
+            }
+            let unasked = chosen_unasked(&transaction, &targets);
+            // libalpm would take the first even where a later upgrade names
+            // another of them, unless it is told of that one before.
+            let named = settling(&transaction, &targets, &unasked);
+            if !named.is_subset(&settled) {
+                settled.extend(named);
+                continue;
+            }
+            if !unasked.is_empty() {
+                let unmet = |(package, need): (String, Need)| Problem::Unmet {
+                    responsible: responsible(&transaction, &package, &targets),
+                    need,
+                };
+                return Ok(Attempt::Refused(unasked.into_iter().map(unmet).collect()));
             }
             let installs = transaction
                 .trans_add()
@@ -289,13 +310,7 @@ impl PackageManager for Pacman {
                 .collect::<Result<Vec<_>, _>>()?;
             account_for_removals(&transaction, &installs, archived, removed)?;
             return Ok(Attempt::Accepted(installs));
-        };
-        Ok(Attempt::Refused(
-            refusals
-                .into_iter()
-                .map(|refusal| refusal.into_problem(&transaction, &targets, removed))
-                .collect(),
-        ))
+        }
     }
 
     fn standing(&self, package: &str) -> Option<Standing> {
@@ -696,7 +711,7 @@ fn responsible(alpm: &Alpm, package: &str, targets: &BTreeSet<String>) -> BTreeS
         }
         for dependent in transaction
             .iter()
-            .filter(|dependent| need_on(alpm, dependent, &name).is_some())
+            .filter(|dependent| brings_in(alpm, dependent, &name))
         {
             let dependent = dependent.name().to_owned();
             if targets.contains(&dependent) {
@@ -724,7 +739,14 @@ fn describe(
     } else if let Some(need) = added.get(name) {
         Change::Dependency(need.clone())
     } else if replaces.is_empty() {
-        Change::Dependency(needed_in_transaction(alpm, package).ok_or_else(unaccounted)?)
+        let mut needs = needs_for(alpm, package);
+        let asked = needs
+            .iter()
+            .position(|need| !has_choice(alpm, need, package));
+        if needs.is_empty() {
+            return Err(unaccounted());
+        }
+        Change::Dependency(needs.swap_remove(asked.unwrap_or_default()))
     } else {
         Change::Replacement
     };
@@ -935,45 +957,91 @@ fn satisfiers(alpm: &Alpm, wanted: &Dep) -> Satisfiers {
 }
 
 /// What libalpm would install without asking, having taken it as the first of
-/// several packages that provide what an upgrade needs.
-fn chosen_unasked(alpm: &Alpm, targets: &BTreeSet<String>) -> Vec<Problem> {
+/// several packages that provide what an upgrade needs: each package, and the
+/// need.
+fn chosen_unasked(alpm: &Alpm, targets: &BTreeSet<String>) -> BTreeMap<String, Need> {
     alpm.trans_add()
         .iter()
         .filter(|package| !targets.contains(package.name()))
         .filter_map(|package| {
-            let need = needed_in_transaction(alpm, package)?;
-            let Satisfiers { exact, providers } =
-                satisfiers(alpm, Depend::new(need.dependency.as_str()).as_dep());
-            let named = exact.is_some_and(|exact| exact == package.name());
-            (!named && providers.len() > 1).then(|| Problem::Unmet {
-                responsible: responsible(alpm, package.name(), targets),
-                need,
-            })
+            let needs = needs_for(alpm, package);
+            let asked = needs.iter().any(|need| !has_choice(alpm, need, package));
+            let need = needs.into_iter().next().filter(|_| !asked)?;
+            Some((package.name().to_owned(), need))
         })
         .collect()
 }
 
-/// The dependency of another package in the transaction that `package`
-/// satisfies, which is why libalpm pulled it in.
-fn needed_in_transaction(alpm: &Alpm, package: &Package) -> Option<Need> {
+/// The packages coming in for another reason that do for what those `unasked`
+/// were taken for.
+fn settling(
+    alpm: &Alpm,
+    targets: &BTreeSet<String>,
+    unasked: &BTreeMap<String, Need>,
+) -> BTreeSet<String> {
+    let wanted: Vec<Depend> = unasked
+        .values()
+        .map(|need| Depend::new(need.dependency.as_str()))
+        .collect();
     alpm.trans_add()
         .iter()
-        .filter(|dependent| dependent.name() != package.name())
-        .find_map(|dependent| {
-            need_on(alpm, dependent, package.name()).map(|dependency| Need {
-                dependency: dependency.to_string(),
-                needed_by: dependent.name().to_owned(),
-            })
-        })
+        .filter(|package| !targets.contains(package.name()))
+        .filter(|package| !unasked.contains_key(package.name()))
+        .filter(|package| wanted.iter().any(|wanted| satisfied_by(wanted, package)))
+        .map(|package| package.name().to_owned())
+        .collect()
 }
 
-/// The dependency of `dependent` that libalpm satisfies with `package`, among
-/// those in the transaction.
-fn need_on<'a>(alpm: &Alpm, dependent: &'a Package, package: &str) -> Option<&'a Dep> {
-    dependent.depends().iter().find(|dependency| {
+/// Whether others than `package` could meet `need` as well.
+fn has_choice(alpm: &Alpm, need: &Need, package: &Package) -> bool {
+    let wanted = Depend::new(need.dependency.as_str());
+    if wanted.name() == package.name() {
+        return false;
+    }
+    let Satisfiers { exact, providers } = satisfiers(alpm, &wanted);
+    exact.is_some() || providers.len() > 1
+}
+
+/// What others in the transaction need that `package` meets, and nothing that
+/// stays installed does.
+fn needs_for(alpm: &Alpm, package: &Package) -> Vec<Need> {
+    let mut needs = Vec::new();
+    for dependent in alpm.trans_add() {
+        if dependent.name() == package.name() {
+            continue;
+        }
+        let depends = dependent.depends().iter();
+        let met = depends.filter(|dependency| satisfied_by(dependency, package));
+        needs.extend(
+            met.filter(|dependency| !stays_met(alpm, dependency))
+                .map(|dependency| Need {
+                    dependency: dependency.to_string(),
+                    needed_by: dependent.name().to_owned(),
+                }),
+        );
+    }
+    needs
+}
+
+/// Whether something installed that the transaction leaves as it is meets
+/// `dependency`.
+fn stays_met(alpm: &Alpm, dependency: &Dep) -> bool {
+    let changes = |name: &str| {
+        let mut changing = alpm.trans_add().iter().chain(alpm.trans_remove().iter());
+        changing.any(|package| package.name() == name)
+    };
+    let localdb = alpm.localdb();
+    let mut installed = localdb.pkgs().iter();
+    installed.any(|package| satisfied_by(dependency, package) && !changes(package.name()))
+}
+
+/// Whether `dependent` brings `package` into the transaction.
+fn brings_in(alpm: &Alpm, dependent: &Package, package: &str) -> bool {
+    dependent.depends().iter().any(|dependency| {
         alpm.trans_add()
             .find_satisfier(dependency.to_string())
             .is_some_and(|satisfier| satisfier.name() == package)
+            && !stays_met(alpm, dependency)
     })
 }
 

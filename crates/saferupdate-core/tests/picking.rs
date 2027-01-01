@@ -1289,3 +1289,27 @@ fn what_no_choice_would_install_says_why() {
         [HoldReason::MissingDependency { .. }]
     ));
 }
+
+/// Which of two packages comes in is settled when an upgrade names one, even
+/// for another that either would do for and that libalpm comes to first.
+#[test]
+fn a_need_met_by_a_package_another_update_names_is_no_choice() {
+    for named in ["broker", "daemon"] {
+        let machine = upgraded(
+            &[pkg("systemd", "1-1"), pkg("app", "1-1")],
+            [
+                pkg("app", "2-1").depends("units"),
+                pkg("systemd", "2-1").depends(named),
+                pkg("broker", "1-1").provides("units").depends("lib"),
+                pkg("daemon", "1-1").provides("units").depends("lib"),
+                pkg("lib", "1-1").depends(named),
+            ],
+        );
+        let plan = machine.plan();
+        for name in ["app", "systemd", named, "lib"] {
+            installs(&plan, name);
+        }
+        assert_eq!(plan.packages().len(), 4);
+        assert_every_selection_installs(&machine);
+    }
+}

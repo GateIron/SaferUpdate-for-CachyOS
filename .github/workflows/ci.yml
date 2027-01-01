@@ -41,13 +41,20 @@ jobs:
           echo "Server = https://archive.archlinux.org/repos/$(date -d '28 days ago' +%Y/%m/%d)/\$repo/os/\$arch"
           > /etc/pacman.d/mirrorlist
 
+      # The archive stalls for minutes at times. What is downloaded is kept.
       - name: Install dependencies
-        run: >-
-          pacman -Syyuu --noconfirm --needed
-          base-devel breeze breeze-icons busybox cargo-deny clang cmake dbus extra-cmake-modules git
-          kconfig kcoreaddons kdbusaddons ki18n kirigami knotifications kstatusnotifieritem
-          kwindowsystem namcap ninja noto-fonts plasma-integration polkit qqc2-desktop-style
-          qt6-base qt6-declarative reuse rust shellcheck
+        run: |
+          packages=(
+            base-devel breeze breeze-icons busybox cargo-deny clang cmake dbus extra-cmake-modules git
+            kconfig kcoreaddons kdbusaddons ki18n kirigami knotifications kstatusnotifieritem
+            kwindowsystem namcap ninja noto-fonts plasma-integration polkit qqc2-desktop-style
+            qt6-base qt6-declarative reuse rust shellcheck
+          )
+          for attempt in {1..10}; do
+            pacman -Syyuu --noconfirm --needed "${packages[@]}" && exit 0
+            sleep 30
+          done
+          exit 1
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

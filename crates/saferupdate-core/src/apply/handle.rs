@@ -53,6 +53,14 @@ impl Shared {
             errors: Vec::new(),
         }))
     }
+
+    /// `message`, naming the package or hook it is about.
+    fn about_subject(&self, message: String) -> String {
+        match &self.subject {
+            Some(subject) if !names(&message, subject) => format!("{subject}: {message}"),
+            _ => message,
+        }
+    }
 }
 
 /// Whether `message` has the package's or hook's `name` as a word of its own.
@@ -60,6 +68,20 @@ fn names(message: &str, name: &str) -> bool {
     message
         .split(|c: char| !c.is_ascii_alphanumeric() && !"@._+-".contains(c))
         .any(|word| word == name)
+}
+
+/// What a line a hook or a package's script printed says failed, without the
+/// marks before it. DKMS's hook exits 0 whatever failed, so only its lines
+/// tell: one names the command that failed and its status, 77 for a module not
+/// made for that kernel. Other warnings, such as mkinitcpio's of missing
+/// firmware, come on computers that start well.
+fn failure(line: &str) -> Option<&str> {
+    let line = line.trim();
+    line.strip_prefix("==> ERROR: ").or_else(|| {
+        line.strip_prefix("==> WARNING: ").filter(|said| {
+            said.starts_with('`') && said.contains("' exited ") && !said.ends_with("' exited 77")
+        })
+    })
 }
 
 fn subject_of(operation: &PackageOperation<'_>) -> String {
@@ -136,6 +158,16 @@ impl Handle {
                 Event::PackageOperationStart(event) => Some(subject_of(&event.operation())),
                 Event::HookRunStart(hook) => Some(hook.name().to_owned()),
                 Event::PackageOperationDone(_) | Event::HookRunDone(_) => None,
+                Event::ScriptletInfo(output) => {
+                    if let Some(failure) = failure(output.line()) {
+                        let mut shared = lock(&subjects);
+                        let error = shared.about_subject(failure.to_owned());
+                        if !shared.errors.contains(&error) {
+                            shared.errors.push(error);
+                        }
+                    }
+                    return;
+                }
                 _ => return,
             };
             lock(&subjects).subject = subject;
@@ -145,11 +177,7 @@ impl Handle {
             let message = message.trim_end().to_owned();
             let mut shared = lock(&log);
             if level.contains(LogLevel::ERROR) {
-                let about = shared.subject.as_ref().filter(|it| !names(&message, it));
-                let error = match about {
-                    Some(subject) => format!("{subject}: {message}"),
-                    None => message,
-                };
+                let error = shared.about_subject(message);
                 shared.errors.push(error);
             } else if level.contains(LogLevel::WARNING) {
                 shared.reporter.send(Progress::Warning(message));

@@ -2765,6 +2765,43 @@ fn an_update_finishes_a_run_cut_short_and_ends_there() {
     assert_finished(&sandbox, &record);
 }
 
+/// DKMS's hook exits 0 whatever it could not build. The lines are those its
+/// hook and mkinitcpio's print.
+#[test]
+#[ignore = "installs packages: root in a throwaway container only"]
+fn what_a_hook_says_failed_is_in_the_record() {
+    let _serial = installing();
+    let sandbox = kernel_machine(editor_2());
+    fs::write(
+        sandbox.root().join("said"),
+        "==> dkms install --no-depmod nvidia/580.1 -k 2-1\n\
+         ==> WARNING: `dkms install --no-depmod nvidia/580.1 -k 2-1' exited 10\n\
+         ==> dkms install --no-depmod r8168/8.0 -k 2-1\n\
+         ==> WARNING: `dkms install --no-depmod r8168/8.0 -k 2-1' exited 77\n\
+         ==> ERROR: Missing 2-1 kernel headers for module zfs/2.4.\n\
+         ==> ERROR: Missing 2-1 kernel headers for module zfs/2.4.\n\
+         ==> WARNING: Possibly missing firmware for module: 'qat_420xx'\n",
+    )
+    .unwrap();
+    sandbox.hook(
+        "70-dkms-install",
+        "[Trigger]\nType = Package\nOperation = Upgrade\nTarget = linux\n\n[Action]\n\
+         When = PostTransaction\n\
+         Exec = /bin/sh -c 'while read -r line; do echo \"$line\"; done < /said'\n",
+    );
+
+    let record = run(&sandbox, &mut Recorded::new());
+
+    assert_eq!(record.outcome, Outcome::Installed, "{record:#?}");
+    assert_eq!(
+        record.errors,
+        [
+            "70-dkms-install.hook: `dkms install --no-depmod nvidia/580.1 -k 2-1' exited 10",
+            "70-dkms-install.hook: Missing 2-1 kernel headers for module zfs/2.4.",
+        ]
+    );
+}
+
 /// Snapper's record of a pre snapshot taken now, as snap-pac takes one as
 /// a commit starts.
 fn pre_snapshot(sandbox: &Sandbox, number: u64) {

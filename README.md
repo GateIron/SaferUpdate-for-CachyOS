@@ -213,7 +213,8 @@ Until they are on the AUR, SaferUpdate and Logout Screen Plus (`[gateiron]` in
 the rules) update from their newest release on GitHub. SaferUpdate installs
 before anything else, with no password asked, and its new build does the rest;
 a release that needs more than is installed installs with the rest instead. A
-library whose new build either cannot run with waits for a release that can.
+library update that would keep either from running waits for a release that runs
+with it.
 
 A release installs only when it is newer and is signed by GateIron's release
 key (fingerprint `A4AF 4B18 3171 151D CACE CD64 ABAD 5DE9 E09E 9D42`, until

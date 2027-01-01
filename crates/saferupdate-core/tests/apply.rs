@@ -2402,6 +2402,17 @@ fn forget_failures(sandbox: &Sandbox) {
     maintainers.save(&path).unwrap();
 }
 
+/// Has each build that failed have done so a day earlier.
+fn fail_earlier(sandbox: &Sandbox) {
+    let path = sandbox.target.maintainers();
+    let mut maintainers = Maintainers::load(&path);
+    let all = maintainers.packages.values_mut();
+    for failed in all.filter_map(|seen| seen.failed.as_mut()) {
+        failed.at -= 86_400;
+    }
+    maintainers.save(&path).unwrap();
+}
+
 /// Whether `program` waits in `plan` as its build for a library failed.
 fn is_not_tried_again(plan: &Plan, program: &str) -> bool {
     let Status::Hold { reason } = &support::foreign(plan, program).status else {
@@ -2586,13 +2597,15 @@ fn a_program_that_could_not_be_tried_is_not_tried_again_that_night() {
     let larger = Machine::new()
         .installed([data("1-1").depends("foo")])
         .mirror("extra", [data("2-1").depends("foo>=2")]);
-    for (machine, programs, needs) in [
+    let new = [("helper", &[][..], FAILS), app];
+    for (machine, programs, needs, waits) in [
         (
             Machine::new(),
-            &[("helper", &[][..], FAILS), app][..],
+            &new[..],
             &["helper>=2"][..],
+            &["app", "helper"][..],
         ),
-        (larger, &[app], &[]),
+        (larger, &[app], &[], &["app"]),
     ] {
         let (sandbox, _aur) = library_sandbox(machine, programs);
         let recorded = || {
@@ -2607,7 +2620,14 @@ fn a_program_that_could_not_be_tried_is_not_tried_again_that_night() {
         assert_eq!(sandbox.installed("bar").as_deref(), Some("2-1"));
         assert_eq!(sandbox.installed("foo").as_deref(), Some("1-1"));
         let next = update(&sandbox, &rules).plan(recorded().sources()).unwrap();
-        assert!(is_not_tried_again(&next, "app"), "{next:#?}");
+        for program in waits {
+            assert!(is_not_tried_again(&next, program), "{next:#?}");
+        }
+        fail_earlier(&sandbox);
+
+        let record = update(&sandbox, &rules).run(recorded().sources());
+
+        assert_eq!(record.outcome, Outcome::NothingToInstall, "{record:#?}");
     }
 }
 

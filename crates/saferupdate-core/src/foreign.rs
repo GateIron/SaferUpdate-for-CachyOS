@@ -189,10 +189,9 @@ pub(crate) fn updates(
         // What a kernel lacks already comes last, as nothing waits for it.
         let rebuild = causes.next().or_else(|| kernels.next()).or(missing);
         found.hold_for(kernels.as_slice(), kept);
-        let newer = order == Ordering::Greater;
         let vetting = vetting(kept, answer, &mut local.maintainers, &trust)
             .filter(|reason| !local.approves(&kept.name, &answer.version, reason));
-        if newer || rebuild.is_some() {
+        if order == Ordering::Greater || rebuild.is_some() {
             let failed = rebuild.as_ref().and_then(|rebuild| {
                 failed(
                     &local.maintainers.packages[&kept.name],
@@ -213,6 +212,7 @@ pub(crate) fn updates(
             });
         }
     }
+    found.bar_failed_needs(&local.maintainers, &trust);
     found.bar_failing_bases();
     // Each package vetted is now recorded as waiting from now, so that the
     // record written after this plan is whole again.
@@ -260,6 +260,33 @@ impl Found {
     fn hold_for(&mut self, rebuilds: &[Rebuild], kept: &Kept) {
         for (package, reason) in rebuilds.iter().filter_map(|r| r.held_for(&kept.name)) {
             self.held.entry(package.to_owned()).or_insert(reason);
+        }
+    }
+
+    /// Has an update wait whose build failed for a program built again that
+    /// needs it, for as long as the program is.
+    fn bar_failed_needs(&mut self, maintainers: &Maintainers, trust: &Trust) {
+        for update in self
+            .updates
+            .iter()
+            .filter(|update| update.rebuild.is_none())
+        {
+            let seen = maintainers.packages.get(&update.name);
+            let Some(failed) = seen.and_then(|seen| seen.failed.as_ref()) else {
+                continue;
+            };
+            let mut rebuilds = self
+                .updates
+                .iter()
+                .filter_map(|other| other.rebuild.as_ref());
+            let again = failed.again(trust.now);
+            if let Some(rebuild) = rebuilds.find(|rebuild| rebuild.cause() == failed.cause)
+                && failed.version == update.version
+                && trust.now < again
+            {
+                let barred = self.barred.entry(update.name.clone());
+                barred.or_insert_with(|| rebuild.failed(again));
+            }
         }
     }
 

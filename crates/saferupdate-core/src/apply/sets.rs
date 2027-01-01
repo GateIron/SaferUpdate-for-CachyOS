@@ -118,8 +118,8 @@ fn installing_made(plan: &Plan) -> impl Iterator<Item = (&String, &String)> {
     packages.chain(plan.gateiron_installs().map(|u| (&u.name, &u.version)))
 }
 
-/// Those of `programs`, each after those it needs, that are built again for
-/// another and go unbuilt as `failed` does.
+/// Those of `programs`, each after those it needs, that are built again and go
+/// unbuilt as `failed` does.
 fn unbuilt_with<'u>(
     failed: &'u ForeignUpdate,
     programs: &[&'u ForeignUpdate],
@@ -138,10 +138,20 @@ fn unbuilt_with<'u>(
         }
     }
     unbuilt.retain(is_again);
-    if unbuilt.is_empty() {
-        unbuilt.extend(programs.iter().copied().find(is_again));
-    }
     unbuilt
+}
+
+/// What `update` is built again for, or else the first of `programs` that needs
+/// it, if it is installed: one new to the machine is not kept a record of.
+fn built_again_for<'u>(
+    update: &'u ForeignUpdate,
+    programs: &[&'u ForeignUpdate],
+) -> Option<&'u Rebuild> {
+    let needed_for = || {
+        update.installed()?;
+        unbuilt_with(update, programs).first()?.rebuild.as_ref()
+    };
+    update.rebuild.as_ref().or_else(needed_for)
 }
 
 impl Run<'_> {
@@ -327,7 +337,14 @@ impl Run<'_> {
                     reason,
                 }),
                 BuildError::Failed(error) => {
-                    self.note_failure(builds, &unbuilt_with(program, programs), error);
+                    let mut unbuilt = unbuilt_with(program, programs);
+                    if unbuilt.is_empty() {
+                        unbuilt.extend(programs.iter().find(|u| u.rebuild.is_some()));
+                    }
+                    if program.rebuild.is_none() {
+                        unbuilt.push(program);
+                    }
+                    self.note_failure(builds, &unbuilt, programs, error);
                 }
             }
         }
@@ -589,30 +606,31 @@ impl Run<'_> {
         Ok(())
     }
 
-    /// Notes that building `base` failed with `error`. One built again that
-    /// failed the same way before was told of then, and only waits now.
+    /// Notes that building `base` failed with `error`. One built again, or that
+    /// one of `programs` built again needs, that failed the same way before was
+    /// told of then, and only waits now.
     pub(super) fn note_failure(
         &mut self,
         builds: &mut Builds<'_>,
         base: &[&ForeignUpdate],
+        programs: &[&ForeignUpdate],
         error: Error,
     ) {
         if !matches!(error, Error::Build { .. }) {
             builds.errors.push(error);
             return;
         }
-        let again: Vec<&ForeignUpdate> = base
+        let again: Vec<(&ForeignUpdate, &Rebuild)> = base
             .iter()
-            .copied()
-            .filter(|update| update.rebuild.is_some())
+            .filter_map(|update| Some((*update, built_again_for(update, programs)?)))
             .collect();
         let repeated: Vec<Held> = again
             .iter()
-            .filter_map(|update| {
+            .filter_map(|(update, rebuild)| {
                 Some(Held {
                     name: update.name.clone(),
                     version: update.version.clone(),
-                    reason: self.remember_failure(update)?,
+                    reason: self.remember_failure(update, rebuild)?,
                 })
             })
             .collect();
@@ -626,11 +644,10 @@ impl Run<'_> {
     /// Has the next plans hold the set or the build, rather than fail the
     /// same way each time, until it is worth trying again. Gives why it waits
     /// if the same build failed before.
-    fn remember_failure(&self, update: &ForeignUpdate) -> Option<HoldReason> {
+    fn remember_failure(&self, update: &ForeignUpdate, rebuild: &Rebuild) -> Option<HoldReason> {
         let path = self.target.maintainers();
         let mut maintainers = Maintainers::load(&path);
         let seen = maintainers.packages.get_mut(&update.name)?;
-        let rebuild = update.rebuild.as_ref()?;
         let (version, cause) = (update.version.clone(), rebuild.cause());
         let before = seen
             .failed

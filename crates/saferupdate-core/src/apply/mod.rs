@@ -1288,7 +1288,7 @@ impl<'u> Run<'u> {
                     if self.cancel.is_requested() {
                         builds.errors.push(error);
                     } else {
-                        self.note_failure(builds, &base, error);
+                        self.note_failure(builds, &base, order, error);
                     }
                 }
             }

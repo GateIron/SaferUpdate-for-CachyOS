@@ -139,12 +139,10 @@ pub fn set_waits(path: &Path, wanted: &BTreeMap<WaitFor, u32>) -> Result<String,
         wanted.get(&wait).copied().unwrap_or(kept)
     };
     for wait in WaitFor::ALL {
-        if days(wait) == wait.set_in(&before) {
-            continue;
-        }
-        if days(wait) == wait.set_in(&shipped) {
+        // One set to what it has already may still be written in the file.
+        if wanted.get(&wait) == Some(&wait.set_in(&shipped)) {
             leave_out(&mut document, wait, days(wait));
-        } else {
+        } else if days(wait) != wait.set_in(&before) {
             write(&mut document, wait, days(wait));
         }
     }
@@ -260,6 +258,11 @@ mod tests {
                 "{wanted:?}"
             );
         }
+
+        let (text, _) = set("", &[(Desktop, 3)]);
+        assert!(text.contains("foundation_wait_days = 7"), "{text}");
+        let (text, _) = set(&text, &[(Desktop, 7), (Foundation, 7)]);
+        assert!(!text.contains("wait_days"), "{text}");
     }
 
     #[test]

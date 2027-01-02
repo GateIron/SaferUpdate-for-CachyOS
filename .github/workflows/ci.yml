@@ -53,8 +53,8 @@ jobs:
           packages=(
             base-devel breeze breeze-icons busybox cargo-deny clang cmake dbus extra-cmake-modules git
             kconfig kcoreaddons kdbusaddons ki18n kirigami knotifications kstatusnotifieritem
-            kwindowsystem namcap ninja noto-fonts plasma-integration polkit qqc2-desktop-style
-            qt6-base qt6-declarative reuse rust shellcheck
+            kwindowsystem namcap ninja noto-fonts plasma-integration plasma-wayland-protocols polkit
+            qqc2-desktop-style qt6-base qt6-declarative reuse rust shellcheck
           )
           for attempt in {1..10}; do
             pacman -Syyuu --noconfirm --needed "${packages[@]}" && exit 0

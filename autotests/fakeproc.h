@@ -10,7 +10,10 @@
 // whose desktop files this program then finds before the machine's:
 //   org.example.edit    Editor, which runs edit
 //   org.example.daemon  Daemon, in no menu
-//   web-browser         Web Browser, which runs web
+//   org.example.notes   Notes, which runs env NOTES=1 edit -b, a link to another name
+//   org.example.link    Link, which runs link, a link to edit
+//   web-browser         Web Browser, which runs web, a script
+// What opens a program again, kstart, only notes what it is asked.
 class FakeProc
 {
 public:
@@ -22,17 +25,27 @@ public:
         QString permissions = {};
         QStringList command = {};
         bool sandboxed = false;
+        QString parent = QStringLiteral("0");
+        // Of one in a terminal, the first process there. itself() if it is that.
+        QString session = {};
     };
 
     FakeProc();
 
+    static QString itself();
+
     QString path() const;
+    // Where its processes run, with a file in it named "a letter.txt".
+    QString home() const;
+    // The arguments of each program opened again, oldest first.
+    QStringList opened() const;
     // Its process ID.
     QString start(const Process &process);
     void end(const QString &pid);
 
 private:
-    void write(const QString &file, const QByteArray &text);
+    void writeProgram(const QString &name, const QByteArray &text) const;
+    void write(const QString &file, const QByteArray &text) const;
 
     QTemporaryDir m_dir;
     int m_last = 0;

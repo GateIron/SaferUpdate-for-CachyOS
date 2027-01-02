@@ -4,9 +4,9 @@
 include(ECMAddTests)
 
 qt_add_dbus_adaptor(adaptor_sources ${SAFERUPDATE_INTERFACE} mockservice.h MockService saferupdateadaptor SaferUpdateAdaptor)
-add_library(mockservice STATIC fakeproc.cpp mockservice.cpp privatebus.cpp ${adaptor_sources})
+add_library(mockservice STATIC fakeproc.cpp fakewindows.cpp mockservice.cpp privatebus.cpp ${adaptor_sources})
 target_include_directories(mockservice PUBLIC ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_BINARY_DIR})
-target_link_libraries(mockservice PUBLIC Qt::DBus)
+target_link_libraries(mockservice PUBLIC Qt::DBus SaferUpdateTray)
 target_compile_definitions(mockservice PUBLIC TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data")
 
 ecm_add_test(windowtest.cpp tst_window.qml
@@ -41,6 +41,11 @@ ecm_add_test(distributiontest.cpp
 
 ecm_add_test(outdatedtest.cpp
     TEST_NAME outdatedtest
+    LINK_LIBRARIES mockservice SaferUpdateTray Qt::Test
+)
+
+ecm_add_test(restartstest.cpp
+    TEST_NAME restartstest
     LINK_LIBRARIES mockservice SaferUpdateTray Qt::Test
 )
 

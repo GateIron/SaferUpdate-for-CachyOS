@@ -10,6 +10,7 @@
 #include <qqmlintegration.h>
 
 class LastRun;
+class OpenWindows;
 class Plan;
 class QWindow;
 class RunProgress;
@@ -35,8 +36,9 @@ class Backend : public QObject
 
 public:
     // system is the bus the service is on, session the desktop's; proc is
-    // /proc, or a folder laid out as it is.
-    Backend(const QDBusConnection &system, const QDBusConnection &session, const QString &proc, QObject *parent = nullptr);
+    // /proc, or a folder laid out as it is; windows, which this takes, may be
+    // null.
+    Backend(const QDBusConnection &system, const QDBusConnection &session, const QString &proc, OpenWindows *windows, QObject *parent = nullptr);
 
     ServiceClient *client() const;
     Plan *plan() const;

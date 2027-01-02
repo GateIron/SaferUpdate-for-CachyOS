@@ -18,6 +18,7 @@
 #include <QRegularExpression>
 #include <QSet>
 #include <QStandardPaths>
+#include <QUrl>
 
 #include <algorithm>
 #include <ctime>
@@ -26,6 +27,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 
 #include <unistd.h>
 
@@ -37,6 +39,13 @@ namespace
 bool isInstalled(std::string_view path)
 {
     return (path.starts_with("/usr/") && !path.starts_with("/usr/local/")) || path.starts_with("/opt/");
+}
+
+// Beside other programs, rather than in a folder of its own.
+bool isInBin(const std::filesystem::path &program)
+{
+    const std::filesystem::path folder = program.parent_path();
+    return folder.filename() == "bin" || folder == "/usr/lib";
 }
 
 // Cuts off the kernel's mark of a file that was replaced or removed since it
@@ -78,6 +87,53 @@ public:
         return m_script.empty() ? m_program : m_script;
     }
 
+    // Whether command, the first word of a desktop file's, is this program.
+    bool isRunBy(const QString &command) const
+    {
+        const QString file = QStandardPaths::findExecutable(command);
+        return !file.isEmpty() && std::filesystem::equivalent(QFile::encodeName(file).toStdString(), inside(program()), m_error);
+    }
+
+    // Whether it may be what command opened: a script may open anything, and a
+    // small program such as Chromium's the one in the folder of its name.
+    bool mayBeOpenedBy(const QString &command) const
+    {
+        QFile file(QStandardPaths::findExecutable(command));
+        if (!isInstalled(program()) || !file.open(QIODevice::ReadOnly)) {
+            return false;
+        }
+        const QString folder = fileName(std::filesystem::path(program()).parent_path().string());
+        return file.read(2) == "#!" || folder == QFileInfo(command).fileName();
+    }
+
+    QString parent() const
+    {
+        return stat().value(1);
+    }
+
+    // The process that started its terminal's first, or empty where it has no
+    // terminal.
+    QString terminal(const QString &proc) const
+    {
+        const QStringList fields = stat();
+        const bool hasTerminal = fields.value(4, u"0"_s) != u"0";
+        return hasTerminal ? Process(proc, fields.value(3)).parent() : QString();
+    }
+
+    // A shell at its prompt, or what draws that: zsh's in CachyOS has a helper.
+    bool isIdleShell() const
+    {
+        static const QRegularExpression shell(u"^(ba|da|fi|k|z)?sh$"_s);
+        const QString name = fileName(m_program);
+        if (name.startsWith(u"gitstatusd")) {
+            return true;
+        }
+        const QStringList given = arguments();
+        return shell.match(name).hasMatch() && std::ranges::all_of(given, [](const QString &argument) {
+                   return argument.startsWith(u'-');
+               });
+    }
+
     // The program was uninstalled, not updated.
     bool isGone() const
     {
@@ -92,6 +148,36 @@ public:
         // A sandbox or a container, such as Flatpak's, has a /usr of its own,
         // which the computer's updates do not touch.
         return (m_replaced || scriptReplaced() || mapsReplaced()) && std::filesystem::equivalent(inside("/usr"), m_ourUsr, m_error);
+    }
+
+    // The files of the person's own it was started with by command, which is
+    // its desktop file's.
+    QStringList documents(const QStringList &command) const
+    {
+        static const QRegularExpression takesFiles(u"^%[fFuU]$"_s);
+        if (command.indexOf(takesFiles) < 0) {
+            return {};
+        }
+        QStringList found;
+        // What follows an option not in command may be its value.
+        bool isValue = false;
+        const QStringList given = arguments();
+        for (const QString &argument : given) {
+            if (argument.startsWith(u'-')) {
+                isValue = argument != u"--" && !command.contains(argument);
+                continue;
+            }
+            if (argument.isEmpty() || std::exchange(isValue, false) || command.contains(argument)) {
+                continue;
+            }
+            const QUrl url(argument);
+            const std::filesystem::path path = QFile::encodeName(url.isLocalFile() ? url.toLocalFile() : argument).toStdString();
+            const std::filesystem::path whole = std::filesystem::read_symlink(m_folder / "cwd", m_error) / path;
+            if (!isInstalled(whole.native()) && std::filesystem::exists(whole, m_error)) {
+                found << QFile::decodeName(whole.c_str());
+            }
+        }
+        return found;
     }
 
     // The control group, below which systemd keeps each unit's processes.
@@ -143,13 +229,19 @@ private:
         return started && script.exists() && script.metadataChangeTime() > *started;
     }
 
-    std::optional<QDateTime> startTime() const
+    // From the third field on: the second, the name in brackets, may hold
+    // spaces of its own.
+    QStringList stat() const
     {
         std::ifstream file(m_folder / "stat");
         std::string line;
         std::getline(file, line);
-        // The second field, the name in brackets, may hold spaces of its own.
-        const QStringList fields = QString::fromStdString(line.substr(line.rfind(')') + 1)).split(u' ', Qt::SkipEmptyParts);
+        return QString::fromStdString(line.substr(line.rfind(')') + 1)).split(u' ', Qt::SkipEmptyParts);
+    }
+
+    std::optional<QDateTime> startTime() const
+    {
+        const QStringList fields = stat();
         constexpr int startTimeField = 19;
         timespec sinceBoot{};
         if (fields.size() <= startTimeField || clock_gettime(CLOCK_BOOTTIME, &sinceBoot) != 0) {
@@ -165,15 +257,26 @@ private:
         if (!interpreter.match(fileName(m_program)).hasMatch()) {
             return;
         }
+        const QStringList given = arguments();
+        const auto script = std::ranges::find_if(given, [](const QString &argument) {
+            return argument.startsWith(u'/');
+        });
+        if (script != given.cend()) {
+            m_script = QFile::encodeName(*script).toStdString();
+        }
+    }
+
+    // Without the first, its own name.
+    QStringList arguments() const
+    {
+        QStringList found;
         std::ifstream file(m_folder / "cmdline");
         std::string argument;
         std::getline(file, argument, '\0');
         while (std::getline(file, argument, '\0')) {
-            if (argument.starts_with('/')) {
-                m_script = argument;
-                return;
-            }
+            found << QFile::decodeName(argument.c_str());
         }
+        return found;
     }
 
     std::filesystem::path m_folder;
@@ -191,56 +294,92 @@ class Applications
 public:
     struct Application {
         QString name;
+        // Its desktop file's.
+        QString id;
+        QStringList command;
         // In menus. Those that are not are parts of the desktop.
         bool shown;
+
+        QString program() const
+        {
+            return QFileInfo(command.value(0)).fileName();
+        }
+
+        // Some have two desktop files, under an old name and a new.
+        bool isSameAs(const Application &other) const
+        {
+            return id == other.id || (program() == other.program() && command.sliced(1) == other.command.sliced(1));
+        }
     };
 
     static std::optional<Application> withId(const QString &id)
     {
+        if (id.isEmpty()) {
+            return std::nullopt;
+        }
         const QString file = QStandardPaths::locate(QStandardPaths::ApplicationsLocation, id + u".desktop"_s);
-        return file.isEmpty() ? std::nullopt : read(KDesktopFile(file));
+        return file.isEmpty() ? std::nullopt : read(file);
     }
 
-    // The name of the one that opens by running program and nothing more:
-    // with arguments of its own, it may be one of several things program does.
-    QString opening(const QString &program)
+    // The one that opens by running program and nothing more: with arguments
+    // of its own, it may be one of several things program does.
+    std::optional<Application> opening(const QString &program)
     {
         if (!m_read) {
             m_read = true;
             for (const QString &folder : QStandardPaths::standardLocations(QStandardPaths::ApplicationsLocation)) {
                 QDirIterator files(folder, {u"*.desktop"_s}, QDir::Files, QDirIterator::Subdirectories);
                 while (files.hasNext()) {
-                    add(KDesktopFile(files.next()));
+                    add(files.next());
                 }
             }
         }
-        return m_names.value(program);
+        const auto found = m_plain.constFind(program);
+        return found == m_plain.constEnd() ? std::nullopt : std::optional(*found);
     }
 
 private:
-    static std::optional<Application> read(const KDesktopFile &file)
+    static std::optional<Application> read(const QString &path)
     {
+        const KDesktopFile file(path);
         const QString name = file.readName();
-        if (name.isEmpty() || file.desktopGroup().readEntry("Hidden", false)) {
+        QStringList command = QProcess::splitCommand(file.desktopGroup().readEntry("Exec"));
+        if (QFileInfo(command.value(0)).fileName() == u"env") {
+            const auto isVariable = [](const QString &word) {
+                return word.contains(u'=');
+            };
+            command.erase(command.begin(), std::find_if_not(command.begin() + 1, command.end(), isVariable));
+        }
+        if (name.isEmpty() || command.isEmpty() || file.desktopGroup().readEntry("Hidden", false)) {
             return std::nullopt;
         }
-        return Application{name, !file.noDisplay()};
+        return Application{
+            .name = name,
+            // Not from file, which follows links: LibreOffice's are links to
+            // files of other names.
+            .id = QFileInfo(path).completeBaseName(),
+            .command = command,
+            .shown = !file.noDisplay(),
+        };
     }
 
-    void add(const KDesktopFile &file)
+    void add(const QString &path)
     {
-        const std::optional<Application> application = read(file);
-        const QStringList command = QProcess::splitCommand(file.desktopGroup().readEntry("Exec"));
-        const bool plain = !command.isEmpty() && std::all_of(command.cbegin() + 1, command.cend(), [](const QString &argument) {
+        const std::optional<Application> application = read(path);
+        if (!application || !application->shown) {
+            return;
+        }
+        const QStringList &command = application->command;
+        const bool plain = std::all_of(command.cbegin() + 1, command.cend(), [](const QString &argument) {
             return argument.startsWith(u'%');
         });
-        if (const QString program = QFileInfo(command.value(0)).fileName(); application && application->shown && plain && !m_names.contains(program)) {
-            m_names.insert(program, application->name);
+        if (plain && !m_plain.contains(application->program())) {
+            m_plain.insert(application->program(), *application);
         }
     }
 
     bool m_read = false;
-    QHash<QString, QString> m_names;
+    QHash<QString, Application> m_plain;
 };
 
 // A systemd unit of the person's session. Desktops start each program in one
@@ -294,16 +433,16 @@ private:
     QString m_name;
 };
 
-// Every process of this person's, oldest first, but this program's own, which
+// Every process, or only owner's, oldest first, but this program's own, which
 // starts again by itself once updated.
-QStringList processesIn(const QString &proc)
+QStringList processesIn(const QString &proc, std::optional<uint> owner = std::nullopt)
 {
     QList<qint64> pids;
     const QFileInfoList folders = QDir(proc).entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot);
     for (const QFileInfo &folder : folders) {
         bool isProcess = false;
         const qint64 pid = folder.fileName().toLongLong(&isProcess);
-        if (isProcess && folder.ownerId() == getuid() && pid != QCoreApplication::applicationPid()) {
+        if (isProcess && (!owner || folder.ownerId() == *owner) && pid != QCoreApplication::applicationPid()) {
             pids << pid;
         }
     }
@@ -316,46 +455,91 @@ QStringList processesIn(const QString &proc)
 }
 }
 
+Instance::Relation Instance::to(const QString &proc, qint64 process, const QString &window) const
+{
+    const Process running(proc, QString::number(process));
+    if (Unit(running.controlGroup()).name() != unit) {
+        return Relation::None;
+    }
+    const std::filesystem::path other = running.program();
+    const std::filesystem::path own = QFile::encodeName(program).toStdString();
+    if (other != own && (other.parent_path() != own.parent_path() || isInBin(own))) {
+        return Relation::Beside;
+    }
+    const auto named = Applications::withId(window);
+    const auto ours = Applications::withId(application);
+    return named && ours && !named->isSameAs(*ours) ? Relation::Beside : Relation::Own;
+}
+
 Outdated Outdated::find(const QString &proc)
 {
     Outdated found;
     Applications applications;
-    QSet<QString> known;
-    const QStringList processes = processesIn(proc);
+    QSet<std::pair<QString, QString>> known;
+    QHash<QString, QList<Instance>> programs;
+    // Of each unit, the process that started the others.
+    QHash<QString, QString> first;
+    const QStringList processes = processesIn(proc, getuid());
     for (const QString &pid : processes) {
         const Process process(proc, pid);
         const Unit unit(process.controlGroup());
-        if (unit.name().isEmpty() || known.contains(unit.name()) || !process.isOutdated()) {
+        if (!first.contains(unit.name())) {
+            first.insert(unit.name(), pid);
+        }
+        if (unit.name().isEmpty() || known.contains({unit.name(), {}}) || !process.isOutdated()) {
             continue;
         }
         const QString program = fileName(process.program());
-        const auto application = unit.application();
+        auto application = unit.application();
+        // Other units, as those of a session that gives programs none of
+        // their own, may hold more than one.
+        const bool alone = (application && application->shown) || unit.isProgram();
         QString name;
         if (application && application->shown) {
             name = application->name;
-        } else if (const QString opened = applications.opening(program); !opened.isEmpty()) {
-            name = opened;
+        } else if (const auto opened = applications.opening(program)) {
+            application = opened;
+            name = opened->name;
         } else if (process.isGone()) {
             continue;
         } else if (unit.isProgram()) {
             name = application ? application->name : program;
         }
-        // Other units, as those of a session that gives programs none of
-        // their own, may hold more than one.
-        if ((application && application->shown) || unit.isProgram()) {
-            known.insert(unit.name());
-        }
-        if (name.isEmpty() ? found.desktop : found.programs.contains(name)) {
+        if (name.isEmpty()) {
+            if (!found.desktop) {
+                found.desktop = true;
+                found.processes << pid;
+            }
             continue;
         }
-        if (name.isEmpty()) {
-            found.desktop = true;
-        } else {
-            found.programs << name;
+        const QString among = alone ? QString() : program;
+        if (known.contains({unit.name(), among})) {
+            continue;
         }
+        known.insert({unit.name(), among});
+        const Process started(proc, alone ? first.value(unit.name()) : pid);
+        // It may be another's that has the unit to itself by now: Konsole
+        // leaves there what its shell started.
+        if (application && !started.isRunBy(application->command.first())) {
+            const auto opened = applications.opening(fileName(started.program()));
+            const bool isAnothers = opened && opened->program() != application->program();
+            if (isAnothers || !started.mayBeOpenedBy(application->command.first())) {
+                application.reset();
+            }
+        }
+        programs[name] << Instance{
+            .unit = unit.name(),
+            .program = QFile::decodeName(started.program().c_str()),
+            .application = application ? application->id : QString(),
+            .documents = application ? started.documents(application->command) : QStringList(),
+            .process = pid,
+        };
         found.processes << pid;
     }
-    std::ranges::sort(found.programs, QCollator());
+    for (const auto &[name, instances] : programs.asKeyValueRange()) {
+        found.programs << OutdatedProgram{name, instances};
+    }
+    std::ranges::sort(found.programs, QCollator(), &OutdatedProgram::name);
     return found;
 }
 
@@ -365,4 +549,29 @@ Outdated Outdated::findAgain(const QString &proc, const Outdated &last)
         return Process(proc, pid).isOutdated();
     });
     return same ? last : find(proc);
+}
+
+QSet<QString> Outdated::unitsWithJobs(const QString &proc)
+{
+    QSet<QString> units;
+    // Root's too, as sudo is.
+    const QStringList processes = processesIn(proc);
+    for (const QString &pid : processes) {
+        const Process process(proc, pid);
+        if (const QString terminal = process.terminal(proc); !terminal.isEmpty() && !process.isIdleShell()) {
+            // Its own may be another: Konsole moves once its first shell has
+            // started.
+            units << Unit(Process(proc, terminal).controlGroup()).name();
+        }
+    }
+    return units;
+}
+
+QStringList Outdated::names() const
+{
+    QStringList names;
+    for (const OutdatedProgram &program : programs) {
+        names << program.name;
+    }
+    return names;
 }

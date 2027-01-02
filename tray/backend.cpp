@@ -24,14 +24,14 @@ constexpr auto quietFor = 2s;
 constexpr std::chrono::milliseconds oldAfter = 30min;
 }
 
-Backend::Backend(const QDBusConnection &system, const QDBusConnection &session, const QString &proc, QObject *parent)
+Backend::Backend(const QDBusConnection &system, const QDBusConnection &session, const QString &proc, OpenWindows *windows, QObject *parent)
     : QObject(parent)
     , m_client(new ServiceClient(system, this))
     , m_plan(new Plan(this))
     , m_lastRun(new LastRun(this))
     , m_progress(new RunProgress(m_client, this))
     , m_status(new Status(m_client, m_plan, m_lastRun, m_progress, this))
-    , m_running(new RunningPrograms(m_client, m_lastRun, proc, this))
+    , m_running(new RunningPrograms(m_client, m_lastRun, windows, proc, this))
     , m_session(new Session(session, this))
 {
     connect(m_client, &ServiceClient::planChanged, m_plan, [this] {

@@ -8,8 +8,10 @@
 #include "about.h"
 #include "backend.h"
 #include "fakeproc.h"
+#include "fakewindows.h"
 #include "mockservice.h"
 #include "privatebus.h"
+#include "runningprograms.h"
 #include "updatechoice.h"
 
 #include <KLocalizedQmlContext>
@@ -35,6 +37,7 @@
 #include <cstdio>
 #include <functional>
 #include <memory>
+#include <optional>
 
 Q_IMPORT_QML_PLUGIN(com_gateiron_saferupdatePlugin)
 
@@ -49,7 +52,20 @@ struct State {
     std::function<void(QQuickWindow *)> then = nullptr;
     // What runs meanwhile.
     QList<FakeProc::Process> processes = {};
+    // How many of those, from the first, have a window; none where the
+    // desktop tells of no windows.
+    std::optional<int> windows = {};
 };
+
+const FakeProc::Process editor{u"/user.slice/app-org.example.edit@1.service"_s, u"/usr/bin/edit (deleted)"_s};
+const FakeProc::Process browser{u"/user.slice/app-web\\x2dbrowser@1.service"_s, u"/opt/web/web (deleted)"_s};
+
+void settle(int milliseconds)
+{
+    QEventLoop loop;
+    QTimer::singleShot(milliseconds, &loop, &QEventLoop::quit);
+    loop.exec();
+}
 
 template<typename... Args>
 void invoke(QQuickWindow *window, const char *objectName, const char *method, Args... args)
@@ -128,8 +144,28 @@ const QList<State> states{
          mock.setLastRun(u"installed.last-run.json"_s);
      },
      nullptr,
-     {{u"/user.slice/app-org.example.edit@1.service"_s, u"/usr/bin/edit (deleted)"_s},
-      {u"/user.slice/app-web\\x2dbrowser@1.service"_s, u"/opt/web/web (deleted)"_s}}},
+     {editor, browser}},
+    {"programs-with-buttons",
+     [](MockService &mock) {
+         mock.setPlan(u"waiting.plan.json"_s);
+         mock.setLastRun(u"installed.last-run.json"_s);
+         mock.setServicesOutdated(true);
+     },
+     nullptr,
+     {editor, browser},
+     1},
+    {"program-asks-narrow",
+     [](MockService &mock) {
+         mock.setPlan(u"waiting.plan.json"_s);
+         mock.setServicesOutdated(true);
+     },
+     [](QQuickWindow *window) {
+         window->setWidth(window->minimumWidth());
+         window->property("backend").value<Backend *>()->running()->restart(u"Editor"_s);
+         settle(5500);
+     },
+     {editor},
+     1},
     {"desktop-to-restart",
      [](MockService &mock) {
          mock.setPlan(u"waiting.plan.json"_s);
@@ -137,7 +173,7 @@ const QList<State> states{
          mock.setServicesOutdated(true);
      },
      nullptr,
-     {{u"/user.slice/app-org.example.edit@1.service"_s, u"/usr/bin/edit (deleted)"_s}}},
+     {editor}},
     {"restart-needed",
      [](MockService &mock) {
          mock.setLastRun(u"restart.last-run.json"_s);
@@ -386,13 +422,6 @@ void collect(QtMsgType type, const QMessageLogContext &context, const QString &m
     previousHandler(type, context, message);
 }
 
-void settle(int milliseconds)
-{
-    QEventLoop loop;
-    QTimer::singleShot(milliseconds, &loop, &QEventLoop::quit);
-    loop.exec();
-}
-
 void findCutShort(const QQuickItem *item, QStringList &found)
 {
     if (!item->isVisible()) {
@@ -431,10 +460,15 @@ int render(const State &state, int number, const QString &busAddress, const QStr
 
     MockService mock(busAddress);
     FakeProc proc;
+    QList<qint64> processes;
     for (const FakeProc::Process &process : state.processes) {
-        proc.start(process);
+        processes << proc.start(process).toLongLong();
     }
-    Backend backend(QDBusConnection::systemBus(), QDBusConnection::sessionBus(), proc.path());
+    auto *windows = state.windows ? new FakeWindows : nullptr;
+    if (windows) {
+        windows->set(processes.first(*state.windows));
+    }
+    Backend backend(QDBusConnection::systemBus(), QDBusConnection::sessionBus(), proc.path(), windows);
     QQmlApplicationEngine engine;
     KLocalization::setupLocalizedContext(&engine);
     engine.setInitialProperties({{u"backend"_s, QVariant::fromValue(&backend)}, {u"aboutData"_s, QVariant::fromValue(aboutSaferUpdate())}});

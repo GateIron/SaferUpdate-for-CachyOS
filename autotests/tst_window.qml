@@ -7,7 +7,7 @@ import QtTest
 import org.kde.kirigami as Kirigami
 import com.gateiron.saferupdate
 
-// mock and backend come from windowtest.cpp.
+// mock, backend, programs and windows come from windowtest.cpp.
 TestCase {
     id: test
 
@@ -26,6 +26,7 @@ TestCase {
         // made as a test's window closes.
         failOnWarning(/saferupdate|KLocalizedString/);
         mock.reset();
+        windows.closed = [];
         tryCompare(backend.plan, "valid", false);
         tryCompare(backend.lastRun, "valid", false);
         tryCompare(backend.client, "state", ServiceClient.State.Idle);
@@ -796,6 +797,98 @@ TestCase {
         tryCompare(message, "visible", false);
     }
 
+    // The message, once an update may have replaced more.
+    function programsToRestart(count) {
+        waitForLastRun("installed.last-run.json");
+        const message = item("outdatedMessage");
+        tryCompare(message, "visible", true);
+        const list = findChild(message, "programsToRestart");
+        tryCompare(list, "count", count);
+        return {
+            message: message,
+            list: list,
+            button: row => findChild(list.itemAt(row), "restartProgram"),
+            notice: row => findChild(list.itemAt(row), "programNotice")
+        };
+    }
+
+    function test_programRestarts() {
+        const editor = programs.start("org.example.edit", "/usr/bin/edit");
+        const browser = programs.start("web-browser", "/opt/web/web");
+        const shell = programs.startIn(editor, "/usr/bin/bash");
+        const helper = programs.startIn(editor, "/usr/share/zsh-theme-powerlevel10k/gitstatusd-linux-x86_64", shell);
+        windows.set([editor]);
+        const shown = programsToRestart(2);
+        verify(!findChild(shown.message, "desktopToRestart").visible);
+        verify(!shown.button(1).visible, "it has no window to close");
+        verify(shown.notice(1).visible);
+        verify(!shown.notice(0).visible);
+
+        mouseClick(shown.button(0));
+        compare(windows.closed, [editor]);
+        verify(!shown.button(0).enabled);
+        windows.set([]);
+        programs.end(editor);
+        tryVerify(() => programs.opened().length === 1, 5000);
+        compare(programs.opened(), ["--application org.example.edit"]);
+        tryCompare(shown.list, "count", 1);
+
+        [browser, shell, helper].forEach(process => programs.end(process));
+        tryCompare(shown.message, "visible", false);
+    }
+
+    function test_programKeptOpen() {
+        const editor = programs.start("org.example.edit", "/usr/bin/edit");
+        windows.set([editor]);
+        const shown = programsToRestart(1);
+        mouseClick(shown.button(0));
+        tryVerify(() => shown.notice(0).visible, 7000);
+        verify(!shown.button(0).visible);
+        programs.comeBack();
+        tryVerify(() => shown.button(0).visible && shown.button(0).enabled, 3000);
+
+        // Closed by hand, it is about to end.
+        windows.set([]);
+        tryVerify(() => !shown.button(0).enabled);
+        verify(!shown.notice(0).visible);
+        programs.end(editor);
+        tryCompare(shown.message, "visible", false);
+    }
+
+    function test_restartedByHand_data() {
+        const editor = ["org.example.edit", "/usr/bin/edit"];
+        return [
+            { tag: "another program started from it", start: [editor, ["org.example.edit", "/usr/bin/tool"]] },
+            { tag: "only another program left of it", start: [["web-browser", "/usr/bin/edit"]] },
+            { tag: "only one with no desktop file left of it", start: [["org.example.edit", "/usr/bin/tool"]] },
+            { tag: "one in a folder of its own left of it", start: [["org.example.edit", "/opt/web/crash"]] },
+            { tag: "a job in its terminal", start: [editor], terminal: ["/usr/bin/bash", "/usr/bin/tool"] },
+            { tag: "a program for a shell in its terminal", start: [editor], terminal: ["/usr/bin/tool"] },
+            { tag: "another program in its process", start: [editor], application: "web-browser" },
+            { tag: "one in no menu in its process", start: [editor], application: "org.example.daemon" },
+            { tag: "several files", start: [[...editor, ["a letter.txt", "a letter.txt"]]] },
+        ];
+    }
+
+    function test_restartedByHand(data) {
+        const started = data.start.map(program => programs.start(...program));
+        windows.set(started, data.application ?? "");
+        let shell = 0;
+        for (const program of data.terminal ?? []) {
+            shell = programs.startIn(started[0], program, shell);
+            started.push(shell);
+        }
+        const shown = programsToRestart(1);
+        verify(!shown.button(0).visible && !shown.notice(0).visible);
+        const closed = windows.closed.length;
+        backend.running.restart(backend.running.programs[0].name);
+        compare(windows.closed.length, closed);
+
+        windows.set([]);
+        started.forEach(process => programs.end(process));
+        tryCompare(shown.message, "visible", false);
+    }
+
     function test_buildsFromTheAurAreListedForReview() {
         waitForLastRun("restart.last-run.json");
         const sentence = item("lastRunSentence");
@@ -971,6 +1064,8 @@ TestCase {
         mouseClick(item("revertWaits"));
         // The rows are made again when the waits change.
         tryVerify(() => wait("kernels")?.value === 14);
+        // Else it would reach the next test.
+        tryVerify(() => mock.calls.includes("Check"));
     }
 
     function test_serviceWarnings() {

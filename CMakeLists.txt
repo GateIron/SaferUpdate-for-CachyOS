@@ -31,7 +31,7 @@ string(REGEX REPLACE "^version = \"([^\"]+)\"$" "\\1" version "${version_line}")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS Cargo.toml)
 ecm_setup_version(${version} VARIABLE_PREFIX SAFERUPDATE VERSION_HEADER saferupdate_version.h)
 
-find_package(Qt6 ${QT_MIN_VERSION} CONFIG REQUIRED COMPONENTS Concurrent DBus Quick Widgets)
+find_package(Qt6 ${QT_MIN_VERSION} CONFIG REQUIRED COMPONENTS Concurrent DBus Quick WaylandClient Widgets)
 find_package(KF6 ${KF6_MIN_VERSION} REQUIRED COMPONENTS
     Config
     CoreAddons
@@ -41,6 +41,8 @@ find_package(KF6 ${KF6_MIN_VERSION} REQUIRED COMPONENTS
     StatusNotifierItem
     WindowSystem
 )
+find_package(PlasmaWaylandProtocols REQUIRED)
+find_package(Wayland REQUIRED COMPONENTS Client)
 ecm_find_qmlmodule(org.kde.coreaddons REQUIRED)
 ecm_find_qmlmodule(org.kde.kirigami REQUIRED)
 

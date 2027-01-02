@@ -9,3 +9,5 @@ Exec=saferupdate-tray
 Icon=system-software-update
 Categories=Qt;KDE;Settings;PackageManager;
 Keywords=update;upgrade;packages;pacman;
+# To close the windows of a program that restarts, and open it again.
+X-KDE-Wayland-Interfaces=org_kde_plasma_window_management

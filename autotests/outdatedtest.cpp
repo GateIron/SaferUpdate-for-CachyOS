@@ -16,6 +16,9 @@ private Q_SLOTS:
     void test_data();
     void test();
     void staysUntilAllRestart();
+    void documents_data();
+    void documents();
+    void tellsProgramsApart();
 };
 
 void OutdatedTest::test_data()
@@ -73,7 +76,7 @@ void OutdatedTest::test()
 
     const Outdated found = Outdated::find(proc.path());
 
-    QTEST(found.programs, "programs");
+    QTEST(found.names(), "programs");
     QTEST(found.desktop, "desktop");
 }
 
@@ -85,13 +88,68 @@ void OutdatedTest::staysUntilAllRestart()
     const QString second = proc.start(process);
 
     Outdated found = Outdated::findAgain(proc.path(), Outdated::find(proc.path()));
-    QCOMPARE(found.programs, QStringList{u"Editor"_s});
+    QCOMPARE(found.names(), QStringList{u"Editor"_s});
     proc.end(first);
     found = Outdated::findAgain(proc.path(), found);
-    QCOMPARE(found.programs, QStringList{u"Editor"_s});
+    QCOMPARE(found.names(), QStringList{u"Editor"_s});
     proc.end(second);
     found = Outdated::findAgain(proc.path(), found);
-    QCOMPARE(found.programs, QStringList());
+    QCOMPARE(found.names(), QStringList());
+}
+
+void OutdatedTest::documents_data()
+{
+    const QString letter = u"a letter.txt"_s;
+    QTest::addColumn<QString>("id");
+    QTest::addColumn<QString>("program");
+    QTest::addColumn<QStringList>("arguments");
+    // In home().
+    QTest::addColumn<QStringList>("documents");
+
+    const QString editor = u"org.example.edit"_s;
+    const QString edit = u"edit"_s;
+    QTest::newRow("none") << editor << edit << QStringList() << QStringList();
+    QTest::newRow("a file") << editor << edit << QStringList{letter} << QStringList{letter};
+    QTest::newRow("a file there no longer") << editor << edit << QStringList{u"gone.txt"_s} << QStringList();
+    QTest::newRow("a web address") << editor << edit << QStringList{u"https://example.org/a"_s} << QStringList();
+    QTest::newRow("the program's own file") << editor << edit << QStringList{u"/usr/bin/env"_s} << QStringList();
+    QTest::newRow("an option's value") << editor << edit << QStringList{u"--settings"_s, letter} << QStringList();
+    QTest::newRow("after an option its desktop file has") << u"org.example.notes"_s << edit << QStringList{u"-b"_s, letter} << QStringList{letter};
+    QTest::newRow("after the options") << editor << edit << QStringList{u"--new"_s, u"--"_s, letter} << QStringList{letter};
+    QTest::newRow("a program its desktop file has a link to") << u"org.example.link"_s << edit << QStringList{letter} << QStringList{letter};
+    QTest::newRow("a program that takes none") << u"org.example.daemon"_s << u"daemon"_s << QStringList{letter} << QStringList();
+}
+
+void OutdatedTest::documents()
+{
+    QFETCH(const QString, id);
+    QFETCH(const QString, program);
+    QFETCH(const QStringList, arguments);
+    QFETCH(const QStringList, documents);
+    FakeProc proc;
+    proc.start({u"/user.slice/app-%1@1.service"_s.arg(id), u"/usr/bin/%1 (deleted)"_s.arg(program), {}, {}, QStringList{program} + arguments});
+
+    const Outdated found = Outdated::find(proc.path());
+
+    QCOMPARE(found.programs.size(), 1);
+    QCOMPARE(found.programs.first().instances.first().application, id);
+    QStringList expected;
+    for (const QString &document : documents) {
+        expected << proc.home() + u'/' + document;
+    }
+    QCOMPARE(found.programs.first().instances.first().documents, expected);
+}
+
+void OutdatedTest::tellsProgramsApart()
+{
+    FakeProc proc;
+    const QString unit = u"app-org.example.edit@1.service"_s;
+    const auto relation = [&](const QString &program, const QString &other) {
+        const QString pid = proc.start({u"/user.slice/"_s + unit, other});
+        return Instance{unit, program, {}, {}, {}}.to(proc.path(), pid.toLongLong());
+    };
+    QCOMPARE(relation(u"/opt/web/web"_s, u"/opt/web/crash"_s), Instance::Relation::Own);
+    QCOMPARE(relation(u"/home/a/bin/web"_s, u"/home/a/bin/tool"_s), Instance::Relation::Beside);
 }
 
 QTEST_GUILESS_MAIN(OutdatedTest)

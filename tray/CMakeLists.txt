@@ -20,6 +20,7 @@ ecm_target_qml_sources(SaferUpdateTray SOURCES
     CountdownSection.qml
     ProgressSection.qml
     ProblemMessage.qml
+    RestartMessage.qml
     LastRunSection.qml
     ChoiceSection.qml
     InstallBar.qml
@@ -39,9 +40,11 @@ target_sources(SaferUpdateTray PRIVATE
     distribution.cpp
     holds.cpp
     lastrun.cpp
+    openwindows.h
     outdated.cpp
     packagelist.cpp
     plan.cpp
+    restarts.cpp
     runningprograms.cpp
     runprogress.cpp
     serviceclient.cpp
@@ -64,13 +67,20 @@ target_link_libraries(SaferUpdateTray PUBLIC
     KF6::ConfigCore
 )
 
-add_library(SaferUpdateTrayDesktop STATIC notifier.cpp relaunch.cpp tray.cpp)
+add_library(SaferUpdateTrayDesktop STATIC notifier.cpp plasmawindows.cpp relaunch.cpp tray.cpp)
+qt_generate_wayland_protocol_client_sources(SaferUpdateTrayDesktop FILES
+    ${PLASMA_WAYLAND_PROTOCOLS_DIR}/plasma-window-management.xml
+)
 target_link_libraries(SaferUpdateTrayDesktop PUBLIC
     SaferUpdateTray
     Qt::Widgets
     KF6::DBusAddons
     KF6::Notifications
     KF6::StatusNotifierItem
+    PRIVATE
+    KF6::WindowSystem
+    Qt::WaylandClient
+    Wayland::Client
 )
 
 add_executable(saferupdate-tray main.cpp)

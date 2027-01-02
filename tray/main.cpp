@@ -4,6 +4,7 @@
 #include "about.h"
 #include "backend.h"
 #include "notifier.h"
+#include "plasmawindows.h"
 #include "relaunch.h"
 #include "tray.h"
 
@@ -46,7 +47,7 @@ int main(int argc, char *argv[])
     // one's window and exits.
     KDBusService service(KDBusService::Unique);
 
-    Backend backend(QDBusConnection::systemBus(), QDBusConnection::sessionBus(), u"/proc"_s);
+    Backend backend(QDBusConnection::systemBus(), QDBusConnection::sessionBus(), u"/proc"_s, new PlasmaWindows);
 
     QQmlApplicationEngine engine;
     KLocalization::setupLocalizedContext(&engine);

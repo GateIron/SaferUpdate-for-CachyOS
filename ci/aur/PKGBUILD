@@ -30,8 +30,9 @@ depends=(base-devel
          qqc2-desktop-style
          qt6-base
          qt6-declarative
+         wayland
          zstd)
-makedepends=(cargo cmake extra-cmake-modules)
+makedepends=(cargo cmake extra-cmake-modules plasma-wayland-protocols)
 # The service's tests run it on a bus of their own.
 checkdepends=(dbus)
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")

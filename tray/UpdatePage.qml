@@ -253,20 +253,13 @@ Kirigami.ScrollablePage {
                 onTriggered: page.backend.session.restart()
             }
         }
-        Kirigami.InlineMessage {
+        RestartMessage {
             objectName: "outdatedMessage"
             Layout.fillWidth: true
             // A restart of the computer restarts these too.
             visible: page.idle && page.running.outdated !== "" && !page.backend.status.restartNeeded
-            type: Kirigami.MessageType.Information
-            text: KI18n.i18nc("@info %1 is a list, such as Firefox, Kate, and your desktop",
-                              "Some updated programs are running. To complete their updates, restart: %1.", page.running.outdated)
-            actions: Kirigami.Action {
-                visible: page.running.desktopOutdated
-                text: KI18n.i18nc("@action:button", "Restart the Computer")
-                icon.name: "system-reboot-update"
-                onTriggered: page.backend.session.restart()
-            }
+            running: page.running
+            onComputerRestartRequested: page.backend.session.restart()
         }
         QQC2.Label {
             objectName: "checked"

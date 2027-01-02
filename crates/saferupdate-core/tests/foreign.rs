@@ -323,10 +323,12 @@ fn a_package_declaring_a_dropped_soname_is_built_again_and_lets_the_library_inst
 #[test]
 fn what_a_build_for_a_library_that_waits_needs_is_not_added() {
     let app = pkg("app", "1.0-1").depends("libfoo.so=1-64");
-    let machine = libfoo_drops_its_soname(app).ignoring("libfoo");
+    let machine = libfoo_drops_its_soname(app)
+        .repo("core", [pkg("cmake", "4-1"), pkg("swig", "4-1")])
+        .ignoring("libfoo");
     let mut recorded = Recorded::new()
-        .in_aur("app", "1.0-1", &["libfoo.so", "helper"], &[])
-        .in_aur("helper", "1-1", &[], &[]);
+        .in_aur("app", "1.0-1", &["libfoo.so", "helper"], &["cmake"])
+        .in_aur("helper", "1-1", &[], &["swig"]);
     let mut local = Local::default();
     let waiting = Waiting::of(&recorded.aur.packages[1], None, 0);
     local.maintainers.new.insert("helper".to_owned(), waiting);
@@ -334,6 +336,8 @@ fn what_a_build_for_a_library_that_waits_needs_is_not_added() {
     let plan = machine.plan_settled(&Rules::default(), &mut recorded, &mut local);
 
     assert_eq!(plan.foreign(), []);
+    assert_eq!(plan.package("cmake"), None);
+    assert_eq!(plan.package("swig"), None);
 }
 
 /// A library nothing needs any more, in the way of an upgrade, on a machine

@@ -751,13 +751,14 @@ impl<M: PackageManager> Planning<'_, '_, M> {
                                 .graph
                                 .splits_a_source(&resolution.holds, choice.deciding());
                     if unmet.is_empty() && unbuilt.is_none() && !unfit {
-                        // What only a foreign update that waits needed is not
-                        // added.
-                        if resolution.hold_foreign(&foreign) {
+                        // What only a foreign update that waits, or is left
+                        // out, needed is not added.
+                        let foreign = without_needless_rebuilds(foreign, &resolution.holds);
+                        if resolution.keep_foreign(updates, &foreign) {
                             continue;
                         }
                         return Ok(Settled {
-                            foreign: without_needless_rebuilds(foreign, &resolution.holds),
+                            foreign,
                             archived: resolution.archived(decisions.archived),
                             upcoming: decisions.upcoming,
                             resolution,
@@ -2135,6 +2136,8 @@ struct Resolution {
     asked: BTreeMap<String, HoldReason>,
     /// What to add where several packages provide what an update needs.
     providers: BTreeSet<String>,
+    /// The foreign updates that were only to be built again for what waits.
+    left_out: BTreeSet<String>,
 }
 
 /// A reason that each of `picks` waits in `recommended` and the person was not
@@ -2228,6 +2231,7 @@ impl Resolution {
             needed: BTreeSet::new(),
             asked: BTreeMap::new(),
             providers: BTreeSet::new(),
+            left_out: BTreeSet::new(),
         }
     }
 
@@ -2330,9 +2334,12 @@ impl Resolution {
         self.drop_needless_changes();
     }
 
-    /// Holds the foreign updates that wait, and says whether that leaves out
-    /// anything added.
-    fn hold_foreign(&mut self, entries: &[ForeignEntry]) -> bool {
+    /// Holds the foreign updates that wait, leaves out those of the `updates`
+    /// not among `entries`, and says whether that leaves out anything added.
+    fn keep_foreign(&mut self, updates: &[ForeignUpdate], entries: &[ForeignEntry]) -> bool {
+        let is_kept = |name: &String| entries.iter().any(|entry| entry.update.name == *name);
+        let names = updates.iter().map(|update| &update.name);
+        self.left_out = names.filter(|name| !is_kept(name)).cloned().collect();
         for entry in entries {
             if let Status::Hold { reason } = &entry.status {
                 self.holds
@@ -2348,8 +2355,11 @@ impl Resolution {
     /// Leaves out what was added, or removed, only for what waits.
     fn drop_needless_changes(&mut self) {
         let removed = self.removed();
-        let installs =
-            |upgrade: &String| !self.holds.contains_key(upgrade) && !removed.contains(upgrade);
+        let installs = |upgrade: &String| {
+            !self.holds.contains_key(upgrade)
+                && !removed.contains(upgrade)
+                && !self.left_out.contains(upgrade)
+        };
         self.additions
             .retain(|_, addition| addition.added_for.iter().any(installs));
         self.removals

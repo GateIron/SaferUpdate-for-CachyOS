@@ -210,6 +210,7 @@ mod tests {
             out_of_date: None,
             size: None,
             downloaded: false,
+            build_changes: Vec::new(),
             file: None,
         }
     }

@@ -93,6 +93,8 @@ public:
         QString detail;
         // A build older than the one offered.
         bool older = false;
+        // What it changes in how it is built.
+        QStringList changes = {};
     };
 
     // Older builds that install only together, and the updates they install

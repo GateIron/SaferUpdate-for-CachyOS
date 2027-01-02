@@ -772,7 +772,12 @@ fn plan_text(plan: &Plan) -> String {
         if let Some(rebuild) = rebuild.filter(|_| update.origin == Origin::Aur) {
             change = format!("{change} (rebuilt: {rebuild})");
         }
-        lines.push(line(&update.name, &change, &detail, &entry.status));
+        let told = line(&update.name, &change, &detail, &entry.status);
+        let changes = update
+            .build_changes
+            .iter()
+            .map(|change| format!(" {change}"));
+        lines.push(told + &changes.collect::<String>());
     }
     lines.extend(plan.conflicts().iter().map(conflict_text));
     for notice in plan.news() {

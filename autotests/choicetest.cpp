@@ -187,6 +187,8 @@ private Q_SLOTS:
         const QString why = value(u"example-app-bin"_s, UpdateChoice::DetailRole).toString();
         QVERIFY2(why.startsWith(u"Its maintainers changed recently, "), qPrintable(why));
         QVERIFY2(why.endsWith(u"<br/>Held as dependent on qt6-base."), qPrintable(why));
+        const QString changes = value(u"example-helper"_s, UpdateChoice::DetailRole).toString();
+        QVERIFY2(changes.endsWith(u"<br/>This update changes where it downloads from.<br/>This update changes its build script."), qPrintable(changes));
     }
 
     void whatIsNeededIsChosenAndWhatNeedsItCleared()

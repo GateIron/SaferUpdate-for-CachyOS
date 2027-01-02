@@ -175,6 +175,21 @@
         "published"
       ]
     },
+    "BuildChange": {
+      "description": "What an update from the AUR changes in how it is built.",
+      "oneOf": [
+        {
+          "description": "Where it downloads from, beyond the version in the address.",
+          "type": "string",
+          "const": "download_address"
+        },
+        {
+          "description": "Its build script, or a file that comes with it, beyond the version and the checksums.",
+          "type": "string",
+          "const": "script"
+        }
+      ]
+    },
     "Built": {
       "description": "How a foreign package is built.",
       "oneOf": [
@@ -269,6 +284,13 @@
           "description": "The source package it is built from, which names its repository in the AUR.",
           "type": "string",
           "default": ""
+        },
+        "build_changes": {
+          "description": "What it changes in how it is built, besides its version, when it waits and that is known.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/BuildChange"
+          }
         },
         "built": {
           "description": "Whether it is built from source here, or packages a build made elsewhere.",

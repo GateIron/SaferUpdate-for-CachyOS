@@ -628,6 +628,9 @@ void UpdateChoice::setUpdates(const QList<Update> &updates, const QList<Combinat
             if (installs && !package.detail.isEmpty()) {
                 lines << qMakePair(Holds::Concern::None, package.detail);
             }
+            for (const QString &change : package.changes) {
+                lines << qMakePair(Holds::Concern::None, change);
+            }
             for (const QJsonValue &needed : package.entry.value(u"needs").toArray()) {
                 const QSet<int> others = places.value(needed.toString());
                 if (!others.isEmpty() && !has(choice, needed.toString()) && !choice.needs.contains(others)) {

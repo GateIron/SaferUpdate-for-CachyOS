@@ -64,6 +64,7 @@ use crate::rules::Rules;
 use crate::sources::{Acknowledged, Aur, AurPackage, Maintainers, Seen, Sources, Unavailable};
 use alpm::{Depend, TransFlag};
 use aur::Builder;
+use aur::scripts::Scripts;
 use cancel::{Stopped, watch};
 use handle::{Handle, Shared, Transaction, lock};
 use inhibit::Inhibitor;
@@ -94,6 +95,10 @@ use verify::Expected;
 /// How long a check reads what updates from the AUR download, before it
 /// asks how large that is.
 const READING_SOURCES: Duration = Duration::from_secs(20);
+
+/// How long a check reads what updates from the AUR change in their builds.
+/// What is left is read at the next.
+const READING_SCRIPTS: Duration = Duration::from_secs(40);
 
 /// Where a run finds the system it updates and keeps its own state. Tests
 /// point all of it into a sandbox.
@@ -199,6 +204,12 @@ impl Target {
     #[must_use]
     pub fn aur_sizes(&self) -> PathBuf {
         self.state_dir.join("aur-sizes.json")
+    }
+
+    /// Where what each update from the AUR changes in its build is kept.
+    #[must_use]
+    pub fn aur_scripts(&self) -> PathBuf {
+        self.state_dir.join("aur-scripts.json")
     }
 
     /// Where what the last run's builds said is kept.
@@ -552,6 +563,7 @@ impl<'a> Update<'a> {
         let _lock = RunLock::take(&self.target.state_dir)?;
         let mut plan = run.plan(&config, sources.reborrow())?;
         run.find_downloads(&config, &mut plan, sources.aur);
+        run.find_build_changes(&mut plan);
         run.stop_if_asked()?;
         Ok(plan)
     }
@@ -955,6 +967,43 @@ impl<'u> Run<'u> {
         );
     }
 
+    /// Finds what each update from the AUR that waits changes in how it is
+    /// built: for a person to see, so what cannot be found is left out.
+    fn find_build_changes(&self, plan: &mut Plan) {
+        let path = self.target.aur_scripts();
+        let before = Scripts::load(&path);
+        let mut scripts = before.clone();
+        if let Ok(builder) = &self.builder {
+            let waiting = plan.foreign().iter().filter(|entry| {
+                entry.status != Status::Install && entry.update.origin == Origin::Aur
+            });
+            let updates: Vec<&ForeignUpdate> = waiting.map(|entry| &entry.update).collect();
+            let until = Instant::now() + READING_SCRIPTS;
+            let is_left = || !self.cancel.is_requested() && Instant::now() < until;
+            scripts.learn(&updates, now(), is_left, &mut |update| {
+                let built = self.last_built(&update.base);
+                let compared = builder.compare(update, built.as_deref());
+                compared
+                    .inspect_err(|error| {
+                        eprintln!("cannot tell what {} changes: {error}", update.name);
+                    })
+                    .ok()
+            });
+        }
+        if scripts != before
+            && let Err(error) = scripts.save(&path)
+        {
+            eprintln!("{}: {error}", path.display());
+        }
+        plan.note_build_changes(|update| scripts.of(update));
+    }
+
+    /// The commit the source package `base` was last built from here.
+    fn last_built(&self, base: &str) -> Option<String> {
+        let commit = fs::read_to_string(self.target.changes(base).join("built")).ok()?;
+        Some(commit.trim().to_owned())
+    }
+
     /// Takes the run's lock and starts following pacman's log.
     fn begin(&mut self) -> Result<(RunLock, Config), Error> {
         let target = self.target;
@@ -1330,7 +1379,7 @@ impl<'u> Run<'u> {
                 source,
             })
         })?;
-        let last = fs::read_to_string(changes_dir.join("built")).ok();
+        let last = self.last_built(&first.base);
         let changes = changes_dir.join(format!("{}.diff", first.version));
         let planned: Vec<(&str, &str)> = base
             .iter()
@@ -1348,7 +1397,7 @@ impl<'u> Run<'u> {
             .build(
                 first,
                 &planned,
-                last.as_deref().map(str::trim),
+                last.as_deref(),
                 &changes,
                 &builds.log,
                 tree,
@@ -2558,6 +2607,7 @@ mod tests {
             out_of_date: None,
             size: None,
             downloaded: false,
+            build_changes: Vec::new(),
             file: None,
         }
     }

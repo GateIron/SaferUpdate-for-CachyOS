@@ -431,6 +431,7 @@ fn update(
         out_of_date: answer.out_of_date,
         size: None,
         downloaded: false,
+        build_changes: Vec::new(),
         file: None,
     }
 }

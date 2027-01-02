@@ -372,6 +372,19 @@ impl Plan {
         &self.warnings
     }
 
+    /// Notes what `changes` says each update from the AUR that waits changes in
+    /// how it is built.
+    pub(crate) fn note_build_changes(
+        &mut self,
+        changes: impl Fn(&ForeignUpdate) -> Vec<BuildChange>,
+    ) {
+        for entry in &mut self.foreign {
+            if entry.update.origin == Origin::Aur && entry.status != Status::Install {
+                entry.update.build_changes = changes(&entry.update);
+            }
+        }
+    }
+
     /// Notes which archived builds `downloaded` says are, by address, and how
     /// much `size` says each update from the AUR downloads.
     pub(crate) fn note_downloads(
@@ -1731,10 +1744,35 @@ pub struct ForeignUpdate {
     /// Whether that is downloaded already.
     #[serde(default)]
     pub downloaded: bool,
+    /// What it changes in how it is built, besides its version, when it waits
+    /// and that is known.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub build_changes: Vec<BuildChange>,
     /// Its package, downloaded and its signature checked, for one from
     /// GateIron's releases. Temporary, with [`Origin::GateIron`].
     #[serde(skip)]
     pub file: Option<PathBuf>,
+}
+
+/// What an update from the AUR changes in how it is built.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum BuildChange {
+    /// Where it downloads from, beyond the version in the address.
+    DownloadAddress,
+    /// Its build script, or a file that comes with it, beyond the version and
+    /// the checksums.
+    Script,
+}
+
+impl fmt::Display for BuildChange {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::DownloadAddress => "This update changes where it downloads from.",
+            Self::Script => "This update changes its build script.",
+        })
+    }
 }
 
 /// Where a foreign update comes from.

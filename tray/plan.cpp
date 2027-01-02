@@ -62,6 +62,19 @@ QString detail(const QJsonObject &package)
     return {};
 }
 
+QStringList buildChanges(const QJsonObject &package)
+{
+    QStringList changes;
+    for (const QJsonValue &value : package.value(u"build_changes").toArray()) {
+        if (value == u"download_address"_s) {
+            changes << i18nc("@info about an update from the AUR", "This update changes where it downloads from.");
+        } else if (value == u"script"_s) {
+            changes << i18nc("@info about an update from the AUR", "This update changes its build script.");
+        }
+    }
+    return changes;
+}
+
 // The older builds that install. Those that install only together are one
 // combination: each names all the others.
 QList<UpdateChoice::Combination> installing(const QJsonArray &archived)
@@ -267,7 +280,7 @@ void Plan::load(const QString &json)
         for (const QStringView entries : {u"packages", u"foreign"}) {
             for (const QJsonValue &value : plan.value(entries).toArray()) {
                 const QJsonObject entry = value.toObject();
-                updates << UpdateChoice::Update{entry, versions(entry), detail(entry)};
+                updates << UpdateChoice::Update{entry, versions(entry), detail(entry), false, buildChanges(entry)};
             }
         }
         combinations = installing(plan.value(u"archived").toArray());

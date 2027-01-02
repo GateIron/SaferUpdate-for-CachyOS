@@ -24,7 +24,7 @@ use saferupdate_core::apply::{Progress, Step, Update};
 use saferupdate_core::conflicts::{FileConflict, FileConflicts};
 use saferupdate_core::kept::Kept;
 use saferupdate_core::offered::FirstOffered;
-use saferupdate_core::plan::{HoldReason, InTheWay, Need, Plan, Status, Unsigned};
+use saferupdate_core::plan::{BuildChange, HoldReason, InTheWay, Need, Plan, Status, Unsigned};
 use saferupdate_core::planner::Pick;
 use saferupdate_core::record::{Held, Installed, LastRun, Outcome, Removed};
 use saferupdate_core::rules::Rules;
@@ -1372,10 +1372,11 @@ fn in_local_aur(aur: &Path, name: &str, listed: &str, version: &str, build: &str
     in_local_aur_with(aur, name, listed, version, &functions);
 }
 
-/// The same, with `rest` as all of the PKGBUILD but what every one has.
+/// The same, with `rest` as all of the PKGBUILD but what every one has. One
+/// there already gets another commit.
 fn in_local_aur_with(aur: &Path, name: &str, listed: &str, version: &str, rest: &str) {
     let repo = aur.join(format!("{name}.git"));
-    fs::create_dir(&repo).unwrap();
+    fs::create_dir_all(&repo).unwrap();
     let split = |version: &str| {
         let (ver, rel) = version.rsplit_once('-').unwrap();
         (ver.to_owned(), rel.to_owned())
@@ -1389,10 +1390,14 @@ fn in_local_aur_with(aur: &Path, name: &str, listed: &str, version: &str, rest: 
         ),
     )
     .unwrap();
+    let source = rest
+        .strip_prefix("source=(")
+        .and_then(|rest| rest.split_once(')'))
+        .map_or_else(String::new, |(source, _)| format!("\tsource = {source}\n"));
     fs::write(
         repo.join(".SRCINFO"),
         format!(
-            "pkgbase = {name}\n\tpkgver = {listed_ver}\n\tpkgrel = {listed_rel}\n\tarch = any\n\n\
+            "pkgbase = {name}\n\tpkgver = {listed_ver}\n\tpkgrel = {listed_rel}\n\tarch = any\n{source}\n\
              pkgname = {name}\n"
         ),
     )
@@ -1404,6 +1409,8 @@ fn in_local_aur_with(aur: &Path, name: &str, listed: &str, version: &str, rest: 
                 "user.name=AUR",
                 "-c",
                 "user.email=aur@localhost",
+                "-c",
+                "safe.directory=*",
                 "-C",
             ])
             .arg(&repo)
@@ -1433,6 +1440,38 @@ fn aur_sandbox() -> (Sandbox, Recorded) {
     build_account(&sandbox);
     let recorded = Recorded::new().in_aur("app", "2-1", &[], &[]);
     (sandbox, recorded)
+}
+
+#[test]
+#[ignore = "installs packages: root in a throwaway container only"]
+fn an_update_from_the_aur_that_waits_says_what_its_build_changes() {
+    let _serial = installing();
+    let rules = Rules::default();
+    let old = "source=(https://example.com/app.tar.gz)\n";
+    let new = "source=(https://example.net/app.tar.gz)\n";
+    let changed = [BuildChange::DownloadAddress, BuildChange::Script];
+    for (pushed, expected) in [
+        (&[("1-1", old), ("2-1", old)][..], &[][..]),
+        (&[("1-1", old), ("2-1", new)], &changed),
+        // Passed off as what is installed.
+        (&[("1-1", old), ("1-1", new), ("2-1", new)], &changed),
+    ] {
+        let (mut sandbox, mut recorded) = aur_sandbox();
+        let aur = empty_aur(&mut sandbox);
+        for (version, source) in pushed {
+            in_local_aur_with(aur.path(), "app", version, version, source);
+        }
+        let maintainers = sandbox.target.maintainers();
+        fs::create_dir_all(maintainers.parent().unwrap()).unwrap();
+        let before = r#"{"packages": {"app": {"maintainer": "before", "version": "1-1"}}}"#;
+        fs::write(&maintainers, before).unwrap();
+
+        let plan = update(&sandbox, &rules).plan(recorded.sources()).unwrap();
+
+        let app = &plan.foreign()[0];
+        assert!(matches!(app.status, Status::Hold { .. }), "{app:#?}");
+        assert_eq!(app.update.build_changes, expected, "{pushed:?}");
+    }
 }
 
 #[test]

@@ -155,6 +155,7 @@ pub(crate) fn released(
         out_of_date: None,
         size: None,
         downloaded: false,
+        build_changes: Vec::new(),
         file: None,
     };
     let keys = rules.gateiron_keys();

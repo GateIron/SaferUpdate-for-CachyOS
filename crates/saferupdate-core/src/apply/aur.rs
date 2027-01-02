@@ -14,6 +14,8 @@
 //! the update, so it needs no rights to install. The service installs what it
 //! built, through libalpm, once each package is checked against the plan.
 
+pub(super) mod scripts;
+
 use crate::Error;
 use crate::apply::Cancel;
 use crate::apply::tree::Tree;

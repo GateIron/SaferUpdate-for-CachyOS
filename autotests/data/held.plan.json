@@ -283,6 +283,7 @@
         "active_since": 1741770000,
         "qualifies": 1799400600
       },
+      "build_changes": ["download_address", "script"],
       "may_be_picked": true,
       "needs": [
         "example-codec"

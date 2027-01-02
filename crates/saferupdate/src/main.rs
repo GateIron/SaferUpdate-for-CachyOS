@@ -701,7 +701,8 @@ fn record_text(record: &LastRun) -> String {
             review.changes.display()
         ));
     }
-    if record.restart {
+    // Not over what the next start may need, as in the window.
+    if record.restart && record.faults.as_ref().is_none_or(Vec::is_empty) {
         lines.push("Restart the computer to finish installing the updates.".to_owned());
     }
     lines.into_iter().map(|line| line + "\n").collect()

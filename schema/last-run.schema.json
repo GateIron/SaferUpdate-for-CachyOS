@@ -72,7 +72,7 @@
       }
     },
     "restart": {
-      "description": "Whether the machine must restart for what installed to take effect: the running kernel's package, or a package the rules name as starting the machine, changed.",
+      "description": "Whether the machine must restart for what installed to take effect: the running kernel's package, or a package the rules name as starting the machine, changed, or a kernel installed by hand still lacks a module that failed to build.",
       "type": "boolean"
     },
     "reviews": {

@@ -727,6 +727,8 @@ struct Run<'u> {
     left_out: Vec<String>,
     /// The builds offered that wait and are worth keeping.
     worth_keeping: Vec<KeptBuild>,
+    /// How each module that the next start lacks failed to build.
+    unstartable: Vec<String>,
 }
 
 impl<'u> Run<'u> {
@@ -751,6 +753,7 @@ impl<'u> Run<'u> {
             removed_before: Vec::new(),
             left_out: Vec::new(),
             worth_keeping: Vec::new(),
+            unstartable: Vec::new(),
         }
     }
 
@@ -1235,6 +1238,12 @@ impl<'u> Run<'u> {
             let names = build_only(plan, &builds.undone);
             self.remove_build_only(config, names, |handle| handle.begin(TransFlag::NONE, plan));
         }
+        self.unstartable = builds
+            .errors
+            .iter()
+            .filter(|error| matches!(error, Error::Module { .. }))
+            .map(|error| chain(error))
+            .collect();
         if self.cancel.is_requested() {
             return Err(Error::Cancelled);
         }
@@ -2192,6 +2201,10 @@ impl<'u> Run<'u> {
             faults.extend(errors.iter().cloned());
         }
         errors.append(&mut logged);
+        // A run cancelled since does not tell of them itself.
+        let untold = self.unstartable.iter().filter(|e| !errors.contains(e));
+        errors.extend(untold.cloned().collect::<Vec<_>>());
+        faults.extend(self.unstartable.iter().cloned());
         let held = self
             .plan
             .iter()
@@ -2210,10 +2223,11 @@ impl<'u> Run<'u> {
             .map(|entry| entry.build.clone())
             .collect();
         let boot_packages = self.rules.boot_packages();
-        let restart = installed.iter().any(|package| {
-            Some(&package.name) == self.running_kernel.as_ref()
-                || boot_packages.contains(&package.name)
-        });
+        let restart = !self.unstartable.is_empty()
+            || installed.iter().any(|package| {
+                Some(&package.name) == self.running_kernel.as_ref()
+                    || boot_packages.contains(&package.name)
+            });
         LastRun {
             format_version: record::FORMAT_VERSION,
             started: self.started,

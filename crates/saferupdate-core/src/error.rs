@@ -68,6 +68,16 @@ pub enum Error {
         #[source]
         source: io::Error,
     },
+    /// A module the kernel that starts next has not could not be built or
+    /// installed.
+    #[error("{name}")]
+    Module {
+        /// The package that has the module.
+        name: String,
+        /// What failed.
+        #[source]
+        source: Box<Error>,
+    },
     /// SaferUpdate's own release has to wait, or could not be checked.
     /// Temporary, with the rules' `[gateiron]`.
     #[error("{why}")]

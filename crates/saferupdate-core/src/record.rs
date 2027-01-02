@@ -54,7 +54,8 @@ pub struct LastRun {
     pub stopped: Vec<String>,
     /// Whether the machine must restart for what installed to take effect:
     /// the running kernel's package, or a package the rules name as starting
-    /// the machine, changed.
+    /// the machine, changed, or a kernel installed by hand still lacks a
+    /// module that failed to build.
     pub restart: bool,
     /// What changed in the build of each update from the AUR it installed, for
     /// a person to review.

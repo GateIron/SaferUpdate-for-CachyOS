@@ -617,7 +617,9 @@ impl Run<'_> {
         programs: &[&ForeignUpdate],
         error: Error,
     ) {
-        if !matches!(error, Error::Build { .. }) {
+        let is_build = matches!(error, Error::Build { .. });
+        let error = self.of_module(base, error);
+        if !is_build {
             builds.errors.push(error);
             return;
         }
@@ -646,6 +648,25 @@ impl Run<'_> {
             builds.errors.push(error);
         } else {
             self.late_holds.extend(repeated);
+        }
+    }
+
+    /// The `error` that `base` failed with, naming the package of `base` that
+    /// the kernel a restart starts has no module of, if there is one.
+    fn of_module(&self, base: &[&ForeignUpdate], error: Error) -> Error {
+        let lacks = |update: &&&ForeignUpdate| {
+            let kernel = update.rebuild.as_ref().and_then(Rebuild::missing_for);
+            kernel.is_some_and(|kernel| {
+                // Unknown, the restart is not offered over it.
+                self.target.restarts_into(kernel).unwrap_or(true)
+            })
+        };
+        match base.iter().find(lacks) {
+            Some(update) => Error::Module {
+                name: update.name.clone(),
+                source: Box::new(error),
+            },
+            None => error,
         }
     }
 

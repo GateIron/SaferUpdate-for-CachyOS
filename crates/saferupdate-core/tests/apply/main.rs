@@ -1536,7 +1536,11 @@ fn needing_helper(
 /// for `release`. Beside them is another kernel, with a module package of its
 /// own that builds as it should.
 fn kernel_sandbox(installed: &str, release: &str) -> (Sandbox, Recorded, tempfile::TempDir) {
-    let kernel = |version: &str| pkg("linux", version).kernel().built(days_ago(60));
+    let kernel = |version: &str| {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+        let kernel = pkg("linux", version).kernel().built(days_ago(60));
+        kernel.installed_on(now.as_secs().cast_signed())
+    };
     let lts = |version: &str| pkg("linux-lts", version).kernel().built(days_ago(60));
     let headers = pkg("linux-headers", "2-1")
         .base("linux")

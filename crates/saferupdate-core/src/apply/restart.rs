@@ -8,6 +8,7 @@ use super::Target;
 use crate::Error;
 use crate::pacman::{configured_alpm, installs_kernel};
 use crate::rules::Rules;
+use pacmanconf::Config;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
@@ -31,26 +32,39 @@ impl Target {
     /// When pacman's configuration or its local database cannot be read.
     pub fn restart_needed(&self, rules: &Rules) -> Result<bool, Error> {
         let config = self.config()?;
-        let Some(started) = boot_time() else {
-            return Ok(false);
-        };
-        let alpm = configured_alpm(&config, Path::new(&config.db_path))?;
-        let changed: Vec<Changed> = alpm
-            .localdb()
-            .pkgs()
-            .iter()
-            .filter(|package| package.install_date().is_some_and(|date| date > started))
-            .map(|package| Changed {
-                name: package.name().to_owned(),
-                kernel: installs_kernel(package),
-            })
-            .collect();
         Ok(needs_restart(
-            &changed,
+            &changed_since_boot(&config)?,
             running_kernel(Path::new(&config.root_dir)).as_deref(),
             rules.boot_packages(),
         ))
     }
+
+    /// Whether a restart starts a build of the package `kernel` installed
+    /// since the machine started.
+    pub(super) fn restarts_into(&self, kernel: &str) -> Result<bool, Error> {
+        let config = self.config()?;
+        let mut changed = changed_since_boot(&config)?;
+        changed.retain(|package| package.name == kernel);
+        let running = running_kernel(Path::new(&config.root_dir));
+        Ok(needs_restart(&changed, running.as_deref(), &[]))
+    }
+}
+
+fn changed_since_boot(config: &Config) -> Result<Vec<Changed>, Error> {
+    let Some(started) = boot_time() else {
+        return Ok(Vec::new());
+    };
+    let alpm = configured_alpm(config, Path::new(&config.db_path))?;
+    Ok(alpm
+        .localdb()
+        .pkgs()
+        .iter()
+        .filter(|package| package.install_date().is_some_and(|date| date > started))
+        .map(|package| Changed {
+            name: package.name().to_owned(),
+            kernel: installs_kernel(package),
+        })
+        .collect())
 }
 
 fn needs_restart(

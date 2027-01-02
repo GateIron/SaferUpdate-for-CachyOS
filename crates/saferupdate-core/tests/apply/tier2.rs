@@ -794,9 +794,12 @@ fn a_module_an_installed_kernel_lacks_installs_only_if_it_is_for_it() {
         assert_eq!(module.exists(), outcome == Outcome::Installed);
         let next = update(&sandbox, &rules).plan(recorded.sources()).unwrap();
         assert_eq!(next.foreign_installs().count(), 0, "not tried again");
+        let faults = record.faults.as_deref().unwrap();
+        assert_eq!(faults, record.errors);
         if outcome == Outcome::Installed {
             continue;
         }
+        assert_eq!(faults.len(), 1);
 
         let path = sandbox.target.maintainers();
         let mut seen = Maintainers::load(&path);
@@ -809,6 +812,11 @@ fn a_module_an_installed_kernel_lacks_installs_only_if_it_is_for_it() {
 
         assert_eq!(record.outcome, Outcome::NothingToInstall, "{record:#?}");
         assert_eq!(record.errors, [""; 0]);
+        // No restart is offered over it until the module installs.
+        let kept = fs::read(sandbox.target.last_run()).unwrap();
+        let kept: LastRun = serde_json::from_slice(&kept).unwrap();
+        assert_eq!(kept.earlier.len(), 1);
+        assert!(kept.earlier[0].errors[0].starts_with("r8168: "));
         let held = record.held.iter().find(|held| held.name == "r8168");
         let HoldReason::BuildFailed { again, .. } = held.unwrap().reason else {
             panic!("{held:?}");

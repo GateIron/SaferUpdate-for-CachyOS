@@ -74,6 +74,11 @@
         "$ref": "#/$defs/Set"
       }
     },
+    "snapshots": {
+      "description": "Whether the boot menu will offer a snapshot taken as an update starts.",
+      "type": "boolean",
+      "default": false
+    },
     "upcoming": {
       "description": "Older builds of boot packages that wait, as the builds offered do, that would install in their place as their own waits end, the soonest first.",
       "type": "array",
@@ -268,6 +273,32 @@
         "needed_by"
       ]
     },
+    "Consequences": {
+      "description": "What installing a locked update changes, besides the updates it needs.",
+      "type": "object",
+      "properties": {
+        "adds": {
+          "description": "The packages new to the computer that install with it, by name.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "uniqueItems": true
+        },
+        "removes": {
+          "description": "The installed packages that it removes, by name.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "adds",
+        "removes"
+      ]
+    },
     "ForeignEntry": {
       "description": "An update to a foreign package, and what is decided for it.",
       "type": "object",
@@ -329,6 +360,10 @@
           "type": "boolean",
           "default": false
         },
+        "may_be_unlocked": {
+          "description": "Whether, though they may not, a person may install it by itself with what it needs, once warned of what locks any of those.",
+          "type": "boolean"
+        },
         "name": {
           "description": "The package's name.",
           "type": "string"
@@ -382,6 +417,10 @@
           "format": "uint64",
           "default": null,
           "minimum": 0
+        },
+        "unlocking": {
+          "description": "What else unlocking it changes.",
+          "$ref": "#/$defs/Consequences"
         },
         "version": {
           "description": "The version that would be installed.",
@@ -1607,6 +1646,10 @@
           "type": "boolean",
           "default": false
         },
+        "may_be_unlocked": {
+          "description": "Whether, though they may not, a person may install it by itself with what it needs, once warned of what locks any of those.",
+          "type": "boolean"
+        },
         "name": {
           "description": "The package's name.",
           "type": "string"
@@ -1644,6 +1687,10 @@
           "format": "uint64",
           "default": 0,
           "minimum": 0
+        },
+        "unlocking": {
+          "description": "What else unlocking it changes.",
+          "$ref": "#/$defs/Consequences"
         },
         "version": {
           "description": "The version that would be installed.",

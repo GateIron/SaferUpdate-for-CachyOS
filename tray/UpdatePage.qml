@@ -202,6 +202,15 @@ Kirigami.ScrollablePage {
         onUpdateRequested: page.client.acknowledgeNewsAndUpdate(ids)
     }
 
+    UnlockDialog {
+        id: unlockDialog
+
+        objectName: "unlockDialog"
+        snapshots: page.plan.snapshots
+        mayInstall: page.idle && choices.mayInstall
+        onConfirmed: page.client.install(update.picked)
+    }
+
     SelfUpdateDialog {
         objectName: "selfUpdateDialog"
         visible: page.updatingItself
@@ -338,6 +347,7 @@ Kirigami.ScrollablePage {
             scrolled: page.flickable.contentY - page.topPadding - y
             mayInstall: !page.client.pending && page.client.settingsProblem === ""
             onInstallRequested: picked => page.client.install(picked)
+            onUnlockRequested: update => unlockDialog.show(update)
             onNewsRequested: newsDialog.show(page.plan.news)
         }
         PackageRows {

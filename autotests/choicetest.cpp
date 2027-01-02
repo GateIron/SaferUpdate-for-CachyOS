@@ -1016,6 +1016,63 @@ private Q_SLOTS:
         QCOMPARE(synth[u"reasons"][0][u"kind"].toString(), u"ambiguous_dependency"_s);
     }
 
+    void whatIsLockedInstallsByItselfWithWhatItNeeds()
+    {
+        load(u"held.plan.json"_s, [](QJsonObject &entry) {
+            if (entry[u"name"].toString() == u"linux-cachyos-lts") {
+                entry[u"needs"] = QJsonArray{u"nvidia-utils"_s, u"mesa"_s};
+                entry[u"unlocking"] = QJsonObject{{u"adds"_s, QJsonArray{u"example-codec"_s}}, {u"removes"_s, QJsonArray{u"example-old"_s}}};
+            }
+            if (entry[u"name"].toString() == u"nvidia-utils") {
+                entry[u"reason"] = QJsonObject{{u"kind"_s, u"ignored"_s}};
+                entry[u"may_be_unlocked"] = true;
+            }
+        });
+        m_updates->toggleAll();
+        m_updates->toggleAll();
+        QVERIFY(!named(m_updates->picked()).join(u' ').contains(u"linux-cachyos-lts"_s));
+        m_updates->toggleOpen(row(u"Blocked"_s));
+        QVERIFY(value(u"linux-cachyos-lts"_s, UpdateChoice::LockedRole).toBool());
+        QVERIFY(!value(u"linux-cachyos-lts"_s, UpdateChoice::SelectableRole).toBool());
+        QVERIFY(!value(u"example-builder"_s, UpdateChoice::LockedRole).toBool());
+
+        const QVariantMap told = m_updates->unlocking(row(u"linux-cachyos-lts"_s));
+
+        const QJsonArray picked = QJsonDocument::fromJson(told[u"picked"_s].toString().toUtf8()).array();
+        QStringList kinds;
+        for (const QJsonValue &update : picked) {
+            kinds << update[u"name"].toString() + u' ' + update[u"reasons"][0][u"kind"].toString();
+        }
+        kinds.sort();
+        QCOMPARE(kinds, (QStringList{u"linux-cachyos-lts reported_boot_build"_s, u"mesa "_s, u"nvidia-utils ignored"_s}));
+        QCOMPARE(told[u"adds"_s].toString(), u"nvidia-utils, mesa, and example-codec"_s);
+        QCOMPARE(told[u"removes"_s].toString(), u"example-old"_s);
+        QVERIFY(told[u"mayNotStart"_s].toBool() && told[u"ignored"_s].toBool());
+        QCOMPARE(told[u"reasons"_s].toStringList().size(), 2);
+    }
+
+    void aLockedSetTellsWhatAnyOfItChanges()
+    {
+        load(u"held.plan.json"_s, [](QJsonObject &entry) {
+            const QString name = entry[u"name"].toString();
+            if (name.startsWith(u"linux-cachyos") && !name.contains(u"lts")) {
+                const QString own = name.endsWith(u"headers") ? u"example-codec"_s : u"example-data"_s;
+                entry[u"reason"] = QJsonObject{{u"kind"_s, u"ignored"_s}};
+                entry[u"may_be_unlocked"] = true;
+                entry[u"unlocking"] = QJsonObject{{u"adds"_s, QJsonArray{own, u"example-tool"_s}}, {u"removes"_s, QJsonArray{u"example-old"_s}}};
+            }
+        });
+        m_updates->toggleOpen(row(u"Blocked"_s));
+
+        const QVariantMap told = m_updates->unlocking(row(u"linux-cachyos"_s));
+
+        for (const QString &name : {u"example-codec"_s, u"example-data"_s}) {
+            QVERIFY2(told[u"adds"_s].toString().contains(name), qPrintable(told[u"adds"_s].toString()));
+        }
+        QCOMPARE(told[u"adds"_s].toString().count(u"example-tool"_s), 1);
+        QCOMPARE(told[u"removes"_s].toString(), u"example-old"_s);
+    }
+
     void theTextNamesEveryPackage()
     {
         load(u"held.plan.json"_s);

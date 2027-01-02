@@ -580,6 +580,28 @@ TestCase {
         tryCompare(mock, "calls", ["Install(example-synth 4.2.0-1, example-synth-libs 4.2.0-1)"]);
     }
 
+    function test_whatIsLockedInstallsOnceConfirmed() {
+        waitForPlan("held.plan.json");
+        open("Blocked");
+        const dialog = item("unlockDialog");
+        const ask = () => {
+            mouseClick(findChild(scrollTo(item("choiceRows").itemAt(choice("linux-cachyos-lts"))), "installLocked"));
+            tryCompare(dialog, "opened", true);
+        };
+        ask();
+        const wayBack = findChild(dialog.contentItem, "wayBack");
+        verify(dialog.contentItem.height >= wayBack.y + wayBack.height, "all of it shows");
+        verify(wayBack.text.startsWith("There is no snapshot to go back to."));
+        mouseClick(findChild(dialog.footer, "cancelUnlock"));
+        tryCompare(dialog, "visible", false);
+        compare(mock.calls, []);
+
+        ask();
+        mouseClick(findChild(dialog.footer, "confirmUnlock"));
+        tryCompare(mock, "calls", ["Install(linux-cachyos-lts 6.18.70-1)"]);
+        tryCompare(dialog, "visible", false);
+    }
+
     function test_onlyOneOfTwoThatConflictStays() {
         waitForPlan("conflicts.plan.json");
         tryCompare(item("conflicts"), "count", 4);

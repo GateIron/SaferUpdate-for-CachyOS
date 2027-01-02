@@ -1112,11 +1112,11 @@ struct Picked {
 }
 
 impl Picked {
-    /// What of why it waits only a person's approval lifts.
+    /// What of why it waits only a person's word lifts.
     fn approved(&self) -> impl Iterator<Item = Held> {
         let reasons = self.reasons.iter();
         reasons
-            .filter(|reason| reason.may_be_approved())
+            .filter(|reason| reason.may_be_approved() || reason.is_lock())
             .map(|reason| Held {
                 name: self.name.clone(),
                 version: self.version.clone(),

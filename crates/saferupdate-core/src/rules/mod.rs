@@ -21,6 +21,7 @@ mod boot;
 mod flaws;
 mod foreign;
 mod graph;
+mod locks;
 mod needs;
 mod news;
 mod nvidia;
@@ -33,6 +34,7 @@ mod walkback;
 pub(crate) use flaws::{FlawRules, fixing_attacked};
 pub(crate) use foreign::foreign;
 pub(crate) use graph::{Graph, Ties};
+pub(crate) use locks::Locks;
 pub(crate) use needs::{Needs, built_on, dependents, needing, needs, sets, together};
 pub(crate) use reports::ArchReports;
 pub use waits::{Wait, WaitFor, set_waits};
@@ -544,6 +546,7 @@ impl Rules {
         held: &BTreeMap<String, HoldReason>,
         news: &[Notice],
         deciding: Deciding<'_>,
+        locks: Locks<'_>,
     ) -> Decisions {
         // What is ignored still has the rest wait for it while it is new, so
         // it is judged as the others are before its own reason stands.
@@ -569,7 +572,7 @@ impl Rules {
         self.nvidia
             .nominate(graph, sources.hardware, &mut holds, &mut warnings);
         self.boot
-            .nominate(graph, issues.as_ref(), offered, now, &mut holds);
+            .nominate(graph, issues.as_ref(), offered, now, locks, &mut holds);
         self.releases.nominate(graph, offered, now, &mut holds);
         let fixes = if holds.values().any(|hold| hold.waited_out().is_some()) {
             Fixes::read(sources.flaws, &mut warnings)
@@ -756,8 +759,9 @@ impl Rules {
         let mut by_rule = vec![BTreeMap::new(); 4];
         self.nvidia
             .nominate(graph, sources.hardware, &mut by_rule[0], &mut Vec::new());
+        let boot = &mut by_rule[1];
         self.boot
-            .nominate(graph, issues.as_ref(), offered, now, &mut by_rule[1]);
+            .nominate(graph, issues.as_ref(), offered, now, Locks::Kept, boot);
         self.releases.nominate(graph, offered, now, &mut by_rule[2]);
         self.reports
             .read(

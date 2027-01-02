@@ -30,6 +30,7 @@ ecm_target_qml_sources(SaferUpdateTray SOURCES
     WaitsPage.qml
     PackageListDialog.qml
     SelfUpdateDialog.qml
+    UnlockDialog.qml
 )
 
 qt_add_dbus_interface(interface_sources ${SAFERUPDATE_INTERFACE} saferupdateinterface)
@@ -40,6 +41,7 @@ target_sources(SaferUpdateTray PRIVATE
     distribution.cpp
     holds.cpp
     lastrun.cpp
+    offered.cpp
     openwindows.h
     outdated.cpp
     packagelist.cpp
@@ -51,6 +53,7 @@ target_sources(SaferUpdateTray PRIVATE
     session.cpp
     stamp.cpp
     status.cpp
+    unlocking.cpp
     updatechoice.cpp
     ${interface_sources}
 )

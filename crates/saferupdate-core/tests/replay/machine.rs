@@ -396,6 +396,10 @@ impl PackageManager for Offered {
         false
     }
 
+    fn unlock(&mut self, _: &BTreeSet<String>) -> Result<(), Error> {
+        Ok(())
+    }
+
     fn attempt(
         &mut self,
         held: &BTreeSet<String>,

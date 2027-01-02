@@ -16,6 +16,8 @@
 //! library that drops a soname a foreign package needs installs only with that
 //! package built again; while the build waits, so does the library.
 
+mod locks;
+
 use crate::Error;
 use crate::conflicts::{FileConflict, FileConflicts};
 use crate::foreign;
@@ -34,6 +36,7 @@ use crate::rules::{self, Deciding, Decisions, Graph, Needs, Rules, Ties};
 use crate::sources::{Acknowledged, Maintainers, Sources};
 use alpm::{Dep, Depend, Version, vercmp};
 use alpm_utils::depends::satisfies_dep;
+use locks::Reach;
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 use std::collections::btree_map::Entry;
@@ -56,6 +59,14 @@ pub trait PackageManager {
     /// Whether the package manager's own configuration holds this package
     /// back.
     fn ignores(&self, package: &str) -> bool;
+
+    /// Has the configuration hold back none of `packages`, and all others that
+    /// it names, from now on.
+    ///
+    /// # Errors
+    ///
+    /// When the package manager cannot be told.
+    fn unlock(&mut self, packages: &BTreeSet<String>) -> Result<(), Error>;
 
     /// Tries a full upgrade that holds back `held`, removes `removed`, and
     /// installs `added`, each for the dependency it satisfies, and `archived`
@@ -442,8 +453,6 @@ pub fn plan(
     found.updates.extend(released.updates);
     found.barred.extend(released.barred);
     foreign::tie_releases(&mut found, &pending, manager, rules, &local.learned);
-    let names = found.updates.iter().map(|update| &update.name);
-    found.barred.extend(ignored(names, manager));
     let mut warnings = std::mem::take(&mut found.warnings);
     warnings.extend(released.warnings);
     let (news, unread) = unread_news(
@@ -477,11 +486,18 @@ pub fn plan(
         now,
         fixes: BTreeMap::new(),
         at_most: None,
+        unlocked: None,
+        once_unlocked: BTreeMap::new(),
     };
     planning.fixes = planning.fixes(&mut warnings);
     let mut settled = planning.settle(&Choice::Recommended)?;
     let ready = planning.ready(&settled);
-    planning.at_most = planning.settle(&Choice::Everything { ready }).ok();
+    let everything = |ready, locked| Choice::Everything { ready, locked };
+    planning.at_most = planning.settle(&everything(ready.clone(), false)).ok();
+    if local.picks.is_none() && settled.held().values().any(HoldReason::is_lock) {
+        planning.unlocked = planning.settle(&everything(ready, true)).ok();
+        planning.once_unlocked = planning.once_unlocked(&settled);
+    }
     let worth_keeping = rules.worth_keeping(&graph, &settled.resolution.holds);
     let mut left_out = Vec::new();
     let (picking, sets) = planning.picking(&settled);
@@ -497,6 +513,7 @@ pub fn plan(
     let installs = |library: &String| settled.installs.iter().any(|i| i.name == *library);
     let left = found.left.iter().filter(|(library, _)| installs(library));
     warnings.extend(left.map(|(_, warning)| warning.clone()));
+    planning.unlock(&Choice::Recommended)?;
     local.left_out = left_out;
     local.worth_keeping = worth_keeping;
     let (mut plan, more) = settled.into_plan(&offers, &news, created)?;
@@ -516,11 +533,15 @@ enum Choice {
     /// What the rules let in with these packages where several provide what an
     /// update needs.
     Trying(BTreeSet<String>),
+    /// What the rules let in with nothing locked.
+    Unlocked,
     /// All that a person could pick, to find what no choice of theirs would
     /// install.
     Everything {
         /// What installs when nobody picks.
         ready: BTreeSet<String>,
+        /// Whether with what is locked.
+        locked: bool,
     },
     Picked {
         /// What they left out, by name, and why it waits.
@@ -541,8 +562,8 @@ impl Choice {
     fn deciding(&self) -> Deciding<'_> {
         static NO_BUILDS: BTreeSet<(String, String)> = BTreeSet::new();
         match self {
-            Self::Recommended | Self::Trying(_) => Deciding::Rules,
-            Self::Everything { ready } => Deciding::Person {
+            Self::Recommended | Self::Trying(_) | Self::Unlocked => Deciding::Rules,
+            Self::Everything { ready, .. } => Deciding::Person {
                 archived: &NO_BUILDS,
                 ready,
             },
@@ -558,7 +579,7 @@ impl Choice {
 
     fn providers(&self) -> BTreeSet<String> {
         match self {
-            Self::Recommended | Self::Everything { .. } => BTreeSet::new(),
+            Self::Recommended | Self::Unlocked | Self::Everything { .. } => BTreeSet::new(),
             Self::Trying(providers) | Self::Picked { providers, .. } => providers.clone(),
         }
     }
@@ -568,7 +589,7 @@ impl Choice {
     /// package waits: nobody may ever build that again.
     fn leaves(&self, package: &str) -> bool {
         match self {
-            Self::Recommended | Self::Trying(_) => false,
+            Self::Recommended | Self::Trying(_) | Self::Unlocked => false,
             Self::Everything { .. } => true,
             Self::Picked { rest, .. } => rest
                 .get(package)
@@ -597,6 +618,10 @@ struct Planning<'p, 's, M> {
     /// What installs when a person picks all they can. Should it not settle,
     /// what waits stays as it is recommended.
     at_most: Option<Settled>,
+    /// The same with what is locked, if anything is.
+    unlocked: Option<Settled>,
+    /// Why each locked update would still wait, by its name.
+    once_unlocked: BTreeMap<String, HoldReason>,
 }
 
 /// An upgrade the package manager accepts, and what waits.
@@ -698,6 +723,7 @@ impl Settled {
 
 impl<M: PackageManager> Planning<'_, '_, M> {
     fn settle(&mut self, choice: &Choice) -> Result<Settled, Error> {
+        self.unlock(choice)?;
         let updates = &self.found.updates;
         let names = self.offers.iter().map(|offer| &offer.package.name);
         let mut held = self.local.stopped.clone();
@@ -870,9 +896,10 @@ impl<M: PackageManager> Planning<'_, '_, M> {
 
     fn decide(&mut self, choice: &Choice, held: &BTreeMap<String, HoldReason>) -> Decisions {
         let rules = match choice {
-            Choice::Recommended | Choice::Trying(_) => self.rules,
+            Choice::Recommended | Choice::Trying(_) | Choice::Unlocked => self.rules,
             Choice::Everything { .. } | Choice::Picked { .. } => &self.at_once,
         };
+        let locks = self.locks(choice);
         let mut lacking = BTreeSet::new();
         loop {
             let decisions = rules.decide(
@@ -885,6 +912,7 @@ impl<M: PackageManager> Planning<'_, '_, M> {
                 held,
                 self.news,
                 choice.deciding(),
+                locks,
             );
             // The builds fit one another, so without one the rest are chosen
             // again.
@@ -1081,7 +1109,7 @@ impl<M: PackageManager> Planning<'_, '_, M> {
         let updates = &self.found.updates;
         let mut barred = self.found.barred.clone();
         match choice {
-            Choice::Recommended | Choice::Trying(_) => {}
+            Choice::Recommended | Choice::Trying(_) | Choice::Unlocked => {}
             Choice::Everything { .. } => {
                 barred.retain(|_, r| !r.may_be_approved() && !r.is_failed_build());
             }
@@ -1092,6 +1120,8 @@ impl<M: PackageManager> Planning<'_, '_, M> {
                 barred.extend(left_out.map(|(name, reason)| (name.clone(), reason.clone())));
             }
         }
+        // Over the rest, which waits all the same once this is unlocked.
+        barred.extend(ignored(updates.iter().map(|u| &u.name), self.manager));
         let mut resolution = Resolution::new(self.offers, self.manager, decisions.holds.clone());
         resolution.providers = choice.providers();
         resolution.provide_for(updates, &barred, self.graph, self.manager);
@@ -1655,6 +1685,9 @@ impl<M: PackageManager> Planning<'_, '_, M> {
         );
         by_rule.push(self.found.barred.clone());
         by_rule.push(asked);
+        by_rule.push(self.once_unlocked.clone());
+        let unlocked = self.unlocked.as_ref();
+        by_rule.extend(unlocked.map(|settled| settled.resolution.asked.clone()));
         by_rule.push(never.clone());
         by_rule.extend(self.other_conflicts(&waits));
         let own: BTreeMap<String, HoldReason> = waits
@@ -1662,17 +1695,14 @@ impl<M: PackageManager> Planning<'_, '_, M> {
             .filter(|(_, reason)| !reason.follows())
             .map(|(name, reason)| (name.clone(), reason.clone()))
             .collect();
-        let installs = |name: &str| !waits.contains_key(name);
-        let may_be_picked = |name: &str| installs(name) || !never.contains_key(name);
+        let unlocked = self.unlocked.as_ref().map(Settled::held);
+        let reach = Reach::new(&waits, &never, unlocked.as_ref());
         let shown = self.shown(recommended);
         let keep_shown = |needs: &mut Needs| {
             needs.retain(|name, _| shown.contains(name.as_str()));
             for (name, needed) in needs {
                 needed.retain(|needed| shown.contains(needed.as_str()));
-                // One that can be picked needs none that cannot.
-                if may_be_picked(name) {
-                    needed.retain(|needed| may_be_picked(needed));
-                }
+                reach.trim(name, needed);
             }
         };
         let mut needs = self.needs(recommended);
@@ -1682,25 +1712,8 @@ impl<M: PackageManager> Planning<'_, '_, M> {
             needs.entry(name).or_default().extend(libraries);
         }
         keep_shown(&mut needs);
-        for (new, need) in recommended.added() {
-            let offers = self.offers.iter().map(|offer| {
-                let depends = &offer.relations.depends;
-                (offer.package.name.as_str(), depends)
-            });
-            let names_it = offers
-                .chain(updates.iter().map(|u| (u.name.as_str(), &u.depends)))
-                .filter(|(name, depends)| {
-                    let mut depends = depends.iter();
-                    installs(name) && depends.any(|d| Depend::new(d.as_str()).name() == new)
-                })
-                .map(|(name, _)| name);
-            for name in names_it.chain([need.needed_by.as_str()]) {
-                needs
-                    .entry(name.to_owned())
-                    .or_default()
-                    .insert(new.to_owned());
-            }
-        }
+        self.add_new(recommended, &waits, &mut needs);
+        let mut consequences = self.consequences(&reach, &needs);
         let mut providers = self.providers(&waits, &needs, recommended);
         let picking = self
             .versions()
@@ -1734,15 +1747,48 @@ impl<M: PackageManager> Planning<'_, '_, M> {
                     }
                 }
                 let picking = Picking {
-                    may_be_picked: may_be_picked(name),
+                    may_be_picked: reach.may_be_picked(name),
+                    may_be_unlocked: reach.may_be_unlocked(name),
                     needs: needs.remove(name).unwrap_or_default(),
                     also,
+                    unlocking: consequences.remove(name).unwrap_or_default(),
                     providers: providers.remove(name).unwrap_or_default(),
                 };
                 (name.to_owned(), picking)
             })
             .collect();
         (picking, sets)
+    }
+
+    /// Adds to `needs` what is new to the machine and comes with each update that
+    /// does not wait.
+    fn add_new(
+        &self,
+        recommended: &Settled,
+        waits: &BTreeMap<String, HoldReason>,
+        needs: &mut Needs,
+    ) {
+        let updates = &self.found.updates;
+        for (new, need) in recommended.added() {
+            let offers = self.offers.iter().map(|offer| {
+                let depends = &offer.relations.depends;
+                (offer.package.name.as_str(), depends)
+            });
+            let names_it = offers
+                .chain(updates.iter().map(|u| (u.name.as_str(), &u.depends)))
+                .filter(|(name, depends)| {
+                    let mut depends = depends.iter();
+                    !waits.contains_key(*name)
+                        && depends.any(|d| Depend::new(d.as_str()).name() == new)
+                })
+                .map(|(name, _)| name);
+            for name in names_it.chain([need.needed_by.as_str()]) {
+                needs
+                    .entry(name.to_owned())
+                    .or_default()
+                    .insert(new.to_owned());
+            }
+        }
     }
 
     /// Every conflict found of each update that `waits` for one.
@@ -2975,6 +3021,10 @@ mod tests {
 
         fn ignores(&self, _: &str) -> bool {
             false
+        }
+
+        fn unlock(&mut self, _: &BTreeSet<String>) -> Result<(), Error> {
+            Ok(())
         }
 
         fn attempt(

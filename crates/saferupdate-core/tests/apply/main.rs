@@ -1627,6 +1627,81 @@ fn modules_in_aur() -> Recorded {
         .in_aur("r8168-lts", "1-1", &[], &[])
 }
 
+/// A kernel reported not to boot, and a package that pacman's configuration
+/// ignores with another.
+#[test]
+#[ignore = "installs packages: root in a throwaway container only"]
+fn what_is_locked_installs_only_when_a_person_unlocks_it() {
+    let _serial = installing();
+    let all = |version: &str| {
+        let kernel = pkg("linux-a", version).kernel().built(days_ago(60));
+        [kernel, pkg("spellcheck", version), pkg("spelling", version)]
+    };
+    let (old, new) = ("7.3.8-1", "7.4.2-1");
+    let sandbox = Machine::new()
+        .installed(all(old))
+        .repo("core", all(old))
+        .mirror("core", all(new))
+        .ignoring("spell*")
+        .sandbox(&[None], &[]);
+    let rules = Rules::default();
+    let mut recorded = Recorded::new().issue(900, "linux-a 7.4.2-1 does not boot");
+
+    let record = run(&sandbox, &mut recorded);
+    assert_eq!(record.outcome, Outcome::NothingToInstall, "{record:#?}");
+
+    let shown = update(&sandbox, &rules).plan(recorded.sources()).unwrap();
+    let approved = shown.approvable().into_iter();
+    let names = ["linux-a", "spellcheck"];
+    let record = update(&sandbox, &rules)
+        .with_approved(
+            approved
+                .filter(|held| names.contains(&&*held.name))
+                .collect(),
+        )
+        .with_picks(names.map(|name| pick_from(&shown, name, new)).to_vec())
+        .run(recorded.sources());
+
+    assert_eq!(record.outcome, Outcome::Installed, "{record:#?}");
+    for name in names {
+        assert_eq!(sandbox.installed(name).as_deref(), Some(new), "{name}");
+    }
+    assert_eq!(sandbox.installed("spelling").as_deref(), Some(old));
+}
+
+/// What is installed is ignored, and what would replace it is left out, as it
+/// would remove a package too.
+#[test]
+#[ignore = "installs packages: root in a throwaway container only"]
+fn what_an_unlocked_update_would_replace_stays_while_that_is_left_out() {
+    let _serial = installing();
+    let old = [pkg("old-tool", "1-1"), pkg("other", "1-1")];
+    let replacement = pkg("tool", "2-1")
+        .replaces("old-tool")
+        .conflicts("old-tool")
+        .conflicts("other");
+    let new = [pkg("old-tool", "2-1"), replacement, pkg("other", "1-1")];
+    let sandbox = Machine::new()
+        .installed(old.clone())
+        .repo("core", old)
+        .mirror("core", new)
+        .ignoring("old-tool")
+        .sandbox(&[None], &[]);
+    let rules = Rules::default();
+    let mut recorded = Recorded::new();
+    let shown = update(&sandbox, &rules).plan(recorded.sources()).unwrap();
+    let locks = shown.approvable().into_iter();
+
+    let record = update(&sandbox, &rules)
+        .with_approved(locks.filter(|held| held.reason.is_lock()).collect())
+        .with_picks(vec![pick_from(&shown, "tool", "2-1")])
+        .run(recorded.sources());
+
+    assert_eq!(record.outcome, Outcome::NothingToInstall, "{record:#?}");
+    assert_eq!(sandbox.installed("old-tool").as_deref(), Some("1-1"));
+    assert_eq!(sandbox.installed("tool"), None);
+}
+
 #[test]
 #[ignore = "installs packages: root in a throwaway container only"]
 fn a_kernel_installs_only_with_the_module_built_for_it() {

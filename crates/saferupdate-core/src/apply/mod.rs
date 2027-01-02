@@ -58,7 +58,7 @@ use crate::plan::{
     Change, ForeignChange, ForeignUpdate, HoldReason, Missing, Need, Origin, Plan, PlanEntry,
     Rebuild, Status,
 };
-use crate::planner::{self, ChosenRemoval, Local, Pick};
+use crate::planner::{self, ChosenRemoval, Local, PackageManager, Pick};
 use crate::record::{self, Changes, Held, LastRun, Outcome, Removed, Review};
 use crate::rules::Rules;
 use crate::sources::{Acknowledged, Aur, AurPackage, Maintainers, Seen, Sources, Unavailable};
@@ -865,6 +865,11 @@ impl<'u> Run<'u> {
             worth_keeping: Vec::new(),
         };
         let mut plan = planner::plan(&mut pacman, rules, sources, &mut local, SystemTime::now())?;
+        plan.ignore_only(pacman.left_ignored());
+        plan.note_snapshots(snapshots::are_offered(
+            Path::new(&config.root_dir),
+            |package| pacman.standing(package).is_some(),
+        ));
         self.left_out = std::mem::take(&mut local.left_out);
         self.worth_keeping = std::mem::take(&mut local.worth_keeping);
         if let Err(error) = local.maintainers.save(&target.maintainers()) {

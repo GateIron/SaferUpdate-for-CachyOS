@@ -64,6 +64,10 @@ pub struct Pacman {
     /// `IgnorePkg` and `IgnoreGroup`.
     configured: Ignored,
     held_by_config: BTreeSet<String>,
+    /// Those of them that a person has install all the same.
+    unlocked: BTreeSet<String>,
+    /// What is left of `configured` without those.
+    ignored: Ignored,
     /// The installed packages that `HoldPkg` names, which pacman asks before
     /// removing.
     kept_by_config: BTreeSet<String>,
@@ -106,10 +110,13 @@ fn matching(pattern: &str) -> Vec<PathBuf> {
 }
 
 /// Names and groups for libalpm to ignore, as shell patterns.
-#[derive(Clone, Default)]
-struct Ignored {
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Ignored {
     packages: Vec<String>,
     groups: Vec<String>,
+    /// The packages installed that are not ignored only so that one unlocked
+    /// can replace them, each with those that would.
+    replaced: BTreeMap<String, BTreeSet<String>>,
 }
 
 impl Pacman {
@@ -123,6 +130,11 @@ impl Pacman {
         let config = Config::new().map_err(Error::Config)?;
         let conf = Path::new("/etc/pacman.conf");
         Ok(Self::open_fresh_copy(&config, dir)?.configured_at(conf))
+    }
+
+    /// What the configuration ignores still, if anything was unlocked.
+    pub(crate) fn left_ignored(&self) -> Option<&Ignored> {
+        (!self.unlocked.is_empty()).then_some(&self.ignored)
     }
 
     /// Reads which files pacman's configuration at `conf` includes, which the
@@ -170,7 +182,7 @@ impl Pacman {
         // what it ignores.
         let kept = Ignored {
             packages: config.hold_pkg.clone(),
-            groups: Vec::new(),
+            ..Ignored::default()
         };
         kept.apply(&mut alpm).map_err(Error::Open)?;
         let kept_by_config = alpm
@@ -183,6 +195,8 @@ impl Pacman {
         configured.apply(&mut alpm).map_err(Error::Open)?;
         Ok(Self {
             held_by_config: held_by_config(&alpm),
+            unlocked: BTreeSet::new(),
+            ignored: configured.clone(),
             configured,
             kept_by_config,
             included: BTreeSet::new(),
@@ -234,16 +248,60 @@ pub(crate) fn configured_alpm(config: &Config, db_path: &Path) -> Result<Alpm, E
 }
 
 impl Ignored {
-    fn configured(config: &Config) -> Self {
+    pub(crate) fn configured(config: &Config) -> Self {
         Self {
             packages: config.ignore_pkg.clone(),
             groups: config.ignore_group.clone(),
+            replaced: BTreeMap::new(),
         }
     }
 
-    fn apply(&self, alpm: &mut Alpm) -> alpm::Result<()> {
+    pub(crate) fn apply(&self, alpm: &mut Alpm) -> alpm::Result<()> {
         alpm.set_ignorepkgs(self.packages.iter())?;
         alpm.set_ignoregroups(self.groups.iter())
+    }
+
+    /// What is left of it without the `unlocked` packages, nor those installed
+    /// that they replace: a pattern or a group may name others, so each of
+    /// those by its own name.
+    fn without(&self, unlocked: &BTreeSet<String>, alpm: &mut Alpm) -> alpm::Result<Self> {
+        self.apply(alpm)?;
+        let mut held = held_by_config(alpm);
+        if held.is_disjoint(unlocked) {
+            return Ok(self.clone());
+        }
+        let mut by_replaced: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        held.retain(|package| !unlocked.contains(package));
+        for package in alpm.syncdbs().into_iter().flat_map(|db| db.pkgs()) {
+            if unlocked.contains(package.name()) {
+                for replaced in replaced_installed(alpm, package) {
+                    if held.contains(&replaced) {
+                        let by = by_replaced.entry(replaced).or_default();
+                        by.insert(package.name().to_owned());
+                    }
+                }
+            }
+        }
+        held.retain(|package| !by_replaced.contains_key(package));
+        Ok(Self {
+            packages: held.into_iter().collect(),
+            groups: Vec::new(),
+            replaced: by_replaced,
+        })
+    }
+
+    /// The same with `others`, where only what `installs` does. What was to be
+    /// replaced by one that does not install is ignored again.
+    pub(crate) fn with(
+        mut self,
+        others: impl IntoIterator<Item = String>,
+        installs: impl Fn(&str) -> bool,
+    ) -> Self {
+        self.packages.extend(others);
+        let replaced = std::mem::take(&mut self.replaced).into_iter();
+        let stay = replaced.filter(|(_, by)| !by.iter().any(|package| installs(package)));
+        self.packages.extend(stay.map(|(package, _)| package));
+        self
     }
 }
 
@@ -300,7 +358,16 @@ impl PackageManager for Pacman {
     }
 
     fn ignores(&self, package: &str) -> bool {
-        self.held_by_config.contains(package)
+        self.held_by_config.contains(package) && !self.unlocked.contains(package)
+    }
+
+    fn unlock(&mut self, packages: &BTreeSet<String>) -> Result<(), Error> {
+        if self.unlocked != *packages {
+            let left = self.configured.without(packages, &mut self.alpm);
+            self.ignored = left.map_err(Error::Transaction)?;
+            self.unlocked.clone_from(packages);
+        }
+        Ok(())
     }
 
     fn attempt(
@@ -311,8 +378,8 @@ impl PackageManager for Pacman {
         assumed: &BTreeSet<String>,
         removed: &BTreeSet<String>,
     ) -> Result<Attempt, Error> {
-        let mut ignored = self.configured.clone();
-        ignored.packages.extend(held.union(removed).cloned());
+        let ignored = self.ignored.clone();
+        let ignored = ignored.with(held.union(removed).cloned(), |name| !held.contains(name));
         let assumed: Vec<Depend> = archived
             .iter()
             .flat_map(answers_for)

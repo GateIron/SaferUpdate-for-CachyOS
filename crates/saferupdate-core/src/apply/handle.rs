@@ -12,8 +12,8 @@ use super::links;
 use super::progress::{Meter, Progress, Reporter};
 use super::verify::{Build, Difference, Expected};
 use crate::Error;
-use crate::pacman::{configured_alpm, installs_kernel, requires_signed_files};
-use crate::plan::{self, Change, Plan, Status};
+use crate::pacman::{Ignored, configured_alpm, installs_kernel, requires_signed_files};
+use crate::plan::{self, Change, Plan, PlanEntry, Status};
 use alpm::{
     Alpm, Depend, Event, LogLevel, Package, PackageFrom, PackageOperation, PackageReason, Pkg,
     PrepareData, Progress as AlpmProgress, SigLevel, TransFlag,
@@ -120,7 +120,7 @@ pub(super) fn lock(shared: &Mutex<Shared>) -> MutexGuard<'_, Shared> {
 /// configuration says, answering its questions as the plan needs.
 pub(super) struct Handle {
     alpm: Alpm,
-    ignored: Vec<String>,
+    configured: Ignored,
     download_user: Option<u32>,
 }
 
@@ -201,9 +201,14 @@ impl Handle {
         });
         Ok(Self {
             alpm,
-            ignored: config.ignore_pkg.clone(),
+            configured: Ignored::configured(config),
             download_user: config.download_user.as_deref().and_then(uid_of),
         })
+    }
+
+    /// What pacman's configuration ignores.
+    pub(super) fn configured(&self) -> &Ignored {
+        &self.configured
     }
 
     pub(super) fn download_user(&self) -> Option<u32> {
@@ -215,28 +220,33 @@ impl Handle {
         let _ = self.alpm.log_action("SAFERUPDATE", format!("{line}\n"));
     }
 
-    /// Starts a transaction that ignores what pacman's configuration
-    /// ignores and what the plan holds back or removes, taking the lock in
-    /// the database path.
+    /// Starts a transaction that ignores what the plan holds back or removes,
+    /// and what pacman's configuration ignores, but for what a person
+    /// unlocked, taking the lock in the database path.
     pub(super) fn begin(
         &mut self,
         flags: TransFlag,
         plan: &Plan,
     ) -> Result<Transaction<'_>, Error> {
-        let held: Vec<String> = plan
+        let left = plan.left_ignored().cloned();
+        let ignored = left.unwrap_or_else(|| self.configured.clone());
+        let (installs, held): (Vec<&PlanEntry>, Vec<&PlanEntry>) = plan
             .packages()
             .iter()
-            .filter(|entry| entry.status != Status::Install)
-            .map(|entry| entry.package.name.clone())
-            .chain(plan.removals().iter().map(|removal| removal.name.clone()))
-            .collect();
-        self.begin_with(flags, &held, &plan.assumed())
+            .partition(|entry| entry.status == Status::Install);
+        let held = held.iter().map(|entry| entry.package.name.clone());
+        let removed = plan.removals().iter().map(|removal| removal.name.clone());
+        let ignored = ignored.with(held.chain(removed), |name| {
+            installs.iter().any(|entry| entry.package.name == name)
+        });
+        self.begin_with(flags, &ignored, &plan.assumed())
     }
 
     /// Starts a transaction that installs one package's file, whatever else
     /// waits.
     pub(super) fn begin_alone(&mut self) -> Result<Transaction<'_>, Error> {
-        self.begin_with(TransFlag::NONE, &[], &[])
+        let ignored = self.configured.clone();
+        self.begin_with(TransFlag::NONE, &ignored, &[])
     }
 
     /// Whether pacman refuses a file it is handed unless signed by a key in
@@ -249,21 +259,19 @@ impl Handle {
         &mut self,
         installing: &Installing,
     ) -> Result<Transaction<'_>, Error> {
-        self.begin_with(TransFlag::NONE, &[], &installing.assumed)
+        let ignored = self.configured.clone();
+        self.begin_with(TransFlag::NONE, &ignored, &installing.assumed)
     }
 
-    /// Starts a transaction that ignores what pacman's configuration
-    /// ignores and `held`, and takes the sonames `assumed` as installed.
+    /// Starts a transaction with what is `ignored`, and takes the sonames
+    /// `assumed` as installed.
     pub(super) fn begin_with(
         &mut self,
         flags: TransFlag,
-        held: &[String],
+        ignored: &Ignored,
         assumed: &[String],
     ) -> Result<Transaction<'_>, Error> {
-        let ignored: Vec<&String> = self.ignored.iter().chain(held).collect();
-        self.alpm
-            .set_ignorepkgs(ignored.iter().map(|name| name.as_str()))
-            .map_err(Error::Transaction)?;
+        ignored.apply(&mut self.alpm).map_err(Error::Transaction)?;
         let assumed: Vec<Depend> = assumed
             .iter()
             .map(|soname| Depend::new(soname.as_str()))

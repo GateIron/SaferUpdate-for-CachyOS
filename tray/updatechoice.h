@@ -81,6 +81,9 @@ public:
         ShadedRole,
         // Whether it is one of the builds under a row of that kind.
         NestedRole,
+        // Whether a person can install it only by itself, warned of what locks
+        // it.
+        LockedRole,
     };
     Q_ENUM(Role)
 
@@ -148,6 +151,11 @@ public:
     // The update that the provider in a row is for, with that provider and
     // the other updates it installs with.
     Q_INVOKABLE QString pickedWith(int row) const;
+    // What a person is told of the locked choice in a row before they install
+    // it: its title, a line for each reason that it or what it needs waits as
+    // reasons, whether it may keep the computer from starting as mayNotStart,
+    // what installs with it as also, and all of it, as picked.
+    Q_INVOKABLE QVariantMap unlocking(int row) const;
     // The updates named, as they are picked.
     QJsonArray picks(const QJsonArray &names) const;
     Q_INVOKABLE QString text() const;
@@ -182,6 +190,7 @@ private:
         bool installs = false;
         bool selectable = false;
         bool awaitsNews = false;
+        bool locked = false;
         bool older = false;
         // The builds of the same update have the same number, and an update
         // of one build none.

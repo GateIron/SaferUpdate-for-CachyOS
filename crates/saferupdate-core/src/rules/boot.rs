@@ -7,6 +7,7 @@
 
 use super::flaws::Fixes;
 use super::graph::{Graph, Node};
+use super::locks::Locks;
 use super::values::{DirectoryUrl, FreshMinutes, GitHubRepository, Phrase};
 use super::{days, pkgver};
 use crate::offered::{FirstOffered, Release};
@@ -105,6 +106,7 @@ impl BootRules {
         tracker: Option<&TrackerAnswer>,
         offered: &FirstOffered,
         now: i64,
+        locks: Locks<'_>,
         holds: &mut BTreeMap<String, HoldReason>,
     ) {
         let Some(tracker) = tracker else {
@@ -119,8 +121,13 @@ impl BootRules {
             let reason = match tracker {
                 Ok(issues) => {
                     let reports = self.reports(node, issues, &package.version, package.build_date);
-                    if !reports.is_empty() {
-                        HoldReason::ReportedBootBuild { reports }
+                    let reported = (!reports.is_empty())
+                        .then_some(HoldReason::ReportedBootBuild { reports })
+                        .filter(|reason| {
+                            !locks.are_lifted(&package.name, &package.version, reason)
+                        });
+                    if let Some(reason) = reported {
+                        reason
                     } else if now < qualifies {
                         HoldReason::NewBootBuild { qualifies }
                     } else {

@@ -229,6 +229,11 @@ QVariantList Plan::news() const
     return m_news;
 }
 
+bool Plan::snapshots() const
+{
+    return m_snapshots;
+}
+
 bool Plan::asksAbout(const QString &message) const
 {
     static const QRegularExpression notInNames(uR"([^\w@.+-]+)"_s);
@@ -304,6 +309,7 @@ void Plan::load(const QString &json)
     m_created = m_valid ? QDateTime::fromSecsSinceEpoch(plan.value(u"created").toInteger()) : QDateTime();
     m_warnings = m_valid ? plan.value(u"warnings").toVariant().toStringList() : QStringList();
     m_news = m_valid ? newsIn(plan) : QVariantList();
+    m_snapshots = m_valid && plan.value(u"snapshots").toBool();
     // Unchanged, they stay as they are under the pointer: a change makes their
     // buttons again.
     const QVariantList conflicts = m_valid ? conflictsIn(plan) : QVariantList();

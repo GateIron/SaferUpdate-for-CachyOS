@@ -637,18 +637,343 @@ fn older_kernels_for_one_new_driver_are_listed_together() {
 
 const KERNEL: [(&str, &str); 2] = [("linux-a", "7.4.2-1"), ("linux-a-headers", "7.4.2-1")];
 
+/// The plan when a person installs `picks` of what `machine` offers, warned of
+/// what locks each.
+fn unlocked(machine: &Machine, sources: &mut Recorded, picks: &[(&str, &str)]) -> Plan {
+    let shown = machine.plan_with(&Rules::default(), sources);
+    let approved = shown.approvable().into_iter();
+    let approved = approved.filter(|held| picks.iter().any(|(name, _)| *name == held.name));
+    let picks = picks.iter();
+    let mut local = Local {
+        approved: approved.collect(),
+        picks: Some(
+            picks
+                .map(|(name, version)| pick_from(&shown, name, version))
+                .collect(),
+        ),
+        ..Local::default()
+    };
+    machine.plan_settled(&Rules::default(), sources, &mut local)
+}
+
 #[test]
-fn a_kernel_reported_not_to_boot_cannot_be_picked() {
+fn a_kernel_reported_not_to_boot_installs_only_when_unlocked() {
     let mut reported = Recorded::new().issue(900, "linux-a 7.4.2-1 does not boot");
     let recommended = new_kernel().plan_with(&Rules::default(), &mut reported);
     let reason = holds(&recommended, "linux-a").clone();
     assert!(matches!(reason, HoldReason::ReportedBootBuild { .. }));
-    assert!(!picking(&recommended, "linux-a").may_be_picked);
-    assert!(!picking(&recommended, "linux-a-headers").may_be_picked);
+    for name in ["linux-a", "linux-a-headers"] {
+        assert!(!picking(&recommended, name).may_be_picked, "{name}");
+        assert!(picking(&recommended, name).may_be_unlocked, "{name}");
+    }
 
     let plan = picked_from(&new_kernel(), &mut reported, &KERNEL);
-
     assert_eq!(holds(&plan, "linux-a"), &reason);
+
+    let plan = unlocked(&new_kernel(), &mut reported, &KERNEL);
+    installs(&plan, "linux-a");
+    installs(&plan, "linux-a-headers");
+    assert_eq!(holds(&plan, "editor"), &HoldReason::NotPicked);
+}
+
+#[test]
+fn a_report_a_person_was_not_shown_still_locks() {
+    let rules = Rules::default();
+    let mut one = Recorded::new().issue(900, "linux-a 7.4.2-1 does not boot");
+    let shown = new_kernel().plan_with(&rules, &mut one);
+    let mut local = Local {
+        approved: shown.approvable(),
+        picks: Some(vec![pick_from(&shown, "linux-a", "7.4.2-1")]),
+        ..Local::default()
+    };
+
+    let mut two = one.issue(901, "linux-a 7.4.2-1 panics at boot");
+    let plan = new_kernel().plan_settled(&rules, &mut two, &mut local);
+
+    let reports = vec![900, 901];
+    assert_eq!(
+        holds(&plan, "linux-a"),
+        &HoldReason::ReportedBootBuild { reports }
+    );
+}
+
+/// By name, by a pattern or a group that names others too, or as what an
+/// ignored package is replaced by.
+#[test]
+fn what_pacman_ignores_installs_only_when_unlocked() {
+    let pinned = |name: &str, version: &str| pkg(name, version).group("pinned");
+    let named = upgraded(
+        &[pinned("tool", "1-1"), pinned("tool-extra", "1-1")],
+        [pinned("tool", "2-1"), pinned("tool-extra", "2-1")],
+    );
+    let replaced = upgraded(
+        &[pkg("old-tool", "1-1"), pkg("tool-extra", "1-1")],
+        [
+            pkg("tool", "2-1")
+                .replaces("old-tool")
+                .conflicts("old-tool"),
+            pkg("tool-extra", "2-1"),
+        ],
+    );
+    for machine in [
+        named.clone().ignoring("tool").ignoring("tool-extra"),
+        named.clone().ignoring("tool*"),
+        named.ignoring_group("pinned"),
+        replaced.ignoring("old-tool").ignoring("tool-extra"),
+    ] {
+        let shown = machine.plan();
+        assert_eq!(holds(&shown, "tool"), &HoldReason::Ignored);
+        assert!(!picking(&shown, "tool").may_be_picked);
+        assert!(picking(&shown, "tool").may_be_unlocked);
+
+        let plan = picked(&machine, &[("tool", "2-1")]);
+        assert_eq!(holds(&plan, "tool"), &HoldReason::Ignored);
+
+        let plan = unlocked(&machine, &mut Recorded::new(), &[("tool", "2-1")]);
+        installs(&plan, "tool");
+        assert_eq!(holds(&plan, "tool-extra"), &HoldReason::Ignored);
+    }
+}
+
+/// What needs it comes with it, and what it needs itself.
+#[test]
+fn an_unlocked_update_says_what_it_needs() {
+    let machine = upgraded(
+        &[
+            pkg("driver", "1-1"),
+            pkg("driver-utils", "1-1"),
+            pkg("app", "1-1"),
+        ],
+        [
+            pkg("driver", "2-1").depends("driver-utils=2"),
+            pkg("driver-utils", "2-1"),
+            pkg("app", "2-1").depends("driver>=2"),
+        ],
+    )
+    .ignoring("driver")
+    .ignoring("driver-utils");
+
+    let shown = machine.plan();
+
+    assert!(picking(&shown, "app").may_be_unlocked);
+    assert_eq!(needs(&shown, "app"), ["driver"]);
+    assert_eq!(needs(&shown, "driver"), ["driver-utils"]);
+    let picks = ["app", "driver", "driver-utils"].map(|name| (name, "2-1"));
+    let plan = unlocked(&machine, &mut Recorded::new(), &picks);
+    installs(&plan, "app");
+}
+
+/// A lock would hide these, and installing it without them told would install
+/// nothing.
+#[test]
+fn a_locked_update_says_what_else_holds_it() {
+    let machine = upgraded(
+        &[
+            pkg("glibc", "2.40-1"),
+            pkg("tool", "1-1"),
+            pkg("other", "1-1"),
+        ],
+        [
+            pkg("glibc", "2.41-1").built(days_ago(1)),
+            pkg("tool", "2-1").conflicts("other"),
+            pkg("other", "1-1"),
+        ],
+    )
+    .ignoring("tool");
+
+    let shown = machine.plan();
+
+    let also = &picking(&shown, "tool").also;
+    let in_the_way = |reason: &HoldReason| matches!(reason, HoldReason::InTheWay { .. });
+    let all_wait = |reason: &HoldReason| matches!(reason, HoldReason::EverythingWaits { .. });
+    assert!(also.iter().any(in_the_way), "{also:#?}");
+    assert!(also.iter().any(all_wait), "{also:#?}");
+    let plan = unlocked(&machine, &mut Recorded::new(), &[("tool", "2-1")]);
+    installs(&plan, "tool");
+}
+
+#[test]
+fn a_new_kernel_reported_not_to_boot_still_waits_its_days() {
+    let machine = upgraded(
+        &[pkg("linux-a", "7.3.8-1").kernel().built(days_ago(90))],
+        [pkg("linux-a", "7.4.2-1").kernel().built(days_ago(0))],
+    );
+    let mut reported = Recorded::new().issue(900, "linux-a 7.4.2-1 does not boot");
+    let shown = machine.plan_with(&Rules::default(), &mut reported);
+    let report = holds(&shown, "linux-a").clone();
+    assert!(matches!(report, HoldReason::ReportedBootBuild { .. }));
+    let wait = picking(&shown, "linux-a").also.clone();
+    assert!(
+        matches!(&wait[..], [HoldReason::NewBootBuild { .. }]),
+        "{wait:#?}"
+    );
+
+    let mut local = Local {
+        approved: vec![Held {
+            name: "linux-a".to_owned(),
+            version: "7.4.2-1".to_owned(),
+            reason: report,
+        }],
+        ..Local::default()
+    };
+    let plan = machine.plan_settled(&Rules::default(), &mut reported, &mut local);
+    assert_eq!(holds(&plan, "linux-a"), &wait[0]);
+
+    let plan = unlocked(&machine, &mut reported, &[("linux-a", "7.4.2-1")]);
+    installs(&plan, "linux-a");
+}
+
+#[test]
+fn a_locked_update_says_what_it_adds_and_removes() {
+    let machine = upgraded(
+        &[
+            pkg("app", "1-1"),
+            pkg("tool", "1-1"),
+            pkg("old-codec", "1-1").pulled_in(),
+        ],
+        [
+            pkg("app", "2-1").depends("tool>=2"),
+            pkg("tool", "2-1").depends("codec").conflicts("old-codec"),
+            pkg("codec", "1-1").depends("codec-data"),
+            pkg("codec-data", "1-1"),
+        ],
+    )
+    .ignoring("tool");
+
+    let shown = machine.plan();
+
+    for name in ["app", "tool"] {
+        let unlocking = &picking(&shown, name).unlocking;
+        assert!(unlocking.adds.iter().eq(["codec", "codec-data"]), "{name}");
+        assert!(unlocking.removes.iter().eq(["old-codec"]), "{name}");
+    }
+}
+
+/// Pacman would have `tool` in its place, so it is ignored no more when that is
+/// unlocked; here that waits, and the newer build of what is ignored is not it.
+#[test]
+fn what_an_unlocked_update_would_replace_stays_ignored_while_that_waits() {
+    let replacement = pkg("tool", "2-1")
+        .replaces("old-tool")
+        .conflicts("old-tool")
+        .conflicts("other");
+    let machine = upgraded(
+        &[pkg("old-tool", "1-1"), pkg("other", "1-1")],
+        [pkg("old-tool", "2-1"), replacement, pkg("other", "1-1")],
+    )
+    .ignoring("old-tool");
+    let shown = machine.plan();
+    let mut local = Local {
+        approved: vec![Held {
+            name: "tool".to_owned(),
+            version: "2-1".to_owned(),
+            reason: HoldReason::Ignored,
+        }],
+        picks: Some(vec![Pick {
+            reasons: vec![HoldReason::Ignored],
+            ..pick_from(&shown, "tool", "2-1")
+        }]),
+        ..Local::default()
+    };
+
+    let plan = machine.plan_settled(&Rules::default(), &mut Recorded::new(), &mut local);
+
+    assert!(!is_installed(&plan, "tool") && !is_installed(&plan, "old-tool"));
+
+    let plan = unlocked(&machine, &mut Recorded::new(), &[("tool", "2-1")]);
+    installs(&plan, "tool");
+    let removes = &picking(&shown, "tool").unlocking.removes;
+    assert!(removes.contains("old-tool"), "{removes:?}");
+}
+
+/// Either may be left out for what came up since the check.
+#[test]
+fn of_two_that_replace_an_ignored_package_one_installs_without_the_other() {
+    for blocked in ["tool-a", "tool-b"] {
+        let replacement = |name: &str| {
+            let tool = pkg(name, "2-1").replaces("old-tool").conflicts("old-tool");
+            if name == blocked {
+                tool.conflicts("other")
+            } else {
+                tool
+            }
+        };
+        let machine = upgraded(
+            &[pkg("old-tool", "1-1"), pkg("other", "1-1")],
+            [
+                pkg("old-tool", "2-1"),
+                replacement("tool-a"),
+                replacement("tool-b"),
+                pkg("other", "1-1"),
+            ],
+        )
+        .ignoring("old-tool");
+        let shown = machine.plan();
+        let tools = ["tool-a", "tool-b"];
+        let mut local = Local {
+            approved: tools
+                .map(|name| Held {
+                    name: name.to_owned(),
+                    version: "2-1".to_owned(),
+                    reason: HoldReason::Ignored,
+                })
+                .to_vec(),
+            picks: Some(
+                tools
+                    .map(|name| Pick {
+                        reasons: vec![HoldReason::Ignored],
+                        ..pick_from(&shown, name, "2-1")
+                    })
+                    .to_vec(),
+            ),
+            ..Local::default()
+        };
+
+        let plan = machine.plan_settled(&Rules::default(), &mut Recorded::new(), &mut local);
+
+        for tool in tools {
+            assert_eq!(is_installed(&plan, tool), tool != blocked, "{blocked}");
+        }
+    }
+}
+
+fn is_installed(plan: &Plan, name: &str) -> bool {
+    let entry = plan.package(name);
+    entry.is_some_and(|entry| entry.status == Status::Install)
+}
+
+/// Ignoring it is not all that holds it: a person is told of both.
+#[test]
+fn an_ignored_update_from_the_aur_says_why_else_it_waits() {
+    let (machine, mut recorded, mut local) = tool_waiting_twice();
+    let machine = machine.ignoring("tool");
+
+    let plan = machine.plan_settled(&Rules::default(), &mut recorded, &mut local);
+
+    let tool = foreign(&plan, "tool");
+    let reason = HoldReason::Ignored;
+    assert_eq!(tool.status, Status::Hold { reason });
+    let waits_too = |reason: &HoldReason| matches!(reason, HoldReason::OnProbation { .. });
+    assert!(tool.picking.also.iter().any(waits_too), "{tool:#?}");
+    assert!(tool.picking.may_be_unlocked);
+
+    local.picks = Some(vec![pick_from(&plan, "tool", "2-1")]);
+    local.approved = vec![Held {
+        name: "tool".to_owned(),
+        version: "2-1".to_owned(),
+        reason: HoldReason::Ignored,
+    }];
+    let plan = machine.plan_settled(&Rules::default(), &mut recorded, &mut local);
+    let status = &foreign(&plan, "tool").status;
+    assert!(
+        matches!(
+            status,
+            Status::Hold {
+                reason: HoldReason::OnProbation { .. }
+            }
+        ),
+        "{status:?}"
+    );
 }
 
 /// By itself the tool needs only the kernel installed.

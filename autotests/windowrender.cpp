@@ -89,6 +89,32 @@ void toggle(QQuickWindow *window, const QString &title, const char *method)
     qWarning("no row is titled %s", qPrintable(title));
 }
 
+// The first item of that name that shows, among those of a list too.
+QQuickItem *shown(QQuickItem *root, const QString &name)
+{
+    const QList<QQuickItem *> children = root->childItems();
+    for (QQuickItem *child : children) {
+        if (!child->isVisible()) {
+            continue;
+        }
+        if (QQuickItem *found = child->objectName() == name ? child : shown(child, name)) {
+            return found;
+        }
+    }
+    return nullptr;
+}
+
+void unlock(QQuickWindow *window)
+{
+    toggle(window, u"Blocked"_s, "toggleOpen");
+    QQuickItem *button = shown(window->contentItem(), u"installLocked"_s);
+    if (!button) {
+        qWarning("nothing is locked");
+        return;
+    }
+    QMetaObject::invokeMethod(button, "click");
+}
+
 // The table with something of everything in it, in a window that wide.
 void chooseAt(QQuickWindow *window, int width)
 {
@@ -356,6 +382,19 @@ const QList<State> states{
      [](QQuickWindow *window) {
          toggle(window, u"qt6"_s, "toggle");
          invoke(window, "skipWarning", "linkActivated", Q_ARG(QString, u"more"_s));
+     }},
+    {"unlock",
+     [](MockService &mock) {
+         mock.setPlan(u"held.plan.json"_s);
+     },
+     unlock},
+    {"unlock-narrow",
+     [](MockService &mock) {
+         mock.setPlan(u"held.plan.json"_s);
+     },
+     [](QQuickWindow *window) {
+         window->setWidth(window->minimumWidth());
+         unlock(window);
      }},
     {"about",
      [](MockService &) { },

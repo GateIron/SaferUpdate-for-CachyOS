@@ -75,6 +75,11 @@ An update that needs something several packages provide waits for you to choose
 one. The window lists them, and the button beside each installs it with the
 update.
 
+Two kinds of update have an Install Anyway button instead of a box: one that
+pacman's configuration ignores, and a kernel, driver or bootloader reported not
+to start. It installs that version once, after a warning and an administrator's
+password.
+
 When an update has a file that belongs to another package, both wait and the
 rest installs. The window asks which of the two to remove, and removes neither
 until you choose.

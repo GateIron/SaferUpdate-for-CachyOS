@@ -29,6 +29,8 @@ ColumnLayout {
 
     // picked is as the service's Install takes it.
     signal installRequested(picked: string)
+    // To install what is locked, as the updates' unlocking tells of it.
+    signal unlockRequested(update: var)
     // By choosing what news holds.
     signal newsRequested()
 
@@ -235,6 +237,7 @@ ColumnLayout {
             required property bool open
             required property bool shaded
             required property bool nested
+            required property bool locked
             readonly property bool isCategory: kind === UpdateChoice.Category
             readonly property bool isPackage: kind === UpdateChoice.Package
             readonly property bool isBuilds: kind === UpdateChoice.Builds
@@ -381,6 +384,16 @@ ColumnLayout {
                                        : KI18n.i18ncp("@action:button", "%1 package, installed together", "%1 packages, installed together", row.members)
                         font: Kirigami.Theme.smallFont
                         onClicked: section.updates.toggleOpen(row.index)
+                    }
+                    QQC2.Button {
+                        objectName: "installLocked"
+                        Layout.topMargin: Kirigami.Units.smallSpacing
+                        visible: row.locked
+                        enabled: section.mayInstall
+                        text: KI18n.i18nc("@action:button", "Install Anyway")
+                        icon.name: "system-software-update"
+                        Accessible.name: KI18n.i18nc("@action:button %1 is an update", "Install %1 Anyway", row.title)
+                        onClicked: section.unlockRequested(section.updates.unlocking(row.index))
                     }
                 }
                 QQC2.Button {

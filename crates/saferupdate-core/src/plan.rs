@@ -5,6 +5,7 @@
 //! why. It is written as JSON, which `schema/plan.schema.json` describes.
 
 use crate::atomic;
+use crate::pacman::Ignored;
 use crate::record::Held;
 use crate::sources::NewsItem;
 use alpm::{Dep, Depend};
@@ -14,6 +15,7 @@ use jiff::tz::TimeZone;
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Not;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 use std::{fmt, io};
@@ -67,6 +69,9 @@ pub struct Plan {
     /// acknowledged, the oldest first.
     #[serde(default)]
     news: Vec<Notice>,
+    /// Whether the boot menu will offer a snapshot taken as an update starts.
+    #[serde(default)]
+    snapshots: bool,
     /// What could not be checked or honoured while planning, for a person to
     /// read.
     #[serde(default)]
@@ -76,6 +81,10 @@ pub struct Plan {
     dependents: Vec<Dependents>,
     #[serde(skip)]
     dropped: BTreeSet<DroppedSoname>,
+    /// What pacman's configuration ignores still, when a person unlocked some
+    /// of it.
+    #[serde(skip)]
+    left_ignored: Option<Ignored>,
 }
 
 /// A soname that a foreign package declares and a library's new build drops.
@@ -137,9 +146,11 @@ impl Plan {
             foreign,
             sets: Vec::new(),
             news,
+            snapshots: false,
             warnings: Vec::new(),
             dependents: Vec::new(),
             dropped: BTreeSet::new(),
+            left_ignored: None,
         }
     }
 
@@ -372,6 +383,20 @@ impl Plan {
         &self.warnings
     }
 
+    pub(crate) fn left_ignored(&self) -> Option<&Ignored> {
+        self.left_ignored.as_ref()
+    }
+
+    /// Has it install what a person unlocked, with the rest still `left`.
+    pub(crate) fn ignore_only(&mut self, left: Option<&Ignored>) {
+        self.left_ignored = left.cloned();
+    }
+
+    /// Notes whether snapshots `are_offered` in the boot menu.
+    pub(crate) fn note_snapshots(&mut self, are_offered: bool) {
+        self.snapshots = are_offered;
+    }
+
     /// Notes what `changes` says each update from the AUR that waits changes in
     /// how it is built.
     pub(crate) fn note_build_changes(
@@ -490,7 +515,7 @@ impl Plan {
             .any(|offered| offered.name == provider)
     }
 
-    /// Every reason only a person's approval lifts, with the update it holds:
+    /// Every reason only a person's word lifts, with the update it holds:
     /// also of those that wait for something else first.
     #[must_use]
     pub fn approvable(&self) -> Vec<Held> {
@@ -516,7 +541,7 @@ impl Plan {
                 };
                 main.into_iter()
                     .chain(&picking.also)
-                    .filter(|reason| reason.may_be_approved())
+                    .filter(|reason| reason.may_be_approved() || reason.is_lock())
                     .map(|reason| Held {
                         name: name.clone(),
                         version: version.clone(),
@@ -605,16 +630,38 @@ pub struct Picking {
     /// Whether a person may pick it, even if it waits.
     #[serde(default)]
     pub may_be_picked: bool,
+    /// Whether, though they may not, a person may install it by itself with
+    /// what it needs, once warned of what locks any of those.
+    #[serde(default, skip_serializing_if = "Not::not")]
+    pub may_be_unlocked: bool,
     /// The other updates it needs, by name, which install with it.
     #[serde(default)]
     pub needs: BTreeSet<String>,
     /// Why else it waits, besides its `reason`.
     #[serde(default)]
     pub also: Vec<HoldReason>,
+    /// What else unlocking it changes.
+    #[serde(default, skip_serializing_if = "Consequences::is_empty")]
+    pub unlocking: Consequences,
     /// The packages to choose from, when it waits only because several
     /// provide what it needs: it installs with any of these.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub providers: Vec<Provider>,
+}
+
+/// What installing a locked update changes, besides the updates it needs.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Consequences {
+    /// The packages new to the computer that install with it, by name.
+    pub adds: BTreeSet<String>,
+    /// The installed packages that it removes, by name.
+    pub removes: BTreeSet<String>,
+}
+
+impl Consequences {
+    fn is_empty(&self) -> bool {
+        self.adds.is_empty() && self.removes.is_empty()
+    }
 }
 
 /// One of several packages that provide what an update needs.
@@ -1236,6 +1283,13 @@ impl HoldReason {
                 | Self::OnProbation { .. }
                 | Self::Flagged { .. }
         )
+    }
+
+    /// Whether only a person may install it, with a warning of its own: a build
+    /// reported not to boot, and what pacman's configuration ignores.
+    #[must_use]
+    pub fn is_lock(&self) -> bool {
+        matches!(self, Self::Ignored | Self::ReportedBootBuild { .. })
     }
 
     /// Whether it waits because its build failed, which a person may have

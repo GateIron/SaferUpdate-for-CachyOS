@@ -4,6 +4,7 @@
 #include "updatechoice.h"
 
 #include "holds.h"
+#include "offered.h"
 
 #include <KFormat>
 #include <KLocalizedString>
@@ -19,50 +20,11 @@
 #include <numeric>
 #include <tuple>
 
+using namespace Offered;
 using namespace Qt::StringLiterals;
 
 namespace
 {
-QString name(const UpdateChoice::Update &update)
-{
-    return update.entry.value(u"name").toString();
-}
-
-// Whether it installs by itself. An older build says why only when it waits.
-bool installs(const UpdateChoice::Update &update)
-{
-    return update.older ? !update.entry.contains(u"reason") : update.entry.value(u"status").toString() == u"install";
-}
-
-// A plan from before a person could choose says of none that waits that it may be.
-bool mayBePicked(const UpdateChoice::Update &update)
-{
-    return installs(update) || update.older || update.entry.value(u"may_be_picked").toBool();
-}
-
-// Every reason an update waits, the first the plan's own.
-QList<QJsonObject> reasons(const UpdateChoice::Update &update)
-{
-    if (installs(update)) {
-        return {};
-    }
-    QList<QJsonObject> found{update.entry.value(u"reason").toObject()};
-    for (const QJsonValue &also : update.entry.value(u"also").toArray()) {
-        found << also.toObject();
-    }
-    return found;
-}
-
-// As the service's Install takes it.
-QJsonObject pick(const UpdateChoice::Update &update)
-{
-    QJsonArray why;
-    for (const QJsonObject &reason : reasons(update)) {
-        why << reason;
-    }
-    return {{u"name"_s, name(update)}, {u"version"_s, update.entry.value(u"version")}, {u"reasons"_s, why}};
-}
-
 QJsonArray providers(const UpdateChoice::Update &update)
 {
     return update.entry.value(u"providers").toArray();
@@ -349,6 +311,8 @@ QVariant UpdateChoice::data(const QModelIndex &index, int role) const
         return choice.packages.size() > 1 ? int(choice.packages.size()) : 0;
     case OpenRole:
         return choice.open;
+    case LockedRole:
+        return choice.locked;
     default:
         return {};
     }
@@ -369,6 +333,7 @@ QHash<int, QByteArray> UpdateChoice::roleNames() const
         {OpenRole, "open"},
         {ShadedRole, "shaded"},
         {NestedRole, "nested"},
+        {LockedRole, "locked"},
     };
 }
 
@@ -685,6 +650,7 @@ void UpdateChoice::setUpdates(const QList<Update> &updates, const QList<Combinat
         } else if (failed) {
             choice.category = Blocked;
         } else if (!choice.selectable) {
+            choice.locked = std::ranges::all_of(choice.packages, mayBeInstalled);
             const bool asks = std::ranges::any_of(choice.packages, [](const Update &package) {
                 return !providers(package).isEmpty();
             });

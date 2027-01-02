@@ -29,6 +29,8 @@ class Plan : public QObject
     // id, as the service's AcknowledgeNews takes it, heading, which links to it if it is on the web, publisher, day, and
     // what it holds.
     Q_PROPERTY(QVariantList news READ news NOTIFY changed)
+    // Whether the boot menu will offer a snapshot taken as an update starts.
+    Q_PROPERTY(bool snapshots READ snapshots NOTIFY changed)
     // The packages of which only one can stay, but for those a person skipped,
     // which stay so until either changes: each as the plan has it, with a list
     // of what needs each package as needing.
@@ -47,6 +49,7 @@ public:
     PackageList *removals() const;
     QStringList warnings() const;
     QVariantList news() const;
+    bool snapshots() const;
     QVariantList conflicts() const;
     // Whether `message` names a package of which only one can stay, those of
     // the conflicts a person skipped included.
@@ -72,5 +75,6 @@ private:
     PackageList *m_removals;
     QStringList m_warnings;
     QVariantList m_news;
+    bool m_snapshots = false;
     QVariantList m_conflicts;
 };

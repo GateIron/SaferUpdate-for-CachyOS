@@ -194,7 +194,8 @@ impl Handle {
 
     /// Starts a transaction that only downloads, whatever its packages need.
     fn begin_downloading(&mut self) -> Result<Transaction<'_>, Error> {
-        self.begin_with(TransFlag::DOWNLOAD_ONLY | TransFlag::NO_DEPS, &[], &[])
+        let ignored = self.configured().clone();
+        self.begin_with(TransFlag::DOWNLOAD_ONLY | TransFlag::NO_DEPS, &ignored, &[])
     }
 }
 
